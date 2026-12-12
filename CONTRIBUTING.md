@@ -88,9 +88,15 @@ Run the live Docker integration suite:
 go test -tags=integration ./... -run '^TestIntegration'
 ```
 
-Apple live testing requires Apple Silicon macOS, a running Apple container 1.4.1
-service, a configured kernel and locally available vminit. See [runtime setup](docs/runtimes.md).
-Prepare the workload image in an isolated OpenSBX data directory, then opt in:
+The [gVisor lifecycle test](docs/gvisor.md#verification-and-recovery) additionally
+requires Docker with `runsc` registered and a local `alpine:latest` image.
+It skips when `runsc` is absent. It never changes the engine configuration.
+
+Apple live testing requires Apple Silicon macOS, matching Apple Container CLI
+and service versions (1.7.1 or 1.4.1), a configured kernel and local vminit.
+See [runtime setup](docs/runtimes.md) for the version-specific image and Local
+Network permission for published ports. Opt in with an isolated OpenSBX store;
+the test pulls the named workload into that store if missing:
 
 ```sh
 OPENSBX_APPLE_INTEGRATION=1 \
@@ -134,7 +140,7 @@ OPENSBX_E2E_RUNTIME=container go test -tags=e2e ./e2e -run '^TestEndToEnd$' -cou
 See [E2E prerequisites, scenarios and cleanup guarantees](e2e/README.md). Apple
 requires its native runtime prerequisites; neither local command installs a
 runtime. The CI Apple job requires an ephemeral arm64 runner, installs signed Apple
-Container 1.4.1, prepares the recommended kernel and vminit, and stops the
+Container 1.7.1, prepares the recommended kernel and vminit, and stops the
 ephemeral runtime afterward.
 
 After checkout and before Go setup/builds or the Container installer, the Apple E2E job
@@ -163,7 +169,7 @@ still requires both E2E runs to pass.
 On a fresh CI runner, preparation first starts the service with
 `--disable-kernel-install --timeout 60`, avoiding the interactive kernel prompt
 and waiting up to 60 seconds for the API. It then explicitly installs the
-recommended kernel and pulls `ghcr.io/apple/containerization/vminit:0.45.0`.
+recommended kernel and pulls `ghcr.io/apple/containerization/vminit:0.54.0`.
 The preparation step has an eight-minute limit; bootstrap output and service logs
 are retained in the E2E diagnostics artifact. Preparation failures block both
 E2E runs rather than skipping runtime prerequisites.

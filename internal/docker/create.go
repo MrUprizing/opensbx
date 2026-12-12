@@ -49,6 +49,10 @@ func (c *Client) Create(ctx context.Context, req runtimeio.CreateSandboxRequest)
 	hostCfg := &container.HostConfig{
 		PortBindings: buildPortBindings(ports),
 	}
+	isolation := c.isolation()
+	if isolation == "gvisor" {
+		hostCfg.Runtime = "runsc"
+	}
 
 	// Apply resource limits (defaults: 1GB RAM, 1 vCPU)
 	limits := req.Limits()
@@ -108,7 +112,7 @@ func (c *Client) Create(ctx context.Context, req runtimeio.CreateSandboxRequest)
 		defer cancel()
 		if _, err := c.cli.ContainerRemove(cleanupCtx, result.ID, moby.ContainerRemoveOptions{Force: true}); err != nil && !errdefs.IsNotFound(err) {
 			// Retain ownership if a newly created resource could not be rolled back.
-			saveErr := c.repo.CreateOwnership(database.Sandbox{ID: sandbox.CreationID(ctx, result.ID), NativeID: result.ID, Name: name, Image: sandbox.CreationImage(ctx, req.Image), Port: mainPort, RuntimeKind: "docker", AttemptToken: token, ExpiresAt: &deadline, Security: &req.Security})
+			saveErr := c.repo.CreateOwnership(database.Sandbox{ID: sandbox.CreationID(ctx, result.ID), NativeID: result.ID, Name: name, Image: sandbox.CreationImage(ctx, req.Image), Port: mainPort, RuntimeKind: "docker", Isolation: isolation, AttemptToken: token, ExpiresAt: &deadline, Security: &req.Security})
 			createErr = errors.Join(createErr, fmt.Errorf("rollback sandbox %s: %w", result.ID, err), saveErr)
 		} else {
 			createErr = errors.Join(createErr, c.repo.DeleteOperation(op))
@@ -122,12 +126,15 @@ func (c *Client) Create(ctx context.Context, req runtimeio.CreateSandboxRequest)
 	if err := c.repo.BindCreation(&op, result.ID); err != nil {
 		return response, err
 	}
-	if req.Security.Constrained() {
+	if req.Security.Constrained() || isolation == "gvisor" {
 		if len(result.Warnings) != 0 {
 			return response, fmt.Errorf("%w: Docker returned a warning for a constrained sandbox", sandbox.ErrUnsupported)
 		}
 		created, err := c.cli.ContainerInspect(ctx, result.ID, moby.ContainerInspectOptions{})
 		if err != nil {
+			return response, err
+		}
+		if err := verifyIsolation(created.Container, isolation); err != nil {
 			return response, err
 		}
 		if err := verifySecurity(created.Container, req.Security); err != nil {
@@ -145,6 +152,9 @@ func (c *Client) Create(ctx context.Context, req runtimeio.CreateSandboxRequest)
 		return runtimeio.CreateSandboxResponse{}, err
 	}
 
+	if err := verifyIsolation(info.Container, isolation); err != nil {
+		return response, err
+	}
 	if err := verifySecurity(info.Container, req.Security); err != nil {
 		return response, err
 	}
@@ -154,6 +164,7 @@ func (c *Client) Create(ctx context.Context, req runtimeio.CreateSandboxRequest)
 	if err := c.repo.CommitCreation(op, database.Sandbox{
 		Ephemeral: req.Ephemeral, ImageRef: req.ImageRef,
 		Security:    &req.Security,
+		Isolation:   isolation,
 		ID:          sandbox.CreationID(ctx, result.ID),
 		NativeID:    result.ID,
 		Name:        name,

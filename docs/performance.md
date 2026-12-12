@@ -121,12 +121,40 @@ for stop (12.30), and 83 ms for start (177). The baseline then returned HTTP
 of renewals and command submissions and verified cleanup. These are elapsed
 batch times, not per-request percentiles.
 
+## Filesystem snapshot timings
+
+The real-process `SnapshotAndClone` scenario logs elapsed time for capture,
+direct clone and MCP restore. Reproduce it with a local registry fixture:
+
+```sh
+OPENSBX_E2E_LOCAL_REGISTRY=1 go test -tags=e2e ./e2e \
+  -run '^TestEndToEnd$/(ImagesPullExportImport|SnapshotAndClone)$' -count=1 -v -timeout=12m
+```
+
+Set `OPENSBX_E2E_RUNTIME=container` for Apple. Use a normal daemon for timing.
+Capture includes export, compression, verification and publication. A clone
+includes a new capture and sandbox startup. Restore uses the existing snapshot
+after the daemon restarts; native caches may already be warm. The reported size
+counts compressed OCI content, not total peak disk space.
+
+Single local observations on Apple Silicon, 2026-12-12, with the pinned
+`node:25-alpine` fixture and non-race daemons:
+
+| Backend | Stored bytes | Capture | Direct clone | MCP restore |
+| --- | ---: | ---: | ---: | ---: |
+| Docker Desktop 29.10.1 (`runc`) | 69,591,318 | 2.61 s | 4.87 s | 1.95 s |
+| Apple Container 1.7.1 | 69,589,607 | 2.63 s | 5.30 s | 2.95 s |
+
+These are smoke-test timings, not comparative benchmarks. The Apple run used
+a race-instrumented test client and a CGO-disabled daemon. Neither run measures
+latency under concurrent capture load.
+
 ## Live prerequisites
 
 Use the project's Go toolchain, `curl` with `.localhost` support and an already
 running local runtime. Docker requires its CLI and local daemon; CLI and server
 must use the same `DOCKER_HOST` if set. Remote daemons are unsupported.
-Apple requires Apple Silicon macOS, Apple Container 1.4.1, a configured kernel
+Apple requires Apple Silicon macOS, Apple Container 1.7.1 or 1.4.1, a configured kernel
 and locally available trusted vminit. See [runtime setup](runtimes.md).
 
 Registry access to `node:25-alpine` is needed. Each run pulls, exports and imports

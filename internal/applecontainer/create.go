@@ -72,15 +72,18 @@ func (c *Client) Create(ctx context.Context, req runtimeio.CreateSandboxRequest)
 	if req.Timeout < 0 || int64(req.Timeout) > int64(math.MaxInt64/int64(time.Second)) {
 		return result, errors.New("invalid sandbox timeout")
 	}
-	image, err := c.findImage(ctx, req.Image)
-	if err != nil {
-		return result, err
-	}
-	if _, err := nativeVariant(image); err != nil {
-		return result, err
-	}
 	var lastErr error
 	for attempt := 0; attempt < 3; attempt++ {
+		// In 1.7.1, platform discovery precedes the download limit and can
+		// contact a registry on a missing index. Require a readable local
+		// workload index and variant on every attempt, including port retries.
+		image, err := c.findImage(ctx, req.Image)
+		if err != nil {
+			return result, err
+		}
+		if _, err := nativeVariant(image); err != nil {
+			return result, err
+		}
 		id, err := randomID("opensbx-")
 		if err != nil {
 			return result, err
@@ -94,9 +97,8 @@ func (c *Client) Create(ctx context.Context, req runtimeio.CreateSandboxRequest)
 		if err != nil {
 			return result, err
 		}
-		// In validated 1.4.1, fetch returns local content first; pull rejects zero
-		// downloads before creating any registry request. This also applies to
-		// Apple's configured vminit image, which must already be prepared locally.
+		// Both validated versions reject fallback pulls for the workload
+		// and configured vminit when the download limit is zero.
 		args := []string{"create", "--max-concurrent-downloads", "0", "--name", id, "--label", ownerLabel + "=" + id, "--cpus", strconv.Itoa(int(cpus)), "--memory", strconv.FormatInt(mem, 10) + "MiB", "--platform", "linux/arm64", "--entrypoint", "/bin/sh"}
 		args = append(args, security...)
 		args = append(args, env...)

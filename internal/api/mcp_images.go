@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"fmt"
 
 	"opensbx/models"
 
@@ -23,46 +22,36 @@ func addMCPImageTools(server *mcp.Server, d *facade) {
 		Force bool   `json:"force,omitempty" jsonschema:"ignore a missing catalog reference; never delete native images or pinned blobs"`
 	}
 
-	mcp.AddTool(server, &mcp.Tool{Name: "image_list", Description: "List OpenSBX-managed OCI images"},
-		func(ctx context.Context, _ *mcp.CallToolRequest, _ noArgs) (*mcp.CallToolResult, any, error) {
+	type imageList struct {
+		Images []models.ImageSummary `json:"images"`
+	}
+	addMCPTool(server, "image_list", "List OpenSBX-managed OCI images", mcpRead,
+		func(ctx context.Context, _ noArgs) (imageList, error) {
 			images, err := d.ListImages(ctx)
-			if err != nil {
-				return nil, nil, err
-			}
-			return mcpJSON(map[string]any{"images": images})
+			return imageList{images}, err
 		})
 
-	mcp.AddTool(server, &mcp.Tool{Name: "image_get", Description: "Inspect a managed OCI image; ID is the source root descriptor digest"},
-		func(ctx context.Context, _ *mcp.CallToolRequest, args imageIDArgs) (*mcp.CallToolResult, any, error) {
+	addMCPTool(server, "image_get", "Inspect a managed OCI image; ID is the source root descriptor digest", mcpRead,
+		func(ctx context.Context, args imageIDArgs) (models.ImageDetail, error) {
 			if args.ID == "" {
-				return nil, nil, fmt.Errorf("id is required")
+				return models.ImageDetail{}, mcpInvalid("id is required")
 			}
-			image, err := d.InspectImage(ctx, args.ID)
-			if err != nil {
-				return nil, nil, err
-			}
-			return mcpJSON(image)
+			return d.InspectImage(ctx, args.ID)
 		})
 
-	mcp.AddTool(server, &mcp.Tool{Name: "image_pull", Description: "Explicitly prepare the selected runtime platform from a registry in the common OCI store"},
-		func(ctx context.Context, _ *mcp.CallToolRequest, args imagePullArgs) (*mcp.CallToolResult, any, error) {
+	addMCPTool(server, "image_pull", "Explicitly prepare the selected runtime platform from a registry in the common OCI store", mcpExternal,
+		func(ctx context.Context, args imagePullArgs) (models.ImagePullResponse, error) {
 			if args.Image == "" {
-				return nil, nil, fmt.Errorf("image is required")
+				return models.ImagePullResponse{}, mcpInvalid("image is required")
 			}
-			if err := d.PullImage(ctx, args.Image); err != nil {
-				return nil, nil, err
-			}
-			return mcpJSON(models.ImagePullResponse{Status: "pulled", Image: args.Image})
+			return models.ImagePullResponse{Status: "pulled", Image: args.Image}, d.PullImage(ctx, args.Image)
 		})
 
-	mcp.AddTool(server, &mcp.Tool{Name: "image_delete", Description: "Unreference a managed image without deleting native images, sandboxes or pinned blobs"},
-		func(ctx context.Context, _ *mcp.CallToolRequest, args imageDeleteArgs) (*mcp.CallToolResult, any, error) {
+	addMCPTool(server, "image_delete", "Unreference a managed image without deleting native images, sandboxes or pinned blobs", mcpChange,
+		func(ctx context.Context, args imageDeleteArgs) (mcpStatus, error) {
 			if args.ID == "" {
-				return nil, nil, fmt.Errorf("id is required")
+				return mcpStatus{}, mcpInvalid("id is required")
 			}
-			if err := d.RemoveImage(ctx, args.ID, args.Force); err != nil {
-				return nil, nil, err
-			}
-			return mcpJSON(map[string]string{"status": "deleted"})
+			return mcpStatus{"deleted"}, d.RemoveImage(ctx, args.ID, args.Force)
 		})
 }

@@ -117,21 +117,25 @@ func TestCacheReferenceIsCanonicalAndRejectsMalformedDigest(t *testing.T) {
 }
 
 func TestAppleCacheCapabilitiesReportsValidatedRuntimeLimits(t *testing.T) {
-	runner := &scriptedRunner{t: t}
-	runner.run = func(args []string, _ io.Reader, out, _ io.Writer) error {
-		if !reflect.DeepEqual(args, []string{"system", "status", "--format", "json"}) {
-			t.Fatalf("unexpected capability probe args %v", args)
-		}
-		_, _ = io.WriteString(out, `{"Status":"running","Client":{"Version":"1.4.1"},"Server":{"Version":"1.4.1"}}`)
-		return nil
-	}
-	client, _ := testClient(t, runner)
-	caps, err := client.Capabilities(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if caps.Runtime != "container" || caps.Version != "1.4.1/oci-load-v1" || caps.Platform.OS != "linux" || caps.Platform.Architecture != "arm64" || caps.Pause || caps.FractionalCPU {
-		t.Fatalf("Apple capabilities=%+v", caps)
+	for _, version := range []string{"1.4.1", "1.7.1"} {
+		t.Run(version, func(t *testing.T) {
+			runner := &scriptedRunner{t: t}
+			runner.run = func(args []string, _ io.Reader, out, _ io.Writer) error {
+				if !reflect.DeepEqual(args, []string{"system", "status", "--format", "json"}) {
+					t.Fatalf("unexpected capability probe args %v", args)
+				}
+				_, _ = io.WriteString(out, `{"status":"running","client":{"version":"`+version+`"},"server":{"version":"`+version+`"}}`)
+				return nil
+			}
+			client, _ := testClient(t, runner)
+			caps, err := client.Capabilities(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if caps.Runtime != "container" || caps.Version != version+"/oci-load-v1" || caps.Platform.OS != "linux" || caps.Platform.Architecture != "arm64" || caps.Pause || caps.FractionalCPU {
+				t.Fatalf("Apple capabilities=%+v", caps)
+			}
+		})
 	}
 }
 

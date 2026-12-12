@@ -71,6 +71,24 @@ func verifySecurity(info container.InspectResponse, p sandbox.SecurityPolicy) er
 	return fmt.Errorf("%w: Docker did not confirm the requested isolation policy", sandbox.ErrUnsupported)
 }
 
+func verifyIsolation(info container.InspectResponse, isolation string) error {
+	if isolation == "gvisor" && (info.HostConfig == nil || info.HostConfig.Runtime != "runsc") {
+		return fmt.Errorf("%w: Docker did not confirm the required runsc runtime", sandbox.ErrUnsupported)
+	}
+	return nil
+}
+
+func (c *Client) checkIsolation(row *database.Sandbox) error {
+	stored := row.Isolation
+	if stored == "" {
+		stored = "default"
+	}
+	if stored != c.isolation() {
+		return fmt.Errorf("%w: existing sandbox %s has incompatible isolation %q; use its original isolation or a separate data directory", sandbox.ErrUnsupported, row.ID, row.Isolation)
+	}
+	return nil
+}
+
 func (c *Client) verifyStoredSecurity(ctx context.Context, id string, info container.InspectResponse) error {
 	row, err := c.repo.WithContext(ctx).FindByNativeID(id)
 	if err != nil {
@@ -79,10 +97,16 @@ func (c *Client) verifyStoredSecurity(ctx context.Context, id string, info conta
 	if row == nil {
 		return sandbox.ErrNotFound
 	}
-	return verifyOwnerSecurity(row, info)
+	return c.verifyOwnerSecurity(row, info)
 }
 
-func verifyOwnerSecurity(row *database.Sandbox, info container.InspectResponse) error {
+func (c *Client) verifyOwnerSecurity(row *database.Sandbox, info container.InspectResponse) error {
+	if err := c.checkIsolation(row); err != nil {
+		return err
+	}
+	if err := verifyIsolation(info, row.Isolation); err != nil {
+		return err
+	}
 	if row.Security == nil {
 		return nil
 	}

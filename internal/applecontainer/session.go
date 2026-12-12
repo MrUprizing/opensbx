@@ -8,11 +8,13 @@ import (
 	"os"
 	"os/exec"
 	"slices"
+	"strconv"
 	"sync"
 	"syscall"
 	"time"
 
 	"github.com/creack/pty"
+	"golang.org/x/term"
 	"opensbx/internal/runtimeio"
 	"opensbx/internal/sandbox"
 )
@@ -38,10 +40,13 @@ func (c *Client) Session(ctx context.Context, id string, req sandbox.ProcessRequ
 	}
 	finish()
 	args := []string{"exec"}
-	if in != nil {
+	tty := session.Window.Width != 0
+	// Apple ProcessIO only attaches the console and propagates its size with
+	// both flags. For output-only PTYs the CLI reads our private PTY, never
+	// the daemon's stdin.
+	if in != nil || tty {
 		args = append(args, "--interactive")
 	}
-	tty := session.Window.Width != 0
 	if tty {
 		args = append(args, "--tty")
 	}
@@ -51,7 +56,14 @@ func (c *Client) Session(ctx context.Context, id string, req sandbox.ProcessRequ
 	for _, key := range slices.Sorted(maps.Keys(req.Env)) {
 		args = append(args, "--env", key+"="+req.Env[key])
 	}
-	args = append(args, id, req.Command)
+	args = append(args, id)
+	if tty {
+		// Apple resizes the guest *after* starting the process. Seed the size
+		// before a short command can observe 0x0; keep all user data in argv.
+		args = append(args, "/bin/sh", "-c", `if command -v stty >/dev/null; then stty rows "$1" cols "$2"; fi; shift 2; exec "$@"`,
+			"opensbx-tty", strconv.Itoa(int(session.Window.Height)), strconv.Itoa(int(session.Window.Width)))
+	}
+	args = append(args, req.Command)
 	args = append(args, req.Args...)
 	if tty {
 		runner, ok := c.runner.(cliRunner)
@@ -115,6 +127,14 @@ func (r cliRunner) terminal(ctx context.Context, args []string, session sandbox.
 		return err
 	}
 	started()
+	// Do not let the host line discipline echo or consume input (including
+	// EOF) while the Apple CLI is still setting up its console.
+	if _, err := term.MakeRaw(int(master.Fd())); err != nil {
+		cancel(err)
+		_ = master.Close()
+		_ = cmd.Wait()
+		return err
+	}
 	var wg sync.WaitGroup
 	defer func() {
 		cancel(nil)
@@ -130,6 +150,8 @@ func (r cliRunner) terminal(ctx context.Context, args []string, session sandbox.
 				_, _ = master.Write([]byte{4})
 			}
 		})
+	} else {
+		_, _ = master.Write([]byte{4})
 	}
 	wg.Go(func() {
 		for {

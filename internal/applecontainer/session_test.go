@@ -68,3 +68,26 @@ exit 7
 	require.Contains(t, out.String(), "32 100")
 	require.Contains(t, out.String(), "guest:hello")
 }
+
+func TestOutputOnlyTerminalAttachesAppleConsole(t *testing.T) {
+	const id = "opensbx-0123456789abcdef0123456789abcdef"
+	list := listJSON(id, "running", "[]")
+	r := cliRunner{path: writeExecutableFixture(t, `if [ "$1" = list ]; then
+  echo '`+list+`'
+  exit
+fi
+test "$1 $2 $3 $4" = 'exec --interactive --tty `+id+`' || exit 1
+test -t 0 || exit 2
+shift 4
+stty rows 0 cols 0
+exec "$@"
+`)}
+	c, repo := testClient(t, r)
+	require.NoError(t, repo.Save(database.Sandbox{ID: id, Name: id}))
+	var out bytes.Buffer
+	session := sandbox.Session{Out: &out, Window: sandbox.Window{Width: 80, Height: 24}}
+	code, err := c.Session(t.Context(), id, sandbox.ProcessRequest{Command: "stty", Args: []string{"size"}}, session)
+	require.NoError(t, err)
+	require.Zero(t, code)
+	require.Contains(t, out.String(), "24 80")
+}

@@ -44,7 +44,15 @@ func (f *dockerAPIFixture) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodGet && path == "/_ping":
 		_, _ = w.Write([]byte("OK"))
 	case r.Method == http.MethodGet && path == "/info":
-		_, _ = w.Write([]byte(`{"OSType":"linux","Architecture":"aarch64","ServerVersion":"27.1.2"}`))
+		runtimes := `{"runc":{}}`
+		if f.runscRegistered {
+			runtimes = `{"runc":{},"runsc":{}}`
+		}
+		storage := ""
+		if f.xfsQuota {
+			storage = `"Driver":"overlay2","DriverStatus":[["Backing Filesystem","xfs"]],`
+		}
+		_, _ = fmt.Fprintf(w, `{%s"OSType":"linux","Architecture":"aarch64","ServerVersion":"27.1.2","DefaultRuntime":%q,"Runtimes":%s}`, storage, f.defaultRuntime, runtimes)
 	case r.Method == http.MethodGet && path == "/images/json":
 		_, _ = w.Write([]byte(`[{"Id":"sha256:image-1","RepoTags":["alpine:latest"],"Size":123}]`))
 	case r.Method == http.MethodGet && (path == "/images/alpine/json" || path == "/images/alpine:latest/json"):
@@ -120,6 +128,10 @@ func (f *dockerAPIFixture) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodGet && path == "/containers/container-1/json":
 		f.mu.Lock()
 		running, paused, labels, hostPort, env := f.running, f.paused, f.containerLabels, f.containerHostPort, append([]string(nil), f.containerEnv...)
+		runtime := f.createHost.Runtime
+		if len(f.inspectRuntimes) > 0 {
+			runtime, f.inspectRuntimes = f.inspectRuntimes[0], f.inspectRuntimes[1:]
+		}
 		f.mu.Unlock()
 		if hostPort == "" {
 			hostPort = "32768"
@@ -130,7 +142,7 @@ func (f *dockerAPIFixture) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		if running {
 			status = "running"
 		}
-		_, _ = fmt.Fprintf(w, `{"Id":"container-1","Name":"/demo","Config":{"Image":"alpine:latest","Labels":%s,"Env":%s},"State":{"Status":%q,"Running":%t,"Paused":%t,"StartedAt":"2026-01-01T00:00:00Z","FinishedAt":"0001-01-01T00:00:00Z"},"HostConfig":{"Memory":1073741824,"NanoCpus":1000000000},"NetworkSettings":{"Ports":{"3000/tcp":[{"HostIp":"127.0.0.1","HostPort":%q}]}}}`, labelsJSON, envJSON, status, running, paused, hostPort)
+		_, _ = fmt.Fprintf(w, `{"Id":"container-1","Name":"/demo","Config":{"Image":"alpine:latest","Labels":%s,"Env":%s},"State":{"Status":%q,"Running":%t,"Paused":%t,"StartedAt":"2026-01-01T00:00:00Z","FinishedAt":"0001-01-01T00:00:00Z"},"HostConfig":{"Runtime":%q,"Memory":1073741824,"NanoCpus":1000000000},"NetworkSettings":{"Ports":{"3000/tcp":[{"HostIp":"127.0.0.1","HostPort":%q}]}}}`, labelsJSON, envJSON, status, running, paused, runtime, hostPort)
 	case r.Method == http.MethodGet && path == "/containers/container-2/json":
 		_, _ = w.Write([]byte(`{"Id":"container-2","Name":"/demo-two","Config":{"Image":"alpine:latest","Labels":{}},"State":{"Status":"running","Running":true,"Paused":false,"StartedAt":"2026-01-01T00:00:00Z","FinishedAt":"0001-01-01T00:00:00Z"},"HostConfig":{"Memory":1073741824,"NanoCpus":1000000000},"NetworkSettings":{"Ports":{}}}`))
 	case r.Method == http.MethodGet && path == "/containers/container-1/archive":

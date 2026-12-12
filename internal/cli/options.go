@@ -13,7 +13,7 @@ import (
 )
 
 type options struct {
-	template                                    string
+	template, snapshot, snapshotName            string
 	interactive, tty                            bool
 	addr, ttl, memory, cpus, cwd, input, signal string
 	json, quiet, detach, follow                 bool
@@ -25,14 +25,23 @@ type options struct {
 func bindOptions(cmd *cobra.Command, spec commandSpec) *options {
 	o := &options{}
 	fs := cmd.Flags()
-	creates := spec.name == "create" || spec.name == "run"
-	if creates || spec.name == "renew" {
+	if spec.createsSandbox() || spec.name == "renew" {
 		fs.StringVar(&o.ttl, "ttl", "", "TTL duration in whole seconds, e.g. 15m")
 	}
-	if creates {
+	if spec.group == "snapshot" && spec.name == "create" {
+		fs.StringVar(&o.snapshotName, "name", "", "Snapshot name (1-64 characters; start with a letter or digit, then letters, digits, ., _ or -)")
+	}
+	if spec.acceptsImage() {
 		fs.StringVar(&o.template, "template", "", "Create from a local version 1 YAML or JSON template instead of IMAGE")
 		_ = cmd.MarkFlagFilename("template", "yaml", "yml", "json")
-		fs.StringVar(&o.security.Profile, "profile", "", "Isolation: compatible or restricted (defaults to server minimum)")
+		if spec.name == "create" {
+			fs.StringVar(&o.snapshot, "snapshot", "", "Restore an exact snapshot name or ID instead of IMAGE")
+			cmd.MarkFlagsMutuallyExclusive("template", "snapshot")
+			_ = cmd.RegisterFlagCompletionFunc("snapshot", snapshotCompletions)
+		}
+	}
+	if spec.createsSandbox() {
+		fs.StringVar(&o.security.Profile, "profile", "", "Isolation: compatible or restricted")
 		fs.StringVar(&o.security.Network, "network", "", "Networking: default or none (no published ports)")
 		fs.Bool("read-only", false, "Mount the root filesystem read-only")
 		fs.Bool("drop-all-capabilities", false, "Drop all Linux capabilities")
@@ -43,9 +52,9 @@ func bindOptions(cmd *cobra.Command, spec commandSpec) *options {
 		_ = cmd.RegisterFlagCompletionFunc("network", fixedCompletions("default", "none"))
 		fs.StringArrayVarP(&o.ports, "port", "p", nil, "Guest port, repeatable (e.g. 3000 or 3000/tcp)")
 		fs.StringVar(&o.memory, "memory", "", "Memory with explicit units: MiB/GiB or MB/GB; whole MiB required")
-		fs.StringVar(&o.cpus, "cpus", "", "Fractional CPU limit (0 through 4; 0 uses backend default)")
+		fs.StringVar(&o.cpus, "cpus", "", "Fractional CPU limit (0 through 4; 0 uses the source limit or server default)")
 	}
-	if creates || spec.name == "exec" {
+	if spec.createsSandbox() || spec.name == "exec" {
 		fs.StringArrayVarP(&o.env, "env", "e", nil, "Environment KEY=VALUE, repeatable (commas are literal)")
 	}
 	if spec.name == "exec" {

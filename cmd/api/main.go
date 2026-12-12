@@ -136,7 +136,12 @@ func runServer(args []string) (result error) {
 		}
 		dc = client
 	} else {
-		dc = docker.New(repo)
+		checkCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+		dc, err = docker.NewWithIsolation(checkCtx, repo, cfg.Isolation)
+		cancel()
+		if err != nil {
+			return fmt.Errorf("runtime validation failed: %w", err)
+		}
 	}
 	log.Printf("sandbox runtime: %s (database: %s)", choice, dbPath)
 
@@ -149,6 +154,9 @@ func runServer(args []string) (result error) {
 	if err != nil {
 		return fmt.Errorf("application setup: %w", err)
 	}
+	if err := app.OpenSnapshots(ctx, dbPath+".snapshots"); err != nil {
+		return fmt.Errorf("snapshot recovery: %w", err)
+	}
 	proxyServer := proxy.New(repo)
 	proxyServer.SetResolver(app.Route)
 	dc.SetCacheInvalidator(proxyServer.InvalidateCache)
@@ -160,6 +168,10 @@ func runServer(args []string) (result error) {
 	}
 	if err := app.RequireProfile(ctx, cfg.MinimumProfile); err != nil {
 		return fmt.Errorf("minimum isolation profile: %w", err)
+	}
+	if choice == "docker" {
+		caps, _ := app.DoctorCapabilities()
+		log.Printf("Docker isolation: %s", caps.Isolation)
 	}
 	// Open one loopback listener only after runtime and store validation.
 	listener, err := net.Listen("tcp", cfg.Addr)

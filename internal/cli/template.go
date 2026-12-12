@@ -80,10 +80,14 @@ func newTemplateCommand(streams streams) *cobra.Command {
 			if err := validateTemplateConflicts(value); err != nil {
 				return err
 			}
-			if asJSON(cmd) {
-				return output(streams.out, map[string]any{"valid": true, "image": value.Image}, true)
+			kind, source := "image", value.Image
+			if value.Snapshot != "" {
+				kind, source = "snapshot", value.Snapshot
 			}
-			_, err = fmt.Fprintf(streams.out, "Valid template for %s\n", terminaltext.Escape(value.Image, false))
+			if asJSON(cmd) {
+				return output(streams.out, map[string]any{"valid": true, kind: source}, true)
+			}
+			_, err = fmt.Fprintf(streams.out, "Valid template for %s\n", terminaltext.Escape(source, false))
 			return err
 		},
 	}
@@ -135,6 +139,7 @@ func applyTemplate(cmd *cobra.Command, path string, o *options) (string, error) 
 	if err := validateTemplateValues(value); err != nil {
 		return "", err
 	}
+	o.snapshot = value.Snapshot
 	fs := cmd.Flags()
 	changed := func(name string) bool { return fs.Changed(name) }
 

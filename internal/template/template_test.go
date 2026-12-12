@@ -44,6 +44,19 @@ func TestDefaultIsSafeAndValid(t *testing.T) {
 	}
 }
 
+func TestParseSnapshotAsOnlySource(t *testing.T) {
+	for _, name := range []string{"1", "Base_1.2-rc", strings.Repeat("x", 64)} {
+		value, err := Parse([]byte("version: 1\nsnapshot: '" + name + "'\n"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := json.Marshal(value)
+		if err != nil || string(data) != `{"version":1,"snapshot":"`+name+`"}` {
+			t.Fatalf("unexpected snapshot template: %s, %v", data, err)
+		}
+	}
+}
+
 func TestParseRejectsInvalidFields(t *testing.T) {
 	cases := map[string]string{
 		"legacy version field": `schema_version: 1` + "\nimage: node:22-alpine\n",
@@ -53,6 +66,11 @@ func TestParseRejectsInvalidFields(t *testing.T) {
 		"alias":                "version: 1\nimage: &ref local\nenv: {VAR: *ref}\n",
 		"missing version":      "image: node:22-alpine\n",
 		"missing image":        "version: 1\n",
+		"both sources":         "version: 1\nimage: local\nsnapshot: base\n",
+		"empty snapshot":       "version: 1\nimage: local\nsnapshot: ''\n",
+		"empty image":          "version: 1\nimage: ''\nsnapshot: base\n",
+		"unsafe snapshot":      `{"version":1,"snapshot":"../base"}`,
+		"long snapshot":        "version: 1\nsnapshot: " + strings.Repeat("x", 65),
 		"unknown field":        "version: 1\nimage: node:22-alpine\nunknown: true\n",
 		"duplicate field":      "version: 1\nimage: node:22-alpine\nimage: other\n",
 		"multiple documents":   "version: 1\nimage: node:22-alpine\n---\nversion: 1\nimage: x\n",

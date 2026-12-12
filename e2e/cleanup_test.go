@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
+	"opensbx/internal/applecontainer"
 	"opensbx/internal/database"
 )
 
@@ -143,7 +144,24 @@ func (h *harness) captureOwnership() error {
 			return fmt.Errorf("invalid identity in isolated database: %q", row.ID)
 		}
 		h.owned[row.ID] = row.NativeID
+		if row.BaseManifest != "" {
+			if err := h.trackSnapshotCache(row.ImageManifest); err != nil {
+				return err
+			}
+		}
 	}
+	return nil
+}
+
+func (h *harness) trackSnapshotCache(digest string) error {
+	ref, err := applecontainer.CacheReference(digest)
+	if err != nil {
+		return err
+	}
+	if h.runtime == "docker" {
+		ref = "localhost/opensbx-cache:" + strings.TrimPrefix(digest, "sha256:")
+	}
+	h.snapshotCaches[ref] = true
 	return nil
 }
 
@@ -153,7 +171,7 @@ func (h *harness) emptyDB() error {
 		return err
 	}
 	defer closeDB()
-	for _, model := range []any{&database.Sandbox{}, &database.Command{}} {
+	for _, model := range []any{&database.Sandbox{}, &database.Command{}, &database.Snapshot{}} {
 		var n int64
 		if err := db.Model(model).Count(&n).Error; err != nil {
 			return err
@@ -161,6 +179,13 @@ func (h *harness) emptyDB() error {
 		if n != 0 {
 			return fmt.Errorf("%T retains %d test records", model, n)
 		}
+	}
+	entries, err := os.ReadDir(filepath.Join(h.data, "runtimes", h.runtime, "sandbox.db.snapshots"))
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	if len(entries) != 0 {
+		return fmt.Errorf("snapshot storage retains %d artifacts", len(entries))
 	}
 	return nil
 }
@@ -226,21 +251,27 @@ func (h *harness) cleanup(t *testing.T) {
 	if err := h.emptyDB(); err != nil && !os.IsNotExist(err) {
 		t.Errorf("database cleanup verification: %v", err)
 	}
-	if h.cache != "" && !h.baseline[h.cache] {
+	if h.cache != "" {
+		h.snapshotCaches[h.cache] = true
+	}
+	for ref := range h.snapshotCaches {
+		if h.baseline[ref] {
+			continue
+		}
 		refs, err := h.imageRefs()
 		if err != nil {
 			t.Errorf("cache cleanup inventory: %v", err)
-		} else if refs[h.cache] {
-			args := []string{"image", "rm", h.cache}
+		} else if refs[ref] {
+			args := []string{"image", "rm", ref}
 			if h.runtime == "container" {
-				args = []string{"image", "delete", h.cache}
+				args = []string{"image", "delete", ref}
 			}
 			b, err := h.native(args...)
 			if err != nil {
 				t.Errorf("cache cleanup: %v: %s", err, b)
 			}
 			refs, err = h.imageRefs()
-			if err != nil || refs[h.cache] {
+			if err != nil || refs[ref] {
 				t.Errorf("cache reference remains or verification failed: %v", err)
 			}
 		}
@@ -279,6 +310,6 @@ func (h *harness) cleanup(t *testing.T) {
 		t.Errorf("isolated test state still exists: %v", err)
 	}
 	if !t.Failed() {
-		t.Log("Cleanup verified: no owned sandboxes, no sandbox/command rows, no introduced cache reference; temporary database and catalog removed")
+		t.Log("Cleanup verified: no owned sandboxes, sandbox/command/snapshot rows, snapshot artifacts or introduced cache references; temporary database and catalog removed")
 	}
 }

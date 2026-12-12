@@ -1,16 +1,13 @@
 package api
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"sync"
 	"time"
-	"unicode/utf8"
 
 	"github.com/gin-gonic/gin"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -137,41 +134,10 @@ func addMCPRunTool(server *mcp.Server, f *facade) {
 		Cwd       string                  `json:"cwd,omitempty"`
 		Env       map[string]string       `json:"env,omitempty"`
 	}
-	mcp.AddTool(server, &mcp.Tool{Name: "sandbox_run", Description: "Run a command in a disposable sandbox. Returns exit_code and UTF-8 output (8 MiB total) after removal."},
-		func(ctx context.Context, _ *mcp.CallToolRequest, args runArgs) (*mcp.CallToolResult, any, error) {
+	addMCPTool(server, "sandbox_run", "Run a command in a disposable sandbox. Returns exit_code and UTF-8 output (8 MiB total) after removal.", mcpExternal,
+		func(ctx context.Context, args runArgs) (models.RunResult, error) {
 			create := models.CreateSandboxRequest{Image: args.Image, Security: args.Security, Resources: args.Resources, Timeout: args.Timeout, Ports: args.Ports}
 			req := models.ExecCommandRequest{Command: args.Command, Args: args.Args, Cwd: args.Cwd, Env: args.Env}
-			var stdout, stderr bytes.Buffer
-			var mu sync.Mutex
-			ctx, cancel := context.WithCancelCause(ctx)
-			defer cancel(nil)
-			capture := func(channel string, data []byte) error {
-				mu.Lock()
-				defer mu.Unlock()
-				if stdout.Len()+stderr.Len()+len(data) > 8<<20 {
-					err := errors.New("run output exceeds 8 MiB")
-					cancel(err)
-					return err
-				}
-				if channel == "stdout" {
-					stdout.Write(data)
-				} else {
-					stderr.Write(data)
-				}
-				return nil
-			}
-			code, err := f.executeSession(ctx, "", req, &create, sandbox.Session{
-				Out: runWriter{"stdout", capture}, Err: runWriter{"stderr", capture},
-			})
-			if err != nil {
-				return nil, nil, err
-			}
-			if code < 0 || code > 255 {
-				return nil, nil, errors.New("unconfirmed guest exit status")
-			}
-			if !utf8.Valid(stdout.Bytes()) || !utf8.Valid(stderr.Bytes()) {
-				return nil, nil, errors.New("run output is not UTF-8")
-			}
-			return mcpJSON(models.RunResult{ExitCode: code, Stdout: stdout.String(), Stderr: stderr.String()})
+			return runMCPCommand(ctx, f, "", req, &create)
 		})
 }

@@ -61,6 +61,7 @@ type harness struct {
 	http                                              *http.Client
 	owned                                             map[string]string // public -> native, retained after API deletion
 	cache                                             string
+	snapshotCaches                                    map[string]bool
 	baseline                                          map[string]bool
 }
 
@@ -77,6 +78,7 @@ func newHarness(t *testing.T) *harness {
 		key: "e2e-" + filepath.Base(base), owned: map[string]string{}, http: &http.Client{Timeout: 90 * time.Second,
 			Transport: &http.Transport{Proxy: nil}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
 	h.data = filepath.Join(h.root, "data")
+	h.snapshotCaches = make(map[string]bool)
 	require.NoError(t, os.MkdirAll(h.root, 0700))
 	t.Cleanup(func() { h.cleanup(t) })
 	_, err := exec.LookPath("curl")

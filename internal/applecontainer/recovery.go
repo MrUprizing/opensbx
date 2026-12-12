@@ -123,7 +123,7 @@ func (c *Client) reconcile(ctx context.Context, op database.Operation) error {
 		return nil
 	case "stop":
 		if found && info.Status.State != "stopped" {
-			if _, err := c.run(ctx, nil, "stop", op.NativeID); err != nil {
+			if err := c.stopNative(ctx, op.NativeID); err != nil {
 				return err
 			}
 		}
@@ -156,7 +156,7 @@ func (c *Client) reconcile(ctx context.Context, op database.Operation) error {
 					return sandbox.ErrNotFound
 				}
 				if row.Security != nil && verifySecurity(info, *row.Security) != nil {
-					if _, err := c.run(ctx, nil, "stop", op.NativeID); err != nil {
+					if err := c.stopNative(ctx, op.NativeID); err != nil {
 						return runtimeio.DeferRecovery(err)
 					}
 					deadline = nil

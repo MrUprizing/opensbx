@@ -30,33 +30,70 @@ func (c *Client) AdoptCreation(ctx context.Context, row database.Sandbox) error 
 }
 
 func (c *Client) checkOwnership(ctx context.Context, op database.Operation) error {
-	if op.Token == "" {
+	starting := op.Kind == "start" || op.Kind == "restart"
+	if op.Token == "" && !(starting && c.isolation() == "gvisor") {
 		return nil
 	} // Legacy ownership is bound by its stored native ID.
 	info, err := c.cli.ContainerInspect(ctx, op.NativeID, moby.ContainerInspectOptions{})
 	if errdefs.IsNotFound(err) {
+		if starting {
+			return sandbox.ErrNotFound
+		}
 		return nil
 	}
 	if err != nil {
 		return runtimeio.DeferRecovery(err)
 	}
-	if info.Container.ID != op.NativeID || info.Container.Config == nil || info.Container.Config.Labels[ownerLabel] != op.Token {
+	if info.Container.ID != op.NativeID || op.Token != "" && (info.Container.Config == nil || info.Container.Config.Labels[ownerLabel] != op.Token) {
 		return fmt.Errorf("native ownership mismatch for %s", op.NativeID)
 	}
-	if op.Kind == "start" || op.Kind == "restart" {
+	if starting {
 		return c.verifyStoredSecurity(ctx, op.NativeID, info.Container)
 	}
 	return nil
 }
 
 // Recover is explicitly invoked after server initialization, before listeners.
-// It only visits durable intents and deadlines, never adopts runtime inventory.
+// It only visits durable ownership records and intents, never adopts runtime inventory.
 func (c *Client) Recover(ctx context.Context) error {
+	rows, err := c.repo.PublicView().WithContext(ctx).FindAll()
+	if err != nil {
+		return err
+	}
+	for i := range rows {
+		if err := c.checkIsolation(&rows[i]); err != nil {
+			return err
+		}
+	}
 	startup := runtimeio.StartupRecovery{
 		Runtime: "docker", Now: time.Now, Validate: validateIntent, Retry: c.retryOperation,
 		Schedule: c.scheduleDeadline, Reconcile: c.reconcile, Stop: c.stopLocked,
 	}
-	return startup.Run(ctx, &c.lifecycle, c.repo)
+	if err := startup.Run(ctx, &c.lifecycle, c.repo); err != nil || c.isolation() != "gvisor" {
+		return err
+	}
+	// Even idle and stopped sandboxes must match before the listener opens.
+	// Reconcile failed creations and interrupted starts first so that a
+	// mismatched runtime cannot prevent their verified removal or stop.
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	rows, err = c.repo.PublicView().WithContext(ctx).FindAll()
+	if err != nil {
+		return err
+	}
+	for _, row := range rows {
+		info, err := c.cli.ContainerInspect(ctx, row.RuntimeID(), moby.ContainerInspectOptions{})
+		if errdefs.IsNotFound(err) {
+			continue // No guest; retain the row for explicit removal.
+		}
+		if err != nil {
+			return err
+		}
+		if err := verifyIsolation(info.Container, row.Isolation); err != nil {
+			return fmt.Errorf("existing sandbox %s: %w", row.ID, err)
+		}
+	}
+	return nil
 }
 
 func validateIntent(op database.Operation) error {

@@ -9,6 +9,7 @@ import (
 	"unicode"
 
 	"opensbx/internal/client"
+	"opensbx/internal/client/resourceid"
 	"opensbx/models"
 
 	"github.com/spf13/cobra"
@@ -71,33 +72,57 @@ func resourceCompletions(spec commandSpec, afterSeparator bool) func(*cobra.Comm
 		if !afterSeparator && (spec.name == "push" && len(args) == 1 || spec.name == "pull" && len(args) == 2) {
 			return nil, cobra.ShellCompDirectiveDefault
 		}
-		if afterSeparator || len(args) != 0 || spec.min == 0 || spec.name == "create" || spec.name == "run" {
+		if afterSeparator || len(args) != 0 || spec.min == 0 || spec.acceptsImage() {
 			return nil, directive
 		}
-		addr, _ := cmd.Flags().GetString("addr")
-		c, err := client.New(addr, os.Getenv("API_KEY"))
+		return targetCompletions(cmd, prefix, spec.group == "snapshot" && spec.name != "create")
+	}
+}
+
+func snapshotCompletions(cmd *cobra.Command, _ []string, prefix string) ([]string, cobra.ShellCompDirective) {
+	return targetCompletions(cmd, prefix, true)
+}
+
+func targetCompletions(cmd *cobra.Command, prefix string, snapshots bool) ([]string, cobra.ShellCompDirective) {
+	const directive = cobra.ShellCompDirectiveNoFileComp
+	addr, _ := cmd.Flags().GetString("addr")
+	c, err := client.New(addr, os.Getenv("API_KEY"))
+	if err != nil {
+		return nil, directive
+	}
+	defer c.Close()
+	ctx, cancel := context.WithTimeout(cmd.Context(), 300*time.Millisecond)
+	defer cancel()
+	var choices []string
+	add := func(value string) {
+		if strings.HasPrefix(value, prefix) && safeSuggestion(value) && (!snapshots || resourceid.Valid(value)) {
+			choices = append(choices, value)
+		}
+	}
+	if snapshots {
+		items, err := c.ListSnapshots(ctx)
 		if err != nil {
 			return nil, directive
 		}
-		defer c.Close()
-		ctx, cancel := context.WithTimeout(cmd.Context(), 300*time.Millisecond)
-		defer cancel()
+		for _, item := range items {
+			add(item.ID)
+			if item.Name != item.ID {
+				add(item.Name)
+			}
+		}
+	} else {
 		var response struct {
 			Sandboxes []models.SandboxSummary `json:"sandboxes"`
 		}
 		if c.Request(ctx, "GET", client.Path("sandboxes"), nil, &response) != nil {
 			return nil, directive
 		}
-		var choices []string
 		for _, item := range response.Sandboxes {
-			for _, value := range []string{item.ID, item.Name} {
-				if safeSuggestion(value) && strings.HasPrefix(value, prefix) {
-					choices = append(choices, value)
-				}
-			}
+			add(item.ID)
+			add(item.Name)
 		}
-		return choices, directive
 	}
+	return choices, directive
 }
 
 func safeSuggestion(value string) bool {

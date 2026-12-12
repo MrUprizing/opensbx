@@ -17,7 +17,7 @@ type capabilitiesApp struct {
 
 func (capabilitiesApp) DoctorCapabilities() (sandbox.Capabilities, string) {
 	return sandbox.Capabilities{
-		Runtime: "docker", Version: "27.1",
+		Runtime: "docker", Version: "27.1", Isolation: "default", Snapshots: true,
 		Platform: sandbox.Platform{OS: "linux", Architecture: "amd64"},
 		Security: sandbox.SecurityCapabilities{ReadOnly: true},
 		Pause:    true,
@@ -35,7 +35,7 @@ func TestCapabilitiesHandlerReturnsProviderSnapshot(t *testing.T) {
 	if response.Code != http.StatusOK {
 		t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
 	}
-	for _, value := range []string{`"runtime":"docker"`, `"profile":"compatible"`, `"availability"`} {
+	for _, value := range []string{`"runtime":"docker"`, `"profile":"compatible"`, `"isolation":"default"`, `"availability"`, `"snapshots":true`} {
 		if !strings.Contains(response.Body.String(), value) {
 			t.Fatalf("response missing %s: %s", value, response.Body.String())
 		}

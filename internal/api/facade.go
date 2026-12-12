@@ -98,16 +98,21 @@ func (f *facade) list(ctx context.Context, display bool) ([]models.SandboxSummar
 func (f *facade) Inspect(ctx context.Context, id string) (models.SandboxDetail, error) {
 	x, err := f.app.Inspect(ctx, sandbox.SandboxID(id))
 	detail := models.SandboxDetail{ID: string(x.ID), Name: x.Name, Image: string(x.Image), Status: x.Status, Running: x.Running, Ports: sandbox.PortStrings(x.Ports), Resources: models.ResourceLimits{Memory: x.Resources.MemoryMB, CPUs: x.Resources.CPUs}, StartedAt: x.StartedAt, FinishedAt: x.FinishedAt, ExpiresAt: x.ExpiresAt, URL: x.URL}
-	if p := x.Security; p != nil {
-		detail.Security = &models.SecurityPolicy{Version: p.Version, Profile: p.Profile, Network: p.Network, ReadOnly: p.ReadOnly, DropAllCapabilities: p.DropAllCapabilities, NoNewPrivileges: p.NoNewPrivileges, TmpMiB: p.TmpMiB}
-		if p.PIDs > 0 {
-			detail.Resources.PIDs = &p.PIDs
-		}
-		if p.StorageMiB > 0 {
-			detail.Resources.StorageMiB = &p.StorageMiB
-		}
+	if x.Security != nil {
+		policy := securityDTO(*x.Security, &detail.Resources)
+		detail.Security = &policy
 	}
 	return detail, err
+}
+
+func securityDTO(p sandbox.SecurityPolicy, resources *models.ResourceLimits) models.SecurityPolicy {
+	if p.PIDs > 0 {
+		resources.PIDs = &p.PIDs
+	}
+	if p.StorageMiB > 0 {
+		resources.StorageMiB = &p.StorageMiB
+	}
+	return models.SecurityPolicy{Version: p.Version, Profile: p.Profile, Network: p.Network, ReadOnly: p.ReadOnly, DropAllCapabilities: p.DropAllCapabilities, NoNewPrivileges: p.NoNewPrivileges, TmpMiB: p.TmpMiB}
 }
 func restart(x sandbox.Started, err error) (models.RestartResponse, error) {
 	return models.RestartResponse{Status: x.Status, Ports: sandbox.PortStrings(x.Ports), ExpiresAt: x.ExpiresAt}, err

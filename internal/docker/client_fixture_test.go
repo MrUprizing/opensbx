@@ -47,6 +47,10 @@ type dockerAPIFixture struct {
 	signalNoAck            bool
 	createBody             container.Config
 	createHost             container.HostConfig
+	runscRegistered        bool
+	xfsQuota               bool
+	defaultRuntime         string
+	inspectRuntimes        []string
 	containerID            string
 	containerLabels        map[string]string
 	containerHostPort      string

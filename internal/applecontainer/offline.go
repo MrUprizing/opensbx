@@ -7,7 +7,7 @@ import (
 
 var errOfflineImageUnavailable = errors.New("runtime: Apple container cannot create offline: the workload or configured vminit image is not fully available locally; explicitly prepare the missing local images before retrying; automatic downloads remain disabled")
 
-// Apple 1.4.1 Utility.containerConfigFromFlags fetches both the workload and
+// Apple 1.4.1 and 1.7.1 Utility.containerConfigFromFlags fetch the workload and
 // vminit with the same download limit. ClientImage.fetch first resolves locally;
 // its fallback pull rejects zero before sending any registry request. A missing
 // vminit is therefore an environment prerequisite failure, not a port collision.

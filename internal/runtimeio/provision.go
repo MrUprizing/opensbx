@@ -50,6 +50,7 @@ func (p *provisioned) Adopt(ctx context.Context, identity sandbox.Provenance) (a
 	}
 	row.ImageRoot = identity.Root
 	row.ImageManifest = identity.Manifest
+	row.BaseManifest = identity.BaseManifest
 	row.Image = identity.Root
 	row.NativeImage = p.image.ref
 	row.CacheVersion = identity.CacheVersion
@@ -80,6 +81,7 @@ func (p *provisioned) Recover(ctx context.Context, identity sandbox.Provenance, 
 	row.Image = identity.Root
 	row.ImageRoot = identity.Root
 	row.ImageManifest = identity.Manifest
+	row.BaseManifest = identity.BaseManifest
 	row.NativeImage = p.image.ref
 	row.CacheVersion = identity.CacheVersion
 	row.RecoveryError = cause.Error()

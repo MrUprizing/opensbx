@@ -2,8 +2,6 @@ package api
 
 import (
 	"context"
-	"errors"
-	"fmt"
 
 	"opensbx/models"
 
@@ -25,25 +23,25 @@ func addMCPSandboxTools(server *mcp.Server, d *facade) {
 		Timeout int    `json:"timeout" jsonschema:"new timeout in seconds (>0)"`
 	}
 
-	mcp.AddTool(server, &mcp.Tool{Name: "sandbox_list", Description: "List all sandboxes"},
-		func(ctx context.Context, _ *mcp.CallToolRequest, _ noArgs) (*mcp.CallToolResult, any, error) {
+	type sandboxList struct {
+		Sandboxes []models.SandboxSummary `json:"sandboxes"`
+	}
+	addMCPTool(server, "sandbox_list", "List all sandboxes", mcpRead,
+		func(ctx context.Context, _ noArgs) (sandboxList, error) {
 			items, err := d.List(ctx)
-			if err != nil {
-				return nil, nil, err
-			}
-			return mcpJSON(map[string]any{"sandboxes": items})
+			return sandboxList{items}, err
 		})
 
-	mcp.AddTool(server, &mcp.Tool{Name: "sandbox_create", Description: "Create a sandbox with optional compatible or restricted isolation, pids and storage_mib limits. Unsupported restrictions fail."},
-		func(ctx context.Context, _ *mcp.CallToolRequest, args sandboxCreateArgs) (*mcp.CallToolResult, any, error) {
+	addMCPTool(server, "sandbox_create", "Create a sandbox with optional compatible or restricted isolation, pids and storage_mib limits. Unsupported restrictions fail.", mcpAdd,
+		func(ctx context.Context, args sandboxCreateArgs) (models.CreateSandboxResponse, error) {
 			if args.Image == "" {
-				return nil, nil, fmt.Errorf("image is required")
+				return models.CreateSandboxResponse{}, mcpInvalid("image is required")
 			}
 			if violation := checkCreateLimits(args.Timeout, args.Resources); violation != nil {
-				return nil, nil, errors.New(violation.mcp)
+				return models.CreateSandboxResponse{}, mcpInvalid(violation.mcp)
 			}
 
-			resp, err := d.Create(ctx, models.CreateSandboxRequest{
+			return d.Create(ctx, models.CreateSandboxRequest{
 				Security:  args.Security,
 				Image:     args.Image,
 				Ports:     args.Ports,
@@ -51,128 +49,46 @@ func addMCPSandboxTools(server *mcp.Server, d *facade) {
 				Resources: args.Resources,
 				Env:       args.Env,
 			})
-			if err != nil {
-				return nil, nil, err
-			}
-			return mcpJSON(resp)
 		})
 
-	mcp.AddTool(server, &mcp.Tool{Name: "sandbox_get", Description: "Get sandbox details"},
-		func(ctx context.Context, _ *mcp.CallToolRequest, args sandboxIDArgs) (*mcp.CallToolResult, any, error) {
-			if args.ID == "" {
-				return nil, nil, fmt.Errorf("id is required")
-			}
-			resp, err := d.Inspect(ctx, args.ID)
-			if err != nil {
-				return nil, nil, err
-			}
-			return mcpJSON(resp)
-		})
+	addMCPTool(server, "sandbox_get", "Get sandbox details", mcpRead, withSandboxID(d.Inspect))
+	addMCPTool(server, "sandbox_stats", "Get sandbox resource stats", mcpRead, withSandboxID(d.Stats))
+	addMCPTool(server, "sandbox_network_get", "Get sandbox proxy routing network", mcpRead, withSandboxID(d.GetNetwork))
+	addMCPTool(server, "sandbox_start", "Start a sandbox", mcpChange, withSandboxID(d.Start))
+	addMCPTool(server, "sandbox_restart", "Restart a sandbox", mcpChange, withSandboxID(d.Restart))
 
-	mcp.AddTool(server, &mcp.Tool{Name: "sandbox_delete", Description: "Delete a sandbox"},
-		func(ctx context.Context, _ *mcp.CallToolRequest, args sandboxIDArgs) (*mcp.CallToolResult, any, error) {
-			if args.ID == "" {
-				return nil, nil, fmt.Errorf("id is required")
-			}
-			if err := d.Remove(ctx, args.ID); err != nil {
-				return nil, nil, err
-			}
-			return mcpJSON(map[string]string{"status": "deleted"})
-		})
+	for _, op := range []struct {
+		name, description, status string
+		run                       func(context.Context, string) error
+	}{
+		{"sandbox_delete", "Delete a sandbox", "deleted", d.Remove},
+		{"sandbox_stop", "Stop a sandbox", "stopped", d.Stop},
+		{"sandbox_pause", "Pause a sandbox", "paused", d.Pause},
+		{"sandbox_resume", "Resume a sandbox", "resumed", d.Resume},
+	} {
+		addMCPTool(server, op.name, op.description, mcpChange, withSandboxID(func(ctx context.Context, id string) (mcpStatus, error) {
+			return mcpStatus{op.status}, op.run(ctx, id)
+		}))
+	}
 
-	mcp.AddTool(server, &mcp.Tool{Name: "sandbox_start", Description: "Start a sandbox"},
-		func(ctx context.Context, _ *mcp.CallToolRequest, args sandboxIDArgs) (*mcp.CallToolResult, any, error) {
+	addMCPTool(server, "sandbox_renew_expiration", "Renew sandbox expiration", mcpChange,
+		func(ctx context.Context, args sandboxRenewArgs) (models.RenewExpirationResponse, error) {
 			if args.ID == "" {
-				return nil, nil, fmt.Errorf("id is required")
-			}
-			resp, err := d.Start(ctx, args.ID)
-			if err != nil {
-				return nil, nil, err
-			}
-			return mcpJSON(resp)
-		})
-
-	mcp.AddTool(server, &mcp.Tool{Name: "sandbox_stop", Description: "Stop a sandbox"},
-		func(ctx context.Context, _ *mcp.CallToolRequest, args sandboxIDArgs) (*mcp.CallToolResult, any, error) {
-			if args.ID == "" {
-				return nil, nil, fmt.Errorf("id is required")
-			}
-			if err := d.Stop(ctx, args.ID); err != nil {
-				return nil, nil, err
-			}
-			return mcpJSON(map[string]string{"status": "stopped"})
-		})
-
-	mcp.AddTool(server, &mcp.Tool{Name: "sandbox_restart", Description: "Restart a sandbox"},
-		func(ctx context.Context, _ *mcp.CallToolRequest, args sandboxIDArgs) (*mcp.CallToolResult, any, error) {
-			if args.ID == "" {
-				return nil, nil, fmt.Errorf("id is required")
-			}
-			resp, err := d.Restart(ctx, args.ID)
-			if err != nil {
-				return nil, nil, err
-			}
-			return mcpJSON(resp)
-		})
-
-	mcp.AddTool(server, &mcp.Tool{Name: "sandbox_pause", Description: "Pause a sandbox"},
-		func(ctx context.Context, _ *mcp.CallToolRequest, args sandboxIDArgs) (*mcp.CallToolResult, any, error) {
-			if args.ID == "" {
-				return nil, nil, fmt.Errorf("id is required")
-			}
-			if err := d.Pause(ctx, args.ID); err != nil {
-				return nil, nil, err
-			}
-			return mcpJSON(map[string]string{"status": "paused"})
-		})
-
-	mcp.AddTool(server, &mcp.Tool{Name: "sandbox_resume", Description: "Resume a sandbox"},
-		func(ctx context.Context, _ *mcp.CallToolRequest, args sandboxIDArgs) (*mcp.CallToolResult, any, error) {
-			if args.ID == "" {
-				return nil, nil, fmt.Errorf("id is required")
-			}
-			if err := d.Resume(ctx, args.ID); err != nil {
-				return nil, nil, err
-			}
-			return mcpJSON(map[string]string{"status": "resumed"})
-		})
-
-	mcp.AddTool(server, &mcp.Tool{Name: "sandbox_renew_expiration", Description: "Renew sandbox expiration"},
-		func(ctx context.Context, _ *mcp.CallToolRequest, args sandboxRenewArgs) (*mcp.CallToolResult, any, error) {
-			if args.ID == "" {
-				return nil, nil, fmt.Errorf("id is required")
+				return models.RenewExpirationResponse{}, mcpInvalid("id is required")
 			}
 			if args.Timeout <= 0 {
-				return nil, nil, fmt.Errorf("timeout must be > 0")
+				return models.RenewExpirationResponse{}, mcpInvalid("timeout must be > 0")
 			}
-			if err := d.RenewExpiration(ctx, args.ID, args.Timeout); err != nil {
-				return nil, nil, err
-			}
-			return mcpJSON(models.RenewExpirationResponse{Status: "renewed", Timeout: args.Timeout})
+			return models.RenewExpirationResponse{Status: "renewed", Timeout: args.Timeout}, d.RenewExpiration(ctx, args.ID, args.Timeout)
 		})
+}
 
-	mcp.AddTool(server, &mcp.Tool{Name: "sandbox_stats", Description: "Get sandbox resource stats"},
-		func(ctx context.Context, _ *mcp.CallToolRequest, args sandboxIDArgs) (*mcp.CallToolResult, any, error) {
-			if args.ID == "" {
-				return nil, nil, fmt.Errorf("id is required")
-			}
-			stats, err := d.Stats(ctx, args.ID)
-			if err != nil {
-				return nil, nil, err
-			}
-			return mcpJSON(stats)
-		})
-
-	mcp.AddTool(server, &mcp.Tool{Name: "sandbox_network_get", Description: "Get sandbox proxy routing network"},
-		func(ctx context.Context, _ *mcp.CallToolRequest, args sandboxIDArgs) (*mcp.CallToolResult, any, error) {
-			if args.ID == "" {
-				return nil, nil, fmt.Errorf("id is required")
-			}
-			network, err := d.GetNetwork(ctx, args.ID)
-			if err != nil {
-				return nil, nil, err
-			}
-			return mcpJSON(network)
-		})
-
+func withSandboxID[Out any](run func(context.Context, string) (Out, error)) func(context.Context, sandboxIDArgs) (Out, error) {
+	return func(ctx context.Context, args sandboxIDArgs) (Out, error) {
+		if args.ID == "" {
+			var zero Out
+			return zero, mcpInvalid("id is required")
+		}
+		return run(ctx, args.ID)
+	}
 }

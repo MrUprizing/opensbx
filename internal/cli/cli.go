@@ -26,9 +26,27 @@ type commandSpec struct {
 	min, max                               int
 }
 
+func (s commandSpec) acceptsImage() bool {
+	return s.group == "sandbox" && (s.name == "create" || s.name == "run")
+}
+
+func (s commandSpec) createsSandbox() bool {
+	return s.acceptsImage() || s.name == "clone"
+}
+
+func (s commandSpec) supportsQuiet() bool {
+	return s.name == "create" || s.name == "clone" || s.name == "exec" ||
+		s.group == "sandbox" && s.name == "list" || s.group == "snapshot" && s.name == "ls"
+}
+
 var commands = []commandSpec{
 	{"sandbox", "run", "run", "IMAGE [options] -- PROGRAM ARGS...", "Run once in an ephemeral sandbox and remove it on exit.", 1, 1},
-	{"sandbox", "create", "create", "IMAGE", "Create from an explicitly prepared local image.", 1, 1},
+	{"sandbox", "create", "create", "IMAGE | --snapshot NAME | --template PATH", "Create a sandbox from a local image or snapshot.", 0, 1},
+	{"sandbox", "clone", "clone", "TARGET", "Create a sandbox from a stopped sandbox.", 1, 1},
+	{"snapshot", "create", "", "TARGET [--name NAME]", "Save a stopped sandbox's filesystem as a snapshot.", 1, 1},
+	{"snapshot", "ls", "", "", "List snapshots.", 0, 0},
+	{"snapshot", "inspect", "", "SNAPSHOT", "Inspect a snapshot by exact name or ID.", 1, 1},
+	{"snapshot", "rm", "", "SNAPSHOT", "Remove a snapshot by exact name or ID.", 1, 1},
 	{"sandbox", "list", "ls", "", "List owned sandboxes.", 0, 0},
 	{"sandbox", "inspect", "inspect", "TARGET", "Inspect by exact name, full ID or unique ID prefix.", 1, 1},
 	{"command", "exec", "exec", "TARGET [options] -- PROGRAM ARGS...", "Run in the foreground, or return immediately with --detach.", 1, 1},
@@ -63,8 +81,8 @@ func (e *ExitError) Error() string { return fmt.Sprintf("exit status %d", e.Code
 // runOperation handles already-parsed/validated resource arguments. Both root
 // shortcuts and grouped Cobra leaves call this same operation.
 func runOperation(ctx context.Context, spec commandSpec, pos, program []string, o *options, in io.Reader, out, stderr io.Writer) error {
-	if o.quiet && !(spec.name == "create" || spec.name == "exec" || spec.group == "sandbox" && spec.name == "list") {
-		return errors.New("--quiet is supported only for create, sandbox list and detached exec")
+	if o.quiet && !spec.supportsQuiet() {
+		return errors.New("--quiet is supported only for create, clone, sandbox list, snapshot create/ls and detached exec")
 	}
 	if o.json && o.quiet {
 		return errors.New("--json and --quiet are incompatible")
@@ -139,12 +157,32 @@ func runOperation(ctx context.Context, spec commandSpec, pos, program []string, 
 		}
 		return output(out, value, o.json)
 	}
-	if spec.group == "sandbox" && (spec.name == "create" || spec.name == "run") {
-		var value models.CreateSandboxResponse
-		req := models.CreateSandboxRequest{Image: pos[0], Ports: o.ports, Timeout: ttl, Resources: resources, Env: o.env}
+	if spec.group == "snapshot" {
+		return snapshot(ctx, c, spec.name, pos, o, out)
+	}
+	if spec.createsSandbox() {
+		var security *models.SecurityOptions
 		if o.security != (models.SecurityOptions{}) {
-			req.Security = &o.security
+			security = &o.security
 		}
+		if spec.name == "clone" || o.snapshot != "" {
+			req := models.RestoreRequest{Ports: o.ports, Timeout: ttl, Resources: resources, Env: o.env, Security: security}
+			var value models.CreateSandboxResponse
+			if o.snapshot != "" {
+				value, err = c.RestoreSnapshot(ctx, o.snapshot, req)
+			} else {
+				id, resolveErr := c.Resolve(ctx, pos[0])
+				if resolveErr != nil {
+					return resolveErr
+				}
+				value, err = c.CloneSandbox(ctx, id, req)
+			}
+			if err != nil {
+				return err
+			}
+			return created(out, value.ID, value, o)
+		}
+		req := models.CreateSandboxRequest{Image: pos[0], Ports: o.ports, Timeout: ttl, Resources: resources, Env: o.env, Security: security}
 		if spec.name == "run" {
 			exec := models.ExecCommandRequest{Command: program[0], Args: program[1:], Cwd: o.cwd}
 			if o.interactive || o.tty {
@@ -156,18 +194,14 @@ func runOperation(ctx context.Context, spec commandSpec, pos, program []string, 
 		if req.HasSecurityOptions() {
 			path += "/secure"
 		}
-		err := c.Request(ctx, "POST", path, req, &value)
-		if err != nil {
+		var value models.CreateSandboxResponse
+		if err := c.Request(ctx, "POST", path, req, &value); err != nil {
 			return err
 		}
 		if value.ID == "" {
 			return errors.New("create response is missing sandbox ID")
 		}
-		if o.quiet {
-			_, err = fmt.Fprintln(out, terminaltext.Escape(value.ID, false))
-			return err
-		}
-		return output(out, value, o.json)
+		return created(out, value.ID, value, o)
 	}
 	if spec.group == "sandbox" && spec.name == "list" {
 		var value struct {
@@ -319,6 +353,14 @@ func readText(in io.Reader, input string) (string, error) {
 		return "", errors.New("file write accepts UTF-8 text only, not arbitrary binary data")
 	}
 	return string(data), nil
+}
+
+func created(out io.Writer, id string, value any, o *options) error {
+	if o.quiet {
+		_, err := fmt.Fprintln(out, terminaltext.Escape(id, false))
+		return err
+	}
+	return output(out, value, o.json)
 }
 
 func output(out io.Writer, value any, asJSON bool) error {

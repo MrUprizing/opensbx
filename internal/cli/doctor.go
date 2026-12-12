@@ -113,7 +113,12 @@ func appendServerChecks(ctx context.Context, report *doctor.Report, addr, token,
 		report.Add("runtime-match", doctor.Warning, "daemon did not report its runtime", "")
 	}
 	platform := strings.Trim(strings.Join([]string{capabilities.Platform.OS, capabilities.Platform.Architecture, capabilities.Platform.Variant}, "/"), "/")
-	report.Add("server-capabilities", doctor.Pass, fmt.Sprintf("runtime=%s version=%s platform=%s profile=%s", capabilities.Runtime, capabilities.Version, platform, capabilities.Profile), "")
+	report.Add("server-capabilities", doctor.Pass, fmt.Sprintf("runtime=%s version=%s platform=%s profile=%s snapshots=%t", capabilities.Runtime, capabilities.Version, platform, capabilities.Profile, capabilities.Availability.Snapshots), "")
+	if capabilities.Isolation == "" {
+		report.Add("server-isolation", doctor.Warning, "daemon did not report its selected isolation", "")
+	} else {
+		report.Add("server-isolation", doctor.Pass, "daemon selected isolation="+capabilities.Isolation, "")
+	}
 	if capabilities.Security.PIDs {
 		report.Add("security-pids", doctor.Pass, "PID limits are supported", "")
 	} else {

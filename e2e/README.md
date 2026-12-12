@@ -35,8 +35,9 @@ On Docker with `overlay2` on XFS and project quotas enabled, set
 and verify a bounded 40 MiB write is refused. Non-`overlay2` engines exercise
 the rejection path by default. The Docker isolation scenario requires PID limits.
 
-Apple Silicon macOS with Apple container 1.4.1 already running, its configured
-kernel installed and trusted vminit image locally available:
+Apple Silicon macOS with Apple Container
+[1.7.1 or 1.4.1](../docs/runtimes.md#apple-container-setup) already running,
+its configured kernel installed and trusted vminit image locally available:
 
 ```sh
 OPENSBX_E2E_RUNTIME=container \
@@ -83,6 +84,7 @@ throughput. Run it separately from other native suites; see
 | --- | --- |
 | AuthenticationAndOrigins | Health/readiness, valid API key, missing/wrong keys rejected on REST and MCP, foreign Origin rejected |
 | ImagesPullExportImport | Missing image rejected, explicit pull/list/inspect, CLI export/remove/import/inspect, selected OCI manifest preserved |
+| SnapshotAndClone | Stopped source, immutable filesystem, rejected policy downgrade, fresh CLI and MCP restores after daemon restart and source removal, binary data and permissions, second generation after parent deletion, exact cache cleanup |
 | IsolationPolicy | Constrained CLI creation, inspection, guest network, capabilities and mounts across restart; Docker also checks no-new-privileges, PID and tmpfs limits and daemon minimum after reopening SQLite |
 | CLITransportWorkflow | Real binary CLI authentication/create/exec/file operations, empty and large Unicode text, guest exit status, detached kill/wait, a >10-second silent `logs --follow`, API/MCP visibility of the CLI-owned resource, and two identical-argv commands where CLI signaling must terminate only the selected command |
 | DeveloperWorkflow | Authenticated doctor, offline template validation and overrides, ephemeral cleanup after nonzero exit and TTL, PTY, direct binary stdin, terminal size, and 1.5 MB file and directory round-trips including an empty directory and executable bits |
@@ -112,7 +114,8 @@ failures. It reads ownership from the isolated database (including recovery rows
 deletes through the API, stops the process, and verifies native absence. If API
 cleanup fails, an exact-ID native fallback is attempted; that failure still fails
 the test. Both sandbox and command table counts must be zero; assertions open the
-existing database read-only, without migrations or repairs. Newly introduced
+existing database read-only, without migrations or repairs. The snapshot table
+must also be empty, including temporary clones. Newly introduced
 private cache references are removed and pre-existing references checked. Finally
 the temporary database/catalog directory is removed and its absence verified.
 

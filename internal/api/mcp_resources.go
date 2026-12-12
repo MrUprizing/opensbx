@@ -2,11 +2,58 @@ package api
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
+	"regexp"
+	"strings"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-func addMCPContext(server *mcp.Server) {
+var mcpResourceID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+
+func mcpJSONResource(uri string, value any, err error) (*mcp.ReadResourceResult, error) {
+	if err != nil {
+		safe := mcpError(err)
+		if safe.Code == "NOT_FOUND" {
+			return nil, mcp.ResourceNotFoundError(uri)
+		}
+		return nil, errors.New(safe.Message)
+	}
+	data, err := json.Marshal(value)
+	if err != nil {
+		return nil, errors.New("cannot encode resource")
+	}
+	return &mcp.ReadResourceResult{Contents: []*mcp.ResourceContents{{
+		URI: uri, MIMEType: "application/json", Text: string(data),
+	}}}, nil
+}
+
+func addMCPContext(server *mcp.Server, d *facade) {
+	server.AddResource(&mcp.Resource{
+		Name: "system-capabilities", URI: "opensbx://system/capabilities", MIMEType: "application/json",
+		Description: "Current runtime capabilities and minimum security profile",
+	}, func(ctx context.Context, req *mcp.ReadResourceRequest) (*mcp.ReadResourceResult, error) {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		caps, err := mcpCapabilities(d)
+		return mcpJSONResource(req.Params.URI, caps, err)
+	})
+
+	const prefix = "opensbx://sandboxes/"
+	server.AddResourceTemplate(&mcp.ResourceTemplate{
+		Name: "sandbox", URITemplate: prefix + "{id}", MIMEType: "application/json",
+		Description: "Live sandbox details by public sandbox ID",
+	}, func(ctx context.Context, req *mcp.ReadResourceRequest) (*mcp.ReadResourceResult, error) {
+		id, ok := strings.CutPrefix(req.Params.URI, prefix)
+		if !ok || !mcpResourceID.MatchString(id) {
+			return nil, mcp.ResourceNotFoundError(req.Params.URI)
+		}
+		detail, err := d.Inspect(ctx, id)
+		return mcpJSONResource(req.Params.URI, detail, err)
+	})
+
 	server.AddResource(&mcp.Resource{
 		Name:        "opensbx-how-it-works",
 		Title:       "Opensbx MCP: How It Works",
@@ -50,9 +97,11 @@ func mcpHowItWorksDoc() string {
 Opensbx exposes tools to manage isolated local sandboxes.
 
 ## Core mental model
+- Check system_capabilities before choosing isolation or snapshot features.
 - ` + "`sandbox_run`" + ` runs one command in a disposable sandbox and returns its exit code and bounded UTF-8 output after cleanup.
 - ` + "`sandbox_create`" + ` provisions a container. Use security.profile=restricted for offline, read-only execution with bounded /tmp, fewer privileges and a process limit. Use sandbox_get to inspect security and resources.
-- ` + "`command_exec`" + ` runs processes inside that container.
+- ` + "`command_run`" + ` waits for a foreground command in an existing sandbox and returns exit_code, stdout and stderr (8 MiB combined).
+- ` + "`command_exec`" + ` starts a tracked command for later inspection.
 - ` + "`file_read`" + ` / ` + "`file_write`" + ` edits files in the container filesystem.
 - ` + "`file_push`" + ` writes base64 binary or tar to a new guest path. ` + "`file_pull`" + ` returns base64 tar. Use CLI transfers for larger payloads.
 - ` + "`sandbox_delete`" + ` destroys the environment.
@@ -66,7 +115,8 @@ Opensbx exposes tools to manage isolated local sandboxes.
 
 ## Frequent mistakes
 - Running commands in ` + "`/`" + ` instead of project directory.
-- Passing ` + "`env`" + ` as array instead of object map.
+- Passing command env as an array instead of an object map. Sandbox creation uses KEY=VALUE strings.
+- Automatically retrying a mutation after cancellation or an error. Inspect current state first.
 - Assuming create auto-starts your app.
 `
 }

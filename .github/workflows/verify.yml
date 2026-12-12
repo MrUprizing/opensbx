@@ -241,16 +241,16 @@ jobs:
       - name: Require Docker runtime
         if: ${{ matrix.runtime == 'docker' }}
         run: timeout 30s docker info
-      - name: Install signed Apple Container 1.4.1
+      - name: Install signed Apple Container 1.7.1
         if: ${{ matrix.runtime == 'container' }}
         run: |
           set -euo pipefail
           test "$(uname -m)" = arm64
-          installer="$RUNNER_TEMP/container-1.4.1-installer-signed.pkg"
+          installer="$RUNNER_TEMP/container-1.7.1-installer-signed.pkg"
           curl --fail --location --silent --show-error \
-            https://github.com/apple/container/releases/download/1.4.1/container-1.4.1-installer-signed.pkg \
+            https://github.com/apple/container/releases/download/1.7.1/container-1.7.1-installer-signed.pkg \
             --output "$installer"
-          printf '%s  %s\n' 'c0d2716afefbb194c93fae662e9cae7cc186bcbcf746816608ec673dd648a6a4' "$installer" | shasum -a 256 --check
+          printf '%s  %s\n' 'b6739caf3d47ca53a78f1a7edf32521420a75c7941838c3cefa75f30b80f5a97' "$installer" | shasum -a 256 --check
           pkgutil --check-signature "$installer"
           sudo installer -pkg "$installer" -target /
           container --version
@@ -261,12 +261,14 @@ jobs:
           set -euo pipefail
           mkdir -p diagnostics/apple-runtime
           {
-            # 1.4.1 registers and waits for the API before kernel installation.
             # Disable the first-start prompt; install the kernel explicitly below.
             container system start --disable-kernel-install --timeout 60 --log-root "$PWD/diagnostics/apple-runtime" </dev/null
             container system kernel set --recommended --force
-            container image pull --platform linux/arm64 --progress plain ghcr.io/apple/containerization/vminit:0.45.0
-            container system status
+            container image pull --platform linux/arm64 --progress plain ghcr.io/apple/containerization/vminit:0.54.0
+            status="$(container system status --format json)"
+            test "$(plutil -extract status raw -o - - <<<"$status")" = running
+            test "$(plutil -extract client.version raw -o - - <<<"$status")" = 1.7.1
+            test "$(plutil -extract server.version raw -o - - <<<"$status")" = 1.7.1
           } 2>&1 | tee diagnostics/apple-bootstrap.log
       - name: Packaged-binary E2E (harness race only)
         env:

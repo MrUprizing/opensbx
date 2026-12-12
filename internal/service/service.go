@@ -13,6 +13,7 @@ import (
 	"opensbx/internal/database"
 	"opensbx/internal/images"
 	"opensbx/internal/sandbox"
+	"opensbx/internal/snapshots"
 	"strconv"
 	"strings"
 	"time"
@@ -22,6 +23,7 @@ type Service struct {
 	sandbox.Runtime
 	cache   sandbox.Cache
 	images  *images.Store
+	snaps   *snapshots.Store
 	repo    *database.Repository
 	caps    sandbox.Capabilities
 	minimum string
@@ -47,6 +49,10 @@ func (s *Service) Create(ctx context.Context, opts sandbox.CreateOptions) (sandb
 }
 
 func (s *Service) create(ctx context.Context, opts sandbox.CreateOptions, ephemeral bool) (sandbox.Created, error) {
+	return s.provision(ctx, opts, ephemeral, nil, "")
+}
+
+func (s *Service) provision(ctx context.Context, opts sandbox.CreateOptions, ephemeral bool, pinned *sandbox.Image, base string) (sandbox.Created, error) {
 	policy, err := resolveSecurity(opts.Security, s.minimum, len(opts.Ports), s.caps.Security)
 	if err != nil {
 		return sandbox.Created{}, err
@@ -65,9 +71,14 @@ func (s *Service) create(ctx context.Context, opts sandbox.CreateOptions, epheme
 	if !s.caps.FractionalCPU && math.Trunc(opts.Resources.CPUs) != opts.Resources.CPUs {
 		return sandbox.Created{}, fmt.Errorf("%w: fractional CPUs", sandbox.ErrUnsupported)
 	}
-	image, err := s.images.ResolveImage(ctx, opts.Image, s.caps.Platform)
-	if err != nil {
-		return sandbox.Created{}, err
+	var image sandbox.Image
+	if pinned != nil {
+		image = *pinned
+	} else {
+		image, err = s.images.ResolveImage(ctx, opts.Image, s.caps.Platform)
+		if err != nil {
+			return sandbox.Created{}, err
+		}
 	}
 	if policy.ReadOnly || policy.StorageMiB > 0 {
 		cfg, err := image.Content.ConfigFile()
@@ -85,7 +96,7 @@ func (s *Service) create(ctx context.Context, opts sandbox.CreateOptions, epheme
 	if prepared == nil {
 		return sandbox.Created{}, errors.New("runtime returned no prepared image")
 	}
-	identity := sandbox.Provenance{Root: image.RootDigest, Manifest: image.ManifestDigest, CacheVersion: s.caps.Runtime + ":" + s.caps.Version}
+	identity := sandbox.Provenance{Root: image.RootDigest, Manifest: image.ManifestDigest, BaseManifest: base, CacheVersion: s.caps.Runtime + ":" + s.caps.Version}
 	if prepared.Identity().Root != identity.Root || prepared.Identity().Manifest != identity.Manifest {
 		return sandbox.Created{}, errors.New("prepared image identity mismatch")
 	}

@@ -2,6 +2,7 @@ package docker
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -10,6 +11,7 @@ import (
 	"opensbx/internal/sandbox"
 
 	"github.com/containerd/errdefs"
+	"github.com/moby/moby/api/types/container"
 	moby "github.com/moby/moby/client"
 )
 
@@ -50,7 +52,7 @@ func (c *Client) Start(ctx context.Context, id string) (runtimeio.RestartRespons
 	if err != nil {
 		return runtimeio.RestartResponse{}, wrapNotFound(err)
 	}
-	if err := c.verifyStoredSecurity(ctx, id, info.Container); err != nil {
+	if err := c.verifyStarted(ctx, *op, info.Container); err != nil {
 		return runtimeio.RestartResponse{}, err
 	}
 
@@ -154,7 +156,7 @@ func (c *Client) Restart(ctx context.Context, id string) (runtimeio.RestartRespo
 	if err != nil {
 		return runtimeio.RestartResponse{}, wrapNotFound(err)
 	}
-	if err := c.verifyStoredSecurity(ctx, id, info.Container); err != nil {
+	if err := c.verifyStarted(ctx, *op, info.Container); err != nil {
 		return runtimeio.RestartResponse{}, err
 	}
 
@@ -176,6 +178,18 @@ func (c *Client) Restart(ctx context.Context, id string) (runtimeio.RestartRespo
 		Ports:     portKeys(ports),
 		ExpiresAt: expiresAt,
 	}, nil
+}
+
+func (c *Client) verifyStarted(ctx context.Context, op database.Operation, info container.InspectResponse) error {
+	err := c.verifyStoredSecurity(ctx, op.NativeID, info)
+	if c.isolation() != "gvisor" || !errors.Is(err, sandbox.ErrUnsupported) {
+		return err
+	}
+	// Immediately reconcile an unconfirmed guest instead of waiting for the
+	// background retry. Reconciliation rechecks ownership before stopping it.
+	cleanup, cancel := context.WithTimeout(context.Background(), runtimeio.RecoveryAttemptBudget)
+	defer cancel()
+	return errors.Join(err, c.reconcile(cleanup, op))
 }
 
 // Remove removes a sandbox forcefully and cancels its expiration timer.

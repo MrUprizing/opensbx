@@ -3,6 +3,7 @@ package models
 // CapabilitiesResponse is the public, non-secret runtime diagnostics contract.
 type CapabilitiesResponse struct {
 	Runtime      string                 `json:"runtime"`
+	Isolation    string                 `json:"isolation"`
 	Version      string                 `json:"version"`
 	Platform     CapabilityPlatform     `json:"platform"`
 	Profile      string                 `json:"profile"`
@@ -27,6 +28,7 @@ type CapabilitySecurity struct {
 }
 
 type CapabilityAvailability struct {
+	Snapshots     bool `json:"snapshots"`
 	Pause         bool `json:"pause"`
 	FractionalCPU bool `json:"fractional_cpu"`
 }

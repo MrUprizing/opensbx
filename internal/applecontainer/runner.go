@@ -1,5 +1,5 @@
 // Package applecontainer implements the sandbox contract using Apple container
-// 1.4.1's CLI JSON schema. No host shell or runtime compiler is used.
+// 1.4.1 and 1.7.1 CLI JSON schemas. No host shell or runtime compiler is used.
 package applecontainer
 
 import (

@@ -310,7 +310,7 @@ func (r *Repository) UpdateProvenance(row Sandbox, adopt bool) error {
 		}
 		result := tx.Model(&Sandbox{}).Where("id = ? AND native_id = ?", row.ID, row.NativeID).
 			Where("COALESCE(runtime_kind, '') = ? AND COALESCE(attempt_token, '') = ?", row.RuntimeKind, row.AttemptToken).
-			Updates(map[string]any{"image": row.Image, "image_root": row.ImageRoot, "image_manifest": row.ImageManifest, "native_image": row.NativeImage, "cache_version": row.CacheVersion, "recovery_error": row.RecoveryError})
+			Updates(map[string]any{"image": row.Image, "image_root": row.ImageRoot, "image_manifest": row.ImageManifest, "base_manifest": row.BaseManifest, "native_image": row.NativeImage, "cache_version": row.CacheVersion, "recovery_error": row.RecoveryError})
 		if result.Error != nil {
 			return result.Error
 		}

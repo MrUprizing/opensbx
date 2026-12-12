@@ -25,12 +25,12 @@ func (c *Client) file(ctx context.Context, id, path, script string, stdin io.Rea
 	if row == nil {
 		return "", sandbox.ErrNotFound
 	}
-	if row.Security != nil && row.Security.Constrained() {
+	if c.isolation() == "gvisor" || row.Isolation == "gvisor" || row.Security != nil && row.Security.Constrained() {
 		info, err := c.cli.ContainerInspect(ctx, id, moby.ContainerInspectOptions{})
 		if err != nil {
 			return "", wrapNotFound(err)
 		}
-		if err := verifyOwnerSecurity(row, info.Container); err != nil {
+		if err := c.verifyOwnerSecurity(row, info.Container); err != nil {
 			return "", err
 		}
 	}

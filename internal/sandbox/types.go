@@ -18,6 +18,8 @@ type ResourceLimits struct {
 type Capabilities struct {
 	Security             SecurityCapabilities
 	Runtime, Version     string
+	Isolation            string
+	Snapshots            bool
 	Platform             Platform
 	Pause, FractionalCPU bool
 }

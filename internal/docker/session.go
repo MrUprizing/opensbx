@@ -41,7 +41,7 @@ func (c *Client) attachSession(ctx context.Context, id string, opts moby.ExecCre
 	if native.State == nil || !native.State.Running || native.State.Paused {
 		return "", empty, sandbox.ErrNotRunning
 	}
-	if err := verifyOwnerSecurity(row, native); err != nil {
+	if err := c.verifyOwnerSecurity(row, native); err != nil {
 		return "", empty, err
 	}
 	exec, err := c.cli.ExecCreate(ctx, id, opts)

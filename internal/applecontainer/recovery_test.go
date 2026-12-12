@@ -90,7 +90,7 @@ func TestRecoverRetriesOverdueStopWithOriginalDeadline(t *testing.T) {
 		switch {
 		case reflect.DeepEqual(args, []string{"list", "--all", "--format", "json"}):
 			_, _ = io.WriteString(out, listJSON(id, state, "[]"))
-		case reflect.DeepEqual(args, []string{"stop", id}):
+		case reflect.DeepEqual(args, []string{"stop", "--time", "0", id}), reflect.DeepEqual(args, []string{"stop", id}):
 			if stopFailures > 0 {
 				stopFailures--
 				return errors.New("temporary stop failure")

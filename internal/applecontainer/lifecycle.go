@@ -10,6 +10,21 @@ import (
 	"opensbx/internal/sandbox"
 )
 
+// Apple waits five seconds for PID 1 by default. Leave time for VM teardown
+// and durable completion inside the shorter TTL and startup recovery budgets.
+func (c *Client) stopNative(ctx context.Context, id string) error {
+	args := []string{"stop"}
+	if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) <= runtimeio.RecoveryAttemptBudget {
+		grace := "1"
+		if time.Until(deadline) <= runtimeio.RecoveryWarmupBudget {
+			grace = "0"
+		}
+		args = append(args, "--time", grace)
+	}
+	_, err := c.run(ctx, nil, append(args, id)...)
+	return err
+}
+
 func (c *Client) stopLocked(ctx context.Context, id string) error {
 	if _, err := c.owned(id); err != nil {
 		return err
@@ -40,7 +55,7 @@ func (c *Client) stopLocked(ctx context.Context, id string) error {
 		c.changed(id)
 		return sandbox.ErrAlreadyStopped
 	}
-	if _, err := c.run(ctx, nil, "stop", id); err != nil {
+	if err := c.stopNative(ctx, id); err != nil {
 		return err
 	}
 	if err := c.repo.CompleteOperation(*op, nil, nil); err != nil {

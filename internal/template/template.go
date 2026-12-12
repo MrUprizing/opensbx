@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"go.yaml.in/yaml/v3"
+	"opensbx/internal/client/resourceid"
 )
 
 const MaxBytes = 1 << 20
@@ -19,7 +20,8 @@ var envKeyPattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
 type Template struct {
 	Version   int               `yaml:"version" json:"version"`
-	Image     string            `yaml:"image" json:"image"`
+	Image     string            `yaml:"image,omitempty" json:"image,omitempty"`
+	Snapshot  string            `yaml:"snapshot,omitempty" json:"snapshot,omitempty"`
 	Resources *Resources        `yaml:"resources,omitempty" json:"resources,omitempty"`
 	TTL       *string           `yaml:"ttl,omitempty" json:"ttl,omitempty"`
 	Ports     []string          `yaml:"ports,omitempty" json:"ports,omitempty"`
@@ -83,6 +85,9 @@ func validateNodes(node *yaml.Node, parent string) error {
 	if node.Kind == yaml.MappingNode {
 		for i := 0; i < len(node.Content); i += 2 {
 			key, value := node.Content[i], node.Content[i+1]
+			if parent == "" && (key.Value == "image" || key.Value == "snapshot") && value.Value == "" {
+				return fmt.Errorf("%s must be a nonempty string", key.Value)
+			}
 			if (parent == "" && key.Value == "version" || parent == "resources" && key.Value == "pids") && value.Tag != "!!int" {
 				return fmt.Errorf("%s must be an integer", key.Value)
 			}
@@ -107,7 +112,14 @@ func (t Template) Validate() error {
 	if t.Version != 1 {
 		return errors.New("version must be 1")
 	}
-	if strings.TrimSpace(t.Image) == "" || strings.ContainsAny(t.Image, "\x00\r\n") {
+	if (t.Image == "") == (t.Snapshot == "") {
+		return errors.New("template requires exactly one of image or snapshot")
+	}
+	if t.Snapshot != "" {
+		if err := resourceid.ValidateSnapshot(t.Snapshot); err != nil {
+			return err
+		}
+	} else if strings.TrimSpace(t.Image) == "" || strings.ContainsAny(t.Image, "\x00\r\n") {
 		return errors.New("image must be a nonempty string")
 	}
 	if t.Resources != nil {

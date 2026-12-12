@@ -116,8 +116,13 @@ the relevant adapter, and OCI image operations in `internal/images`.
   content before publication; retagging cannot redirect an already-resolved image.
 - Registry requests validate destinations and do not forward credentials across
   hosts. Custom cross-origin token/CDN services fail closed by default.
-- OCI images represent filesystem/configuration, not running process snapshots.
-  Checkpointing and snapshot portability are not implemented.
+- `internal/snapshots` reserves SQLite metadata before exporting a stopped
+  sandbox under the native lifecycle lock. `internal/images` rebuilds a private
+  single-layer OCI graph using the pinned base config, never native environment
+  or ownership labels. Only verified graphs become visible. The daemon removes
+  unfinished captures, direct-clone staging and unpublished snapshots on startup
+  under the execution DB lock. In-flight restores pin their immutable ID until
+  provisioning returns. See [filesystem snapshots](snapshots.md).
 
 ## Command identity and bounded observations
 

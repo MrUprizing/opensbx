@@ -6,7 +6,7 @@ are the same for both supported backends.
 | Runtime | Supported host | Requirements and notes |
 | --- | --- | --- |
 | Docker | Linux, macOS, Windows | Local Docker daemon already running; default backend |
-| Apple container | Apple Silicon, macOS 26+ | Apple `container` CLI and server 1.4.1 already installed and running; `linux/arm64` images only |
+| Apple container | Apple Silicon, macOS 26+ | Matching `container` CLI and service versions: 1.7.1 or 1.4.1; `linux/arm64` images only |
 
 Select the backend when starting the server (it runs in the background):
 
@@ -25,26 +25,40 @@ launching process's `PATH`, then start the service for the same macOS user:
 
 ```sh
 container system start
+container system status --format json
+opensbx doctor --runtime container
 ```
 
 The configured kernel and trusted vminit image must be available locally before
-creating sandboxes. With the default configuration, prepare vminit explicitly:
+creating sandboxes. Check `container system property list` for the configured
+`vminit.image`. Prepare that image explicitly if missing. The default for 1.7.1
+is `0.54.0`; for 1.4.1 use `0.45.0` instead:
 
 ```sh
 container image pull --platform linux/arm64 --progress plain \
-  ghcr.io/apple/containerization/vminit:0.45.0
+  ghcr.io/apple/containerization/vminit:0.54.0
 ```
 
 Kernel setup is done using the Apple runtime's `container system kernel` workflow.
 OpenSBX does not download either runtime prerequisite during sandbox creation.
+Keep the native image cache intact during creation: 1.7.1 can query a registry
+for platform metadata if the local index disappears after OpenSBX checks it.
+
+Published ports may require macOS **Local Network** permission for
+`container-runtime-linux`. If a loopback connection resets, check
+`container system logs --last 2m` for `backend - connect failed` and
+`No route to host` ([Apple Container issue #2067](https://github.com/apple/container/issues/2067#issuecomment-5174583878)).
 
 ## Runtime differences
 
+- Docker with `runc` and Apple Container support [filesystem snapshots and
+  clones](snapshots.md) of stopped sandboxes. With [gVisor](gvisor.md), copy
+  out changes while the sandbox is running: stopping can discard them.
 - Apple requires managed `linux/arm64` images and supports whole CPUs from 1 to 4;
   fractional CPU limits and pause/resume are not available there.
 - Docker supports fractional CPUs. The `restricted` profile requires Docker
   with PID limits. Writable-layer quotas require `overlay2` on XFS with project
-  quotas. Apple Container can combine `--network none`, `--read-only` and
+  quotas and are disabled for gVisor. Apple Container can combine `--network none`, `--read-only` and
   `--drop-all-capabilities` but rejects the full `restricted` profile.
   See the [security matrix](security.md#runtime-support).
 - Apple guest images need `/bin/sh`, Linux `/proc`, `sleep`, and basic file

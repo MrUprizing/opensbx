@@ -1,6 +1,7 @@
 package applecontainer
 
 import (
+	"encoding/json"
 	"io"
 	"strings"
 	"testing"
@@ -10,6 +11,23 @@ import (
 	"opensbx/internal/runtimeio"
 	"opensbx/internal/sandbox"
 )
+
+func TestApple171IsolationInventory(t *testing.T) {
+	// Security fields from `container list --all --format json` on 1.7.1.
+	const data = `{"configuration":{"capAdd":[],"capDrop":["ALL"],
+		"mounts":[{"destination":"/tmp","options":["nosuid","nodev","noexec","size=32m","mode=1777"],"source":"tmpfs","type":{"tmpfs":{}}}],
+		"networks":[],"publishedPorts":[],"publishedSockets":[],"readOnly":true,
+		"resources":{"cpuOverhead":1,"cpus":1,"memoryInBytes":536870912},"virtualization":false},"status":{"networks":[],"state":"stopped"}}`
+	var info containerInfo
+	require.NoError(t, json.Unmarshal([]byte(data), &info))
+	policy := sandbox.SecurityPolicy{Network: "none", ReadOnly: true, DropAllCapabilities: true, TmpMiB: 32}
+	require.NoError(t, verifySecurity(info, policy))
+	info.Configuration.CapAdd = []string{"NET_RAW"}
+	require.ErrorIs(t, verifySecurity(info, policy), sandbox.ErrUnsupported)
+	info.Configuration.CapAdd = nil
+	info.Configuration.Networks = nil
+	require.ErrorIs(t, verifySecurity(info, policy), sandbox.ErrUnsupported)
+}
 
 func TestAppleIsolationCreationAndDrift(t *testing.T) {
 	var id string

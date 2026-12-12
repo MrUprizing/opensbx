@@ -105,7 +105,7 @@ type ImageDetail struct {
 	ImageSummary
 	Created, Architecture, OS string
 }
-type Provenance struct{ Root, Manifest, CacheVersion string }
+type Provenance struct{ Root, Manifest, CacheVersion, BaseManifest string }
 
 // Provisioned is a bounded creation transaction. Its native reference remains
 // inside the adapter; compensation cannot be redirected to an arbitrary ID.

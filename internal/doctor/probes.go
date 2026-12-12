@@ -3,7 +3,6 @@ package doctor
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"net"
 	"net/url"
@@ -14,6 +13,7 @@ import (
 	"time"
 
 	moby "github.com/moby/moby/client"
+	"opensbx/internal/applecontainer"
 )
 
 const probeOutputLimit = 64 << 10
@@ -61,28 +61,12 @@ func appleContainerCheck(ctx context.Context, r *Report) {
 		r.Add("runtime", Fail, "Apple container status probe failed", "install the signed container CLI and start the service with `container system start`")
 		return
 	}
-	var status struct {
-		Status string `json:"status"`
-		Client struct {
-			Version string `json:"version"`
-		} `json:"client"`
-		Server struct {
-			Version string `json:"version"`
-		} `json:"server"`
-	}
-	if err := json.Unmarshal(output, &status); err != nil {
-		r.Add("runtime", Fail, "Apple container returned invalid status data", "upgrade the CLI/service to version 1.4.1")
+	version, err := applecontainer.ValidateStatus(output)
+	if err != nil {
+		r.Add("runtime", Fail, err.Error(), "check `container system status --format json`")
 		return
 	}
-	if status.Status != "running" {
-		r.Add("runtime", Fail, "Apple container service is not running", "start it with `container system start`; doctor will not start it")
-		return
-	}
-	if status.Client.Version != "1.4.1" || status.Server.Version != "1.4.1" {
-		r.Add("runtime", Fail, "Apple container CLI and service must both be version 1.4.1", "install the matching signed release and restart the service")
-		return
-	}
-	r.Add("runtime", Pass, "Apple container service running; client/server version 1.4.1", "")
+	r.Add("runtime", Pass, "Apple container service running; client/server version "+version, "")
 }
 
 func dockerCheck(ctx context.Context, r *Report) {
@@ -108,6 +92,21 @@ func dockerCheck(ctx context.Context, r *Report) {
 		return
 	}
 	r.Add("runtime", Pass, "Docker daemon version "+info.Info.ServerVersion, "")
+	_, registered := info.Info.Runtimes["runsc"]
+	runscCheck(r, registered, info.Info.DefaultRuntime == "runsc")
+}
+
+func runscCheck(r *Report, registered, isDefault bool) {
+	switch {
+	case !registered && isDefault:
+		r.Add("docker-runsc", Fail, "Docker names runsc as default but does not list it as registered", "check the Docker runtime configuration")
+	case !registered:
+		r.Add("docker-runsc", Skipped, "optional gVisor runtime runsc is not registered", "")
+	case isDefault:
+		r.Add("docker-runsc", Pass, "runsc is registered and is Docker's default runtime", "")
+	default:
+		r.Add("docker-runsc", Pass, "runsc is registered but is not Docker's default runtime", "")
+	}
 }
 
 func validateLocalDockerEndpoint(raw string) error {

@@ -147,6 +147,10 @@ func TestAppleHealthRequiresExactServiceAndVersionSchema(t *testing.T) {
 		wantErr       bool
 	}{
 		{"valid", `{"status":"running","client":{"version":"1.4.1"},"server":{"version":"1.4.1"}}`, false},
+		{"current", `{"client":{"appName":"container","version":"1.7.1"},"host":{"architecture":"arm64"},"server":{"appName":"container-apiserver","version":"1.7.1"},"status":"running"}`, false},
+		{"mixed pair", `{"status":"running","client":{"version":"1.7.1"},"server":{"version":"1.4.1"}}`, true},
+		{"unvalidated pair", `{"status":"running","client":{"version":"1.7.2"},"server":{"version":"1.7.2"}}`, true},
+		{"missing server", `{"status":"running","client":{"version":"1.7.1"}}`, true},
 		{"stopped", `{"status":"stopped","client":{"version":"1.4.1"},"server":{"version":"1.4.1"}}`, true},
 		{"wrong version", `{"status":"running","client":{"version":"1.4.0"},"server":{"version":"1.4.1"}}`, true},
 		{"malformed", `{`, true},

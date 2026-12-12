@@ -8,6 +8,9 @@ fallback to a weaker profile.
 
 ## Threat model
 
+See [gVisor](gvisor.md) for the optional Docker isolation mechanism and
+[snapshots](snapshots.md) for filesystem retention and restoration rules.
+
 The controls limit what guest processes can reach, change and consume. Trust
 the host, runtime, daemon, local state directory and anyone with management
 access. Docker containers share the Linux kernel of the host or Docker VM.
@@ -62,20 +65,23 @@ avoid unaccounted writable storage.
 
 ## Runtime support
 
-| Control | Docker (Linux) | Apple Container 1.4.1 |
+| Control | Docker (Linux) | Apple Container 1.7.1 / 1.4.1 |
 | --- | --- | --- |
 | Network `none` | Yes | Yes |
 | Read-only root and bounded `/tmp` | Yes | Yes |
 | Drop all capabilities | Yes | Yes |
 | No new privileges on exec | Yes | Rejected |
 | Sandbox-wide task limit | Requires PID cgroup support | Rejected |
-| Writable-layer quota | `overlay2` on XFS with project quotas | Rejected |
+| Writable-layer quota | `overlay2` on XFS with project quotas, except gVisor | Rejected |
 | Full `restricted` profile | Requires PID cgroup support | Rejected |
 
+With [gVisor](gvisor.md), the Docker PID cgroup also covers the runtime's
+own tasks. Exhausting it can stop the sandbox and discard guest writes.
 Docker's `overlayfs` snapshotter is distinct from `overlay2`. OpenSBX checks
 the reported driver and backing filesystem; Docker must accept the quota and
 report the requested size. See [Docker storage options](https://docs.docker.com/reference/cli/dockerd/#overlay2-options).
-For Apple, see the [1.4.1 command reference](https://github.com/apple/container/blob/1.4.1/docs/command-reference.md).
+For Apple, see the [1.7.1](https://github.com/apple/container/blob/1.7.1/docs/command-reference.md)
+and [1.4.1](https://github.com/apple/container/blob/1.4.1/docs/command-reference.md) command references.
 The adapters check native configuration before and after starting a constrained
 sandbox. They do not continuously monitor out-of-band runtime changes. Manage
 the sandbox through OpenSBX, not directly through its runtime.

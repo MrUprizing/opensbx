@@ -39,7 +39,7 @@ func TestRecoverRegistersRetryForEveryOverdueSandboxBeforeCallerBudgetExpires(t 
 			first := strings.TrimSuffix(strings.TrimPrefix(listJSON(firstID, "running", "[]"), "["), "]")
 			second := strings.TrimSuffix(strings.TrimPrefix(listJSON(secondID, "running", "[]"), "["), "]")
 			_, _ = io.WriteString(out, "["+first+","+second+"]")
-		case len(args) == 2 && args[0] == "stop":
+		case len(args) == 4 && reflect.DeepEqual(args[:3], []string{"stop", "--time", "0"}):
 			select {
 			case stopEntered <- struct{}{}:
 			default:
@@ -103,7 +103,7 @@ func TestRecoverInternalWarmupRegistersAllDeadlinesAndReturnsForListenerStartup(
 			first := strings.TrimSuffix(strings.TrimPrefix(listJSON(firstID, "running", "[]"), "["), "]")
 			second := strings.TrimSuffix(strings.TrimPrefix(listJSON(secondID, "running", "[]"), "["), "]")
 			_, _ = io.WriteString(out, "["+first+","+second+"]")
-		case len(args) == 2 && args[0] == "stop":
+		case len(args) == 4 && reflect.DeepEqual(args[:3], []string{"stop", "--time", "0"}):
 			select {
 			case stopEntered <- struct{}{}:
 			default:

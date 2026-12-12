@@ -114,14 +114,20 @@ func (s *mcpDockerStub) ListImages(context.Context) ([]sandbox.ImageSummary, err
 
 func newMCPTestSession(t *testing.T, d sandbox.Application) *mcp.ClientSession {
 	t.Helper()
+	return newMCPTestSessionWithOptions(t, d, nil)
+}
+
+func newMCPTestSessionWithOptions(t *testing.T, d sandbox.Application, opts *mcp.ClientOptions) *mcp.ClientSession {
+	t.Helper()
 	server := mcp.NewServer(&mcp.Implementation{Name: "test", Version: "1"}, nil)
-	addMCPTools(server, &facade{app: d})
-	addMCPContext(server)
+	f := &facade{app: d}
+	addMCPTools(server, f)
+	addMCPContext(server, f)
 	serverTransport, clientTransport := mcp.NewInMemoryTransports()
 	if _, err := server.Connect(context.Background(), serverTransport, nil); err != nil {
 		t.Fatalf("connect test MCP server: %v", err)
 	}
-	session, err := mcp.NewClient(&mcp.Implementation{Name: "test-client", Version: "1"}, nil).Connect(context.Background(), clientTransport, nil)
+	session, err := mcp.NewClient(&mcp.Implementation{Name: "test-client", Version: "1"}, opts).Connect(context.Background(), clientTransport, nil)
 	if err != nil {
 		t.Fatalf("connect test MCP client: %v", err)
 	}
@@ -136,8 +142,10 @@ func TestMCPToolsExposeAndExecutePublicOperations(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListTools() error: %v", err)
 	}
-	if len(tools.Tools) != 29 {
-		t.Fatalf("ListTools() returned %d tools, want 29", len(tools.Tools))
+	for _, tool := range tools.Tools {
+		if tool.OutputSchema == nil || tool.Annotations == nil {
+			t.Errorf("%s: missing output schema or annotations", tool.Name)
+		}
 	}
 
 	cases := []struct {
@@ -182,6 +190,9 @@ func TestMCPToolsExposeAndExecutePublicOperations(t *testing.T) {
 			}
 			if len(result.Content) == 0 {
 				t.Fatal("CallTool() returned no content")
+			}
+			if result.StructuredContent == nil {
+				t.Fatal("CallTool() returned no structured content")
 			}
 		})
 	}
@@ -295,8 +306,8 @@ func TestMCPToolsReportValidationAndDockerErrors(t *testing.T) {
 func TestMCPResourcesAndPromptExposeGuidance(t *testing.T) {
 	session := newMCPTestSession(t, &mcpDockerStub{})
 	resources, err := session.ListResources(context.Background(), &mcp.ListResourcesParams{})
-	if err != nil || len(resources.Resources) != 2 {
-		t.Fatalf("ListResources() = %v, %v; want two docs", resources, err)
+	if err != nil || len(resources.Resources) < 3 {
+		t.Fatalf("ListResources() = %v, %v; want docs and capabilities", resources, err)
 	}
 	for _, uri := range []string{"opensbx://docs/how-it-works", "opensbx://docs/quickstart"} {
 		got, err := session.ReadResource(context.Background(), &mcp.ReadResourceParams{URI: uri})
@@ -361,8 +372,8 @@ func TestMCPBackendFailuresAreToolErrorsNotSuccessfulPayloads(t *testing.T) {
 				t.Fatalf("expected one tool error, got %+v", result)
 			}
 			text, ok := result.Content[0].(*mcp.TextContent)
-			if !ok || !strings.Contains(text.Text, "docker fixture failure") {
-				t.Fatalf("tool error lost backend failure: %+v", result.Content)
+			if !ok || !strings.Contains(text.Text, "INTERNAL_ERROR") || strings.Contains(text.Text, "docker fixture failure") {
+				t.Fatalf("expected safe backend error: %+v", result.Content)
 			}
 			if result.StructuredContent != nil {
 				t.Fatalf("failed operation returned a successful structured payload: %+v", result.StructuredContent)
@@ -390,8 +401,8 @@ func TestMCPWaitFailuresDoNotReturnAnUnfinishedCommandAsSuccess(t *testing.T) {
 				t.Fatalf("expected wait failure, got %+v", result)
 			}
 			text, ok := result.Content[0].(*mcp.TextContent)
-			if !ok || !strings.Contains(text.Text, "waiting interrupted") {
-				t.Fatalf("missing wait error: %+v", result.Content)
+			if !ok || !strings.Contains(text.Text, "INTERNAL_ERROR") || strings.Contains(text.Text, "waiting interrupted") {
+				t.Fatalf("expected safe wait error: %+v", result.Content)
 			}
 			if d.waitSandboxID != "sb-1" || d.waitCommandID != "cmd-1" {
 				t.Fatalf("wait routed to %q/%q", d.waitSandboxID, d.waitCommandID)

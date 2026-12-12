@@ -2,10 +2,10 @@ package api
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
 
 	"opensbx/internal/sandbox"
+	"opensbx/models"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -19,7 +19,7 @@ func NewMCPHandler(app sandbox.Application) http.Handler {
 	}, &mcp.ServerOptions{Instructions: mcpServerInstructions()})
 
 	addMCPTools(server, d)
-	addMCPContext(server)
+	addMCPContext(server, d)
 	return mcp.NewStreamableHTTPHandler(func(_ *http.Request) *mcp.Server {
 		return server
 	}, &mcp.StreamableHTTPOptions{})
@@ -31,13 +31,36 @@ type sandboxIDArgs struct {
 	ID string `json:"id" jsonschema:"sandbox id"`
 }
 
+type mcpStatus struct {
+	Status string `json:"status"`
+}
+
+var (
+	mcpRead     = &mcp.ToolAnnotations{ReadOnlyHint: true, DestructiveHint: new(false), OpenWorldHint: new(false)}
+	mcpAdd      = &mcp.ToolAnnotations{DestructiveHint: new(false), OpenWorldHint: new(false)}
+	mcpChange   = &mcp.ToolAnnotations{DestructiveHint: new(true), OpenWorldHint: new(false)}
+	mcpExternal = &mcp.ToolAnnotations{DestructiveHint: new(true), OpenWorldHint: new(true)}
+)
+
+// Concrete output types let the SDK infer and validate outputSchema, and
+// produce both structuredContent and the equivalent JSON text for older clients.
+func addMCPTool[In, Out any](server *mcp.Server, name, description string, hints *mcp.ToolAnnotations, run func(context.Context, In) (Out, error)) {
+	mcp.AddTool(server, &mcp.Tool{Name: name, Description: description, Annotations: hints},
+		func(ctx context.Context, _ *mcp.CallToolRequest, args In) (*mcp.CallToolResult, Out, error) {
+			out, err := run(ctx, args)
+			return nil, out, err
+		})
+}
+
 func addMCPTools(server *mcp.Server, d *facade) {
-	mcp.AddTool(server, &mcp.Tool{Name: "system_health", Description: "Check selected local runtime health"},
-		func(ctx context.Context, _ *mcp.CallToolRequest, _ noArgs) (*mcp.CallToolResult, any, error) {
-			if err := d.Ping(ctx); err != nil {
-				return nil, nil, err
-			}
-			return mcpJSON(map[string]any{"status": "healthy"})
+	server.AddReceivingMiddleware(mcpToolMiddleware)
+	addMCPTool(server, "system_health", "Check selected local runtime health", mcpRead,
+		func(ctx context.Context, _ noArgs) (mcpStatus, error) {
+			return mcpStatus{"healthy"}, d.Ping(ctx)
+		})
+	addMCPTool(server, "system_capabilities", "Get runtime, isolation, security controls and feature availability", mcpRead,
+		func(_ context.Context, _ noArgs) (models.CapabilitiesResponse, error) {
+			return mcpCapabilities(d)
 		})
 
 	addMCPSandboxTools(server, d)
@@ -46,16 +69,13 @@ func addMCPTools(server *mcp.Server, d *facade) {
 	addMCPRunTool(server, d)
 	addMCPTransferTools(server, d)
 	addMCPImageTools(server, d)
+	addMCPSnapshotTools(server, d)
 }
 
-func mcpJSON(v any) (*mcp.CallToolResult, any, error) {
-	b, err := json.Marshal(v)
-	if err != nil {
-		return nil, nil, err
+func mcpCapabilities(d *facade) (models.CapabilitiesResponse, error) {
+	provider, ok := d.app.(capabilityProvider)
+	if !ok {
+		return models.CapabilitiesResponse{}, sandbox.ErrUnsupported
 	}
-	return &mcp.CallToolResult{
-		Content: []mcp.Content{
-			&mcp.TextContent{Text: string(b)},
-		},
-	}, nil, nil
+	return capabilityResponse(provider.DoctorCapabilities()), nil
 }

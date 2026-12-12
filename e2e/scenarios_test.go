@@ -32,6 +32,7 @@ func TestEndToEnd(t *testing.T) {
 	}{
 		{"AuthenticationAndOrigins", h.authentication},
 		{"ImagesPullExportImport", h.images},
+		{"SnapshotAndClone", h.snapshots},
 		{"IsolationPolicy", h.isolationPolicy},
 		{"CLITransportWorkflow", h.cliWorkflow},
 		{"DeveloperWorkflow", h.developerWorkflow},

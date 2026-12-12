@@ -37,10 +37,11 @@ func CacheReference(manifestDigest string) (string, error) {
 }
 
 func (c *Client) Capabilities(ctx context.Context) (sandbox.Capabilities, error) {
-	if err := c.Ping(ctx); err != nil {
+	version, err := c.runtimeVersion(ctx)
+	if err != nil {
 		return sandbox.Capabilities{}, err
 	}
-	return sandbox.Capabilities{Runtime: "container", Version: "1.4.1/oci-load-v1", Platform: sandbox.Platform{OS: "linux", Architecture: "arm64"},
+	return sandbox.Capabilities{Runtime: "container", Version: version + "/oci-load-v1", Platform: sandbox.Platform{OS: "linux", Architecture: "arm64"},
 		Security: sandbox.SecurityCapabilities{NetworkNone: true, ReadOnly: true, DropAllCapabilities: true, BoundedTmp: true}}, nil
 }
 
@@ -97,7 +98,7 @@ func (c *Client) Materialize(ctx context.Context, image sandbox.Image) (string, 
 		return "", err
 	}
 	if a.Manifest.Digest.String() != image.ManifestDigest || config.String() != image.ConfigDigest {
-		return "", errors.New("runtime: Apple 1.4.1 cache manifest/config verification failed")
+		return "", errors.New("runtime: Apple Container cache manifest/config verification failed")
 	}
 	return ref, nil
 }

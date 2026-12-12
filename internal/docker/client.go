@@ -19,7 +19,8 @@ import (
 
 // Client wraps the Docker SDK and exposes sandbox operations.
 type Client struct {
-	createAttempts sync.Map // Native ID -> operation held until the service Adopt boundary.
+	startup        sandbox.Capabilities // Pinned before recovery by NewWithIsolation.
+	createAttempts sync.Map             // Native ID -> operation held until the service Adopt boundary.
 	recovery       runtimeio.RecoveryQueue
 	cli            *moby.Client
 	repo           *database.Repository
@@ -53,6 +54,32 @@ func New(repo *database.Repository) *Client {
 	return &Client{cli: mobyClient, repo: repo.NativeView()}
 }
 
+// NewWithIsolation resolves Docker's default before any recovery or guest work.
+func NewWithIsolation(ctx context.Context, repo *database.Repository, requested string) (*Client, error) {
+	c := New(repo)
+	if err := c.configureIsolation(ctx, requested); err != nil {
+		return nil, err
+	}
+	return c, nil
+}
+
+func (c *Client) configureIsolation(ctx context.Context, requested string) error {
+	caps, err := c.probeCapabilities(ctx, requested)
+	if err != nil {
+		return err
+	}
+	// Use one Docker info response for enforcement and the public snapshot.
+	c.startup = caps
+	return nil
+}
+
+func (c *Client) isolation() string {
+	if c.startup.Isolation == "" {
+		return "default"
+	}
+	return c.startup.Isolation
+}
+
 func ValidateEndpoint(raw string) error {
 	u, err := url.Parse(raw)
 	if err != nil {
@@ -84,9 +111,30 @@ func (c *Client) Ping(ctx context.Context) error {
 }
 
 func (c *Client) Capabilities(ctx context.Context) (sandbox.Capabilities, error) {
+	if c.startup.Runtime != "" {
+		return c.startup, nil
+	}
+	return c.probeCapabilities(ctx, c.isolation())
+}
+
+func (c *Client) probeCapabilities(ctx context.Context, requested string) (sandbox.Capabilities, error) {
 	info, err := c.cli.Info(ctx, moby.InfoOptions{})
 	if err != nil {
 		return sandbox.Capabilities{}, err
+	}
+	if requested != "gvisor" && requested != "default" {
+		return sandbox.Capabilities{}, fmt.Errorf("%w: unknown Docker isolation %q", sandbox.ErrUnsupported, requested)
+	}
+	isolation := requested
+	security := securityCapabilities(info.Info)
+	if requested == "gvisor" || info.Info.DefaultRuntime == "runsc" {
+		if _, ok := info.Info.Runtimes["runsc"]; !ok {
+			return sandbox.Capabilities{}, fmt.Errorf("%w: gVisor requires Docker to register the runsc runtime", sandbox.ErrUnsupported)
+		}
+		isolation = "gvisor"
+		// Docker's backing filesystem does not establish a size bound
+		// for the separate writable overlay managed by runsc.
+		security.Storage = false
 	}
 	arch := info.Info.Architecture
 	switch arch {
@@ -95,7 +143,12 @@ func (c *Client) Capabilities(ctx context.Context) (sandbox.Capabilities, error)
 	case "x86_64":
 		arch = "amd64"
 	}
-	return sandbox.Capabilities{Runtime: "docker", Version: info.Info.ServerVersion + "/docker-archive-v2", Platform: sandbox.Platform{OS: info.Info.OSType, Architecture: arch}, Pause: true, FractionalCPU: true, Security: securityCapabilities(info.Info)}, nil
+	return sandbox.Capabilities{
+		Runtime: "docker", Isolation: isolation, Version: info.Info.ServerVersion + "/docker-archive-v2",
+		Platform: sandbox.Platform{OS: info.Info.OSType, Architecture: arch},
+		Pause:    true, FractionalCPU: true, Security: security,
+		Snapshots: isolation == "default" && (info.Info.DefaultRuntime == "runc" || info.Info.DefaultRuntime == "io.containerd.runc.v2"),
+	}, nil
 }
 
 // wrapNotFound converts Docker "not found" errors to ErrNotFound.

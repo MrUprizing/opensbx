@@ -52,6 +52,8 @@ For a one-off command, `opensbx run node:22 -- node --version` removes its sandb
 after execution. Use `opensbx run -it node:22 -- sh` for an interactive shell.
 See [templates and one-off runs](docs/usage.md#templates-and-one-off-runs) and
 [binary files and directories](docs/usage.md#binary-files-and-directories).
+Reuse a prepared filesystem with [snapshots and clones](docs/snapshots.md),
+check [gVisor isolation](docs/gvisor.md), or use the [MCP agent tools](docs/mcp.md).
 Use `opensbx help exec` for options. Management never auto-starts the server.
 `opensbx stop` stops the daemon; `opensbx sandbox stop TARGET` stops one sandbox.
 The CLI uses Cobra for command discovery, contextual help, interspersed flags and

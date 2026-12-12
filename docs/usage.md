@@ -154,8 +154,8 @@ opensbx run node:22-alpine --ttl 2m -- sh -c 'echo hello; exit 7'
 opensbx create --template opensbx.yaml --memory 512MiB -e NODE_ENV=test
 ```
 
-Use one local YAML or JSON document (up to 1 MiB). Only `version: 1` and
-`image` are required. For example:
+Use one local YAML or JSON document (up to 1 MiB). Specify `version: 1` and
+exactly one source: `image` or `snapshot`. For example:
 
 ```yaml
 version: 1
@@ -170,7 +170,10 @@ security: {network: none, read_only: true}
 `profile`, `drop_all_capabilities` and `no_new_privileges`. For networked
 workloads omit `network: none` and set e.g. `ports: ["3000/tcp"]`.
 The template is data: no shell evaluation, host variable substitution, or
-implicit image download. Use either a positional image or `--template PATH`.
+implicit image download. Use a positional image, `--snapshot NAME` or `--template PATH`.
+For `create`, a template can specify `snapshot` instead of `image`. Only image
+templates work with `run`. See [snapshots and clones](snapshots.md) for the
+stopped-source requirement, inherited settings and storage limits.
 Explicit flags override template settings; `-e` merges by key and `-p` replaces
 the complete port list. The daemon always enforces its minimum profile and
 runtime capabilities.
@@ -450,6 +453,7 @@ blobs. Pull is always explicit; create never downloads or starts a runtime.
 | `LOG_FILE` / `-log-file` | `opensbx.log` | Server log file |
 | `API_KEY` | unset | Optional Bearer token for API requests |
 | `-runtime` | Docker | `docker` or `container` (Apple) |
+| `--isolation` | `default` | `gvisor` requires Docker with `runsc` registered; guest writes may disappear on stop |
 | `--minimum-profile` | `compatible` | `restricted` requires every existing and new sandbox to meet that profile |
 
 Use `127.0.0.1:<port>` or `[::1]:<port>`; wildcard addresses are rejected. If
@@ -466,6 +470,9 @@ retry of mutations, automatic image pull or server startup. Only the server owns
 runtime connections, SQLite locks, recovery and TTL management.
 
 ## API and MCP
+
+See [agent workflows](mcp.md), [snapshot endpoints](snapshots.md) and
+[gVisor isolation](gvisor.md) for runtime-specific capabilities.
 
 - Interactive REST API: `http://localhost:18089/swagger/index.html`
 - MCP endpoint: `http://localhost:18089/v1/mcp`

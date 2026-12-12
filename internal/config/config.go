@@ -15,6 +15,7 @@ const DefaultAddr = "127.0.0.1:18089"
 
 type Config struct {
 	MinimumProfile string
+	Isolation      string
 	Runtime        string
 	Addr           string
 	APIKey         string
@@ -60,6 +61,7 @@ func Parse(args []string) (*Config, error) {
 	addr := fs.String("addr", envOrDefault("ADDR", DefaultAddr), "Loopback HTTP address for API, MCP and sandbox URLs")
 	logFile := fs.String("log-file", envOrDefault("LOG_FILE", "opensbx.log"), "Path to log file")
 	runtime := fs.String("runtime", "", "Sandbox runtime: docker or container")
+	isolation := fs.String("isolation", "default", "Sandbox isolation: default or gvisor (Docker only)")
 	minimum := fs.String("minimum-profile", "compatible", "Minimum sandbox isolation profile")
 	dataDir := fs.String("data-dir", DefaultDataDir(), "OpenSBX local data directory")
 	legacyDB := fs.String("legacy-db", "", "Explicit legacy execution database path; back it up first and select its original runtime")
@@ -75,7 +77,18 @@ func Parse(args []string) (*Config, error) {
 	if *minimum != "compatible" && *minimum != "restricted" {
 		return nil, fmt.Errorf("--minimum-profile must be compatible or restricted")
 	}
-	return &Config{MinimumProfile: *minimum, Runtime: *runtime, Addr: *addr, APIKey: os.Getenv("API_KEY"), LogFile: normalizeLogFile(*logFile), DataDir: *dataDir, LegacyDB: *legacyDB}, nil
+	switch *isolation {
+	case "default":
+	case "gvisor":
+		if *runtime != "" && *runtime != "docker" {
+			return nil, fmt.Errorf("--isolation gvisor requires --runtime docker")
+		}
+		// Docker is the only possible choice, including on interactive macOS.
+		*runtime = "docker"
+	default:
+		return nil, fmt.Errorf("--isolation must be default or gvisor")
+	}
+	return &Config{MinimumProfile: *minimum, Isolation: *isolation, Runtime: *runtime, Addr: *addr, APIKey: os.Getenv("API_KEY"), LogFile: normalizeLogFile(*logFile), DataDir: *dataDir, LegacyDB: *legacyDB}, nil
 }
 
 func ValidateAddr(addr string) error {

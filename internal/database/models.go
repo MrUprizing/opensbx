@@ -46,10 +46,12 @@ type Sandbox struct {
 	NativeID      string                  // Private backend reference; empty on legacy rows means ID.
 	ImageRoot     string                  // Canonical OCI root, empty for unadopted legacy images.
 	ImageManifest string                  // Selected platform manifest, distinct from native image ID.
+	BaseManifest  string                  // Original OCI configuration source for descendants of a snapshot.
 	NativeImage   string                  // Verified private cache handle.
 	CacheVersion  string                  // Runtime version and cache translation provenance.
 	RecoveryError string                  // Private post-create compensation failure; never a public DTO.
 	RuntimeKind   string                  // Empty for legacy rows; recovery never guesses their runtime.
+	Isolation     string                  // Effective Docker isolation; legacy empty means default.
 	AttemptToken  string                  // Native ownership label for newly managed resources.
 	ExpiresAt     *time.Time              // Absolute deadline, not the next transient retry time.
 	Name          string

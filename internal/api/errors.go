@@ -39,6 +39,17 @@ func requestTimeout(c *gin.Context, msg string) {
 // internalError writes a 500 response with code INTERNAL_ERROR.
 // It first checks for well-known sentinel errors and downgrades to the appropriate status code.
 func internalError(c *gin.Context, err error) {
+	switch {
+	case errors.Is(err, sandbox.ErrSnapshotNotFound):
+		notFound(c, "snapshot")
+		return
+	case errors.Is(err, sandbox.ErrSnapshotConflict):
+		conflict(c, err.Error())
+		return
+	case errors.Is(err, sandbox.ErrSnapshotBusy):
+		c.JSON(http.StatusServiceUnavailable, ErrorResponse{Code: "BUSY", Message: err.Error()})
+		return
+	}
 	if errors.Is(err, sandbox.ErrUnsupported) || errors.Is(err, sandbox.ErrInvalidInput) {
 		badRequest(c, err.Error())
 		return

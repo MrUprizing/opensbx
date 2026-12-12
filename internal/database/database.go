@@ -37,7 +37,7 @@ func Open(path string) (*gorm.DB, error) {
 		_ = pool.Close()
 		return nil, fmt.Errorf("database: set busy timeout: %w", err)
 	}
-	if err := db.AutoMigrate(&Sandbox{}, &Command{}, &Operation{}); err != nil {
+	if err := db.AutoMigrate(&Sandbox{}, &Command{}, &Operation{}, &Snapshot{}); err != nil {
 		_ = pool.Close()
 		return nil, fmt.Errorf("database: migrate %s: %w", path, err)
 	}

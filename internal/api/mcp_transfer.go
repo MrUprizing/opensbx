@@ -23,44 +23,47 @@ func addMCPTransferTools(server *mcp.Server, d *facade) {
 		SandboxID string `json:"sandbox_id" jsonschema:"sandbox id"`
 		Path      string `json:"path" jsonschema:"file or directory path inside sandbox"`
 	}
-	mcp.AddTool(server, &mcp.Tool{Name: "file_push", Description: "Write bounded base64 binary or tar content to a sandbox path"},
-		func(ctx context.Context, _ *mcp.CallToolRequest, args pushArgs) (*mcp.CallToolResult, any, error) {
+	type pullResult struct {
+		Path   string `json:"path"`
+		Format string `json:"format"`
+		Data   string `json:"data_base64"`
+	}
+	addMCPTool(server, "file_push", "Write bounded base64 binary or tar content to a sandbox path", mcpChange,
+		func(ctx context.Context, args pushArgs) (mcpFileWritten, error) {
 			if args.SandboxID == "" || args.Path == "" {
-				return nil, nil, fmt.Errorf("sandbox_id, path, and data_base64 are required")
+				return mcpFileWritten{}, mcpInvalid("sandbox_id and path are required")
 			}
 			if len(args.Data) > base64.StdEncoding.EncodedLen(maxMCPTransferBytes)+4 {
-				return nil, nil, fmt.Errorf("MCP transfer exceeds %d byte limit", maxMCPTransferBytes)
+				return mcpFileWritten{}, mcpInvalid("MCP transfer exceeds 4 MiB")
 			}
 			payload, err := base64.StdEncoding.DecodeString(args.Data)
 			if err != nil || len(payload) > maxMCPTransferBytes {
-				return nil, nil, fmt.Errorf("data_base64 must encode at most %d bytes", maxMCPTransferBytes)
+				return mcpFileWritten{}, mcpInvalid("data_base64 must encode at most 4 MiB")
 			}
 			media := "0644"
 			if args.Format == "tar" {
 				media = "tar"
 			} else if args.Format != "" && args.Format != "binary" {
-				return nil, nil, fmt.Errorf("format must be binary or tar")
+				return mcpFileWritten{}, mcpInvalid("format must be binary or tar")
 			}
-			if err := d.transferPush(ctx, args.SandboxID, args.Path, media, bytes.NewReader(payload)); err != nil {
-				return nil, nil, err
-			}
-			return mcpJSON(map[string]string{"path": args.Path, "status": "written"})
+			err = d.transferPush(ctx, args.SandboxID, args.Path, media, bytes.NewReader(payload))
+			return mcpFileWritten{args.Path, "written"}, err
 		})
-	mcp.AddTool(server, &mcp.Tool{Name: "file_pull", Description: "Read bounded sandbox file or directory data as base64 tar"},
-		func(ctx context.Context, _ *mcp.CallToolRequest, args pullArgs) (*mcp.CallToolResult, any, error) {
+	addMCPTool(server, "file_pull", "Read bounded sandbox file or directory data as base64 tar", mcpRead,
+		func(ctx context.Context, args pullArgs) (pullResult, error) {
 			if args.SandboxID == "" || args.Path == "" {
-				return nil, nil, fmt.Errorf("sandbox_id and path are required")
+				return pullResult{}, mcpInvalid("sandbox_id and path are required")
 			}
 			var output limitedBuffer
 			err := d.transfer(ctx, args.SandboxID, args.Path, getScript, nil, &output)
 			if err != nil {
-				return nil, nil, err
+				return pullResult{}, err
 			}
 			var clean limitedBuffer
 			if err := transfer.NormalizeTar(&output.buf, &clean); err != nil {
-				return nil, nil, err
+				return pullResult{}, err
 			}
-			return mcpJSON(map[string]string{"path": args.Path, "format": "tar", "data_base64": base64.StdEncoding.EncodeToString(clean.buf.Bytes())})
+			return pullResult{args.Path, "tar", base64.StdEncoding.EncodeToString(clean.buf.Bytes())}, nil
 		})
 }
 

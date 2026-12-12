@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"opensbx/internal/runtimeio"
+	"opensbx/internal/sandbox"
 )
 
 func TestCreatePinsLocalImageUsesWholeCPUAndRollsBackNothingOnValidation(t *testing.T) {
@@ -76,6 +77,42 @@ func TestCreateRejectsImageMissAndHostileInputBeforeMutation(t *testing.T) {
 	}
 	if len(r.calls) != 1 {
 		t.Fatalf("invalid requests ran mutation commands: %#v", r.calls)
+	}
+}
+
+func TestCreateStopsWhenLocalIndexDisappearsBeforeRetry(t *testing.T) {
+	const ref = "opensbx.invalid/cache@sha256:9a96afedb91d48be2b089c97664045acd8832fbe6ccac336876fa93ff58cd7fe"
+	// Trimmed 1.7.1 image list: the native index ID is not the manifest digest.
+	const local = `[{"configuration":{"descriptor":{"digest":"sha256:ab76bf71fbedcbf67a54dc5f37b0acefd68b1ba090d93f752f8e27c9961a685c"},"name":"` + ref + `"},
+		"id":"ab76bf71fbedcbf67a54dc5f37b0acefd68b1ba090d93f752f8e27c9961a685c",
+		"variants":[{"digest":"sha256:9a96afedb91d48be2b089c97664045acd8832fbe6ccac336876fa93ff58cd7fe","platform":{"architecture":"arm64","os":"linux","variant":"v8"}}]}]`
+	attempts := 0
+	r := &scriptedRunner{t: t}
+	r.run = func(args []string, _ io.Reader, out, _ io.Writer) error {
+		switch args[0] {
+		case "image":
+			if !reflect.DeepEqual(args, []string{"image", "list", "--format", "json"}) {
+				t.Fatalf("unexpected image operation %v", args)
+			}
+			if attempts == 0 {
+				_, _ = io.WriteString(out, local)
+				return nil
+			}
+			_, _ = io.WriteString(out, `[]`)
+		case "create":
+			attempts++
+			return exitStatusError(1)
+		case "list":
+			_, _ = io.WriteString(out, `[]`)
+		default:
+			t.Fatalf("unexpected CLI command %v", args)
+		}
+		return nil
+	}
+	c, _ := testClient(t, r)
+	_, err := c.Create(t.Context(), runtimeio.CreateSandboxRequest{Image: ref})
+	if !errors.Is(err, sandbox.ErrImageNotFound) || attempts != 1 {
+		t.Fatalf("create after local index removal: attempts=%d error=%v", attempts, err)
 	}
 }
 

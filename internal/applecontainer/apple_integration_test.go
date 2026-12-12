@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -17,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -112,7 +114,7 @@ func TestAppleRuntimeEndToEnd(t *testing.T) {
 	}
 	image := strings.TrimSpace(os.Getenv("OPENSBX_APPLE_TEST_IMAGE"))
 	if image == "" {
-		t.Fatal("OPENSBX_APPLE_TEST_IMAGE must name an image already pulled locally; this test never pulls images")
+		t.Fatal("OPENSBX_APPLE_TEST_IMAGE must name the test image to prepare in the isolated OpenSBX store")
 	}
 
 	resolveCtx, resolveCancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -178,7 +180,7 @@ func TestAppleRuntimeEndToEnd(t *testing.T) {
 	err = client.Ping(ctx)
 	cancel()
 	if err != nil {
-		t.Fatalf("Apple service must already be running at validated version 1.4.1: %v", err)
+		t.Fatalf("Apple service must already be running at a validated version: %v", err)
 	}
 	platform := v1.Platform{OS: "linux", Architecture: "arm64"}
 	ctx, cancel = appleStep(t)
@@ -203,10 +205,17 @@ func TestAppleRuntimeEndToEnd(t *testing.T) {
 		t.Fatalf("resolve preprepared OCI platform: %v", resolveErr)
 	}
 	registryRequestsAfterPull := registryCounter.count()
-	managedCacheReference, err = CacheReference(artifact.Manifest.Digest.String())
+	cacheRef, err := CacheReference(artifact.Manifest.Digest.String())
 	if err != nil {
 		t.Fatalf("derive cleanup handle for generated native cache image: %v", err)
 	}
+	ctx, cancel = appleStep(t)
+	_, err = runtimeClient.findImage(ctx, cacheRef)
+	cancel()
+	if !errors.Is(err, sandbox.ErrImageNotFound) {
+		t.Fatalf("cannot confirm native cache %q is absent; use an isolated runtime: %v", cacheRef, err)
+	}
+	managedCacheReference = cacheRef
 	ctx, cancel = appleStep(t)
 	imageInfo, err := client.InspectImage(ctx, image)
 	cancel()
@@ -238,6 +247,9 @@ func TestAppleRuntimeEndToEnd(t *testing.T) {
 	if !validPublicSandboxID(string(created.ID)) {
 		t.Fatalf("backend returned unexpected non-owned sandbox identifier %q", created.ID)
 	}
+	t.Run("OfflineImageMisses", func(t *testing.T) {
+		checkOfflineImageMisses(t, runtimeClient, cacheRef)
+	})
 	var friendlyURL *url.URL
 	if isNode {
 		friendlyURL, err = url.Parse(created.URL)
@@ -500,10 +512,6 @@ func TestAppleRuntimeEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatalf("drop only generated native cache ref %q: %v", managedCacheReference, err)
 	}
-	managedCacheReference, err = CacheReference(artifact.Manifest.Digest.String())
-	if err != nil {
-		t.Fatalf("prepare exact cleanup handle for recovery cache: %v", err)
-	}
 	ctx, cancel = appleStep(t)
 	recovered, err := client.Create(ctx, sandbox.CreateOptions{Image: image, Timeout: 600 * time.Second})
 	cancel()
@@ -525,6 +533,42 @@ func TestAppleRuntimeEndToEnd(t *testing.T) {
 	cancel()
 	if err != nil {
 		t.Fatalf("remove offline recovery sandbox %s: %v", recovered.ID, err)
+	}
+}
+
+// The Go transport counter cannot observe registry connections from Apple's
+// native processes. Use an isolated loopback registry for both failure paths.
+func checkOfflineImageMisses(t *testing.T, c *Client, localImage string) {
+	t.Helper()
+	var connections atomic.Int32
+	registry := httptest.NewUnstartedServer(http.NotFoundHandler())
+	registry.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		if state == http.StateNew {
+			connections.Add(1)
+		}
+	}
+	registry.Start()
+	defer registry.Close()
+	id, err := randomID("opensbx-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	missing := registry.Listener.Addr().String() + "/" + id + ":missing"
+	ctx, cancel := appleStep(t)
+	defer cancel()
+	if _, err := c.Create(ctx, runtimeio.CreateSandboxRequest{Image: missing}); !errors.Is(err, sandbox.ErrImageNotFound) {
+		t.Fatalf("missing workload: %v", err)
+	}
+	// Override only this invocation's init image; never change system properties.
+	defer func() {
+		if err := c.rollback(id); err != nil {
+			t.Errorf("clean up offline probe: %v", err)
+		}
+	}()
+	_, err = c.run(ctx, nil, "create", "--max-concurrent-downloads", "0", "--name", id,
+		"--label", ownerLabel+"="+id, "--platform", "linux/arm64", "--init-image", missing, localImage)
+	if !errors.Is(err, errOfflineImageUnavailable) || connections.Load() != 0 {
+		t.Fatalf("missing init image: error=%v registry connections=%d", err, connections.Load())
 	}
 }
 

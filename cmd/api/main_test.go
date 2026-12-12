@@ -553,6 +553,16 @@ func TestStartAndStopCLIControlsBackgroundServer(t *testing.T) {
 		t.Fatalf("stop output=%s", stopOutput)
 	}
 	assertListenerReleased(t, addr)
+
+	// The synthetic daemon has no runsc. A lost flag on the detached child
+	// would silently start a default-isolation server here.
+	isolated := exec.Command(bin, append(startArgs, "--isolation", "gvisor")...)
+	isolated.Env = env
+	output, err = isolated.CombinedOutput()
+	started = err == nil
+	if started || !strings.Contains(string(output), "runsc") {
+		t.Fatalf("unregistered gVisor startup: err=%v output=%s", err, output)
+	}
 }
 
 func flagValue(name string) string {

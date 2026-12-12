@@ -111,3 +111,24 @@ func TestNormalizeLogFile(t *testing.T) {
 		}
 	}
 }
+
+func TestParseIsolation(t *testing.T) {
+	for _, tc := range []struct {
+		args               []string
+		runtime, isolation string
+	}{
+		{nil, "", "default"},
+		{[]string{"--runtime", "container"}, "container", "default"},
+		{[]string{"--isolation", "gvisor"}, "docker", "gvisor"},
+	} {
+		cfg, err := Parse(tc.args)
+		if err != nil || cfg.Runtime != tc.runtime || cfg.Isolation != tc.isolation || cfg.MinimumProfile != "compatible" {
+			t.Fatalf("Parse(%v) = %+v, %v", tc.args, cfg, err)
+		}
+	}
+	for _, args := range [][]string{{"--isolation", "runsc"}, {"--isolation="}, {"--runtime", "container", "--isolation", "gvisor"}} {
+		if _, err := Parse(args); err == nil || !strings.Contains(err.Error(), "--isolation") {
+			t.Fatalf("Parse(%v) error = %v", args, err)
+		}
+	}
+}

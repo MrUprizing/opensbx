@@ -127,7 +127,7 @@ func TestExpirationTimerStopsOwnedSandboxAndShutdownCancelsTimers(t *testing.T) 
 		switch {
 		case reflect.DeepEqual(args, []string{"list", "--all", "--format", "json"}):
 			_, _ = io.WriteString(out, listJSON(id, state, "[]"))
-		case len(args) == 2 && args[0] == "stop" && args[1] == id:
+		case reflect.DeepEqual(args, []string{"stop", "--time", "1", id}):
 			state = "stopped"
 			stopped <- struct{}{}
 		default:

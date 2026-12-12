@@ -15,6 +15,10 @@ func (s *Store) ResolveImage(ctx context.Context, ref string, p sandbox.Platform
 	if err != nil {
 		return sandbox.Image{}, err
 	}
+	return s.pinnedImage(ctx, a, p)
+}
+
+func (s *Store) pinnedImage(ctx context.Context, a Artifact, p sandbox.Platform) (sandbox.Image, error) {
 	config, err := a.Image.ConfigName()
 	if err != nil {
 		return sandbox.Image{}, err

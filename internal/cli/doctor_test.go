@@ -49,3 +49,20 @@ func TestDoctorRejectsInvalidCredentialsWithoutDisclosingThem(t *testing.T) {
 	require.NotContains(t, buf.String(), key)
 	require.Contains(t, buf.String(), "rejected credentials")
 }
+
+func TestDoctorReportsSelectedIsolationSeparatelyFromProfile(t *testing.T) {
+	_, addr := cliFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/v1/health" {
+			_, _ = io.WriteString(w, `{"status":"healthy"}`)
+			return
+		}
+		_, _ = io.WriteString(w, `{"runtime":"docker","profile":"compatible","isolation":"gvisor"}`)
+	})
+	var report doctor.Report
+	appendServerChecks(t.Context(), &report, addr, "", "docker")
+	var output bytes.Buffer
+	require.NoError(t, report.WriteText(&output))
+	require.Contains(t, output.String(), "profile=compatible")
+	require.Contains(t, output.String(), "daemon selected isolation=gvisor")
+}

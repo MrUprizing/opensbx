@@ -30,8 +30,15 @@ func (h *Handler) capabilities(c *gin.Context) {
 		return
 	}
 	caps, minimum := provider.DoctorCapabilities()
-	c.JSON(http.StatusOK, models.CapabilitiesResponse{
-		Runtime: caps.Runtime, Version: caps.Version,
+	c.JSON(http.StatusOK, capabilityResponse(caps, minimum))
+}
+
+func capabilityResponse(caps sandbox.Capabilities, minimum string) models.CapabilitiesResponse {
+	if caps.Isolation == "" {
+		caps.Isolation = "default"
+	}
+	return models.CapabilitiesResponse{
+		Runtime: caps.Runtime, Version: caps.Version, Isolation: caps.Isolation,
 		Platform: models.CapabilityPlatform{
 			OS: caps.Platform.OS, Architecture: caps.Platform.Architecture, Variant: caps.Platform.Variant,
 		},
@@ -42,6 +49,6 @@ func (h *Handler) capabilities(c *gin.Context) {
 			NoNewPrivileges:     caps.Security.NoNewPrivileges, PIDs: caps.Security.PIDs,
 			Storage: caps.Security.Storage, BoundedTmp: caps.Security.BoundedTmp,
 		},
-		Availability: models.CapabilityAvailability{Pause: caps.Pause, FractionalCPU: caps.FractionalCPU},
-	})
+		Availability: models.CapabilityAvailability{Pause: caps.Pause, FractionalCPU: caps.FractionalCPU, Snapshots: caps.Snapshots},
+	}
 }

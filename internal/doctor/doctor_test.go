@@ -82,6 +82,25 @@ func TestFailedOnlyForFailStatus(t *testing.T) {
 	}
 }
 
+func TestRunscRegistrationDoesNotImplySelection(t *testing.T) {
+	for _, tc := range []struct {
+		registered, isDefault bool
+		status                Status
+		message               string
+	}{
+		{false, false, Skipped, "not registered"},
+		{true, false, Pass, "not Docker's default"},
+		{true, true, Pass, "is Docker's default"},
+		{false, true, Fail, "does not list"},
+	} {
+		var r Report
+		runscCheck(&r, tc.registered, tc.isDefault)
+		if len(r.Checks) != 1 || r.Checks[0].Status != tc.status || !strings.Contains(r.Checks[0].Message, tc.message) {
+			t.Fatalf("runscCheck(%v, %v): %+v", tc.registered, tc.isDefault, r.Checks)
+		}
+	}
+}
+
 func TestExplicitLegacyDatabaseMustMatchRuntime(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "sandbox-container.db")
 	if err := os.WriteFile(path, []byte("fixture"), 0600); err != nil {
