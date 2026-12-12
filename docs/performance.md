@@ -1,7 +1,6 @@
 # Performance and benchmarks
 
-See [published benchmarks](benchmarks/README.md) and the
-[measurement protocol](benchmarks/methodology.md). Run a short check from the
+See [benchmark results and setup](benchmarks.md). Run a short check from the
 repository root with `scripts/benchmark.sh --runtime docker --profile quick`.
 The [live prerequisites](#live-prerequisites) apply. The runner builds one daemon
 and one test binary, collects private JSON files, then generates Markdown,

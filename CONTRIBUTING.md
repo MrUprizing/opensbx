@@ -176,8 +176,8 @@ E2E runs rather than skipping runtime prerequisites.
 
 ## Performance data collection
 
-See [performance commands and prerequisites](docs/performance.md) and the
-[benchmark protocol](docs/benchmarks/methodology.md). Start with
+See [performance commands and prerequisites](docs/performance.md) and
+[benchmark results](docs/benchmarks.md). Start with
 `scripts/benchmark.sh --profile quick --runtime docker`. Live runs are
 sequential, without race instrumentation. `.github/workflows/benchmarks.yml`
 is separate from required verification. The weekly run requires a dedicated

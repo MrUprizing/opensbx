@@ -64,7 +64,7 @@ Published ports may require macOS **Local Network** permission for
 - Apple guest images need `/bin/sh`, Linux `/proc`, `sleep`, and basic file
   utilities for command and filesystem operations.
 - New Apple sandboxes keep `/bin/sh` as PID 1, waiting for `sleep` and handling
-  `TERM` and `INT`. The idle shell gets a terminal to avoid [shutdown delays](benchmarks/latency.md#apple-idle-process-io).
+  `TERM` and `INT`. The idle shell gets a terminal to avoid shutdown delays.
   Commands still use separate stdout and stderr unless you request a terminal.
   On Docker, OpenSBX requests the engine's init process to
   forward signals and reap children, except with gVisor or a configured PID

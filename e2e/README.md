@@ -73,7 +73,7 @@ a native Go HTTP load generator. See [performance documentation](../docs/perform
 for exact commands, bounded settings, report interpretation and sequential
 Docker/Apple runs without race instrumentation. Use
 `scripts/benchmark.sh --profile quick --runtime docker` from the repository root
-to generate a [benchmark report](../docs/benchmarks/methodology.md). Ordinary
+to generate a local report. See [benchmark results](../docs/benchmarks.md). Ordinary
 E2E runs do not execute live performance tests.
 `TestParallelLifecycle` uses the same tags and harness for batches of 1, 2 and
 4 sandboxes. It checks status codes, ownership and cleanup, and logs batch
