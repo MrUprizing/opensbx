@@ -2,9 +2,8 @@
 
 ## Install and start
 
-The CLI requires a release newer than **v0.9.2**. If the latest release is
-still v0.9.2, follow the [source quick start](../README.md#quick-start).
-That legacy server has different commands and network defaults.
+The CLI requires a release newer than **v0.9.2**. That legacy server has
+different commands and network defaults.
 
 Install the latest CLI release on Linux or macOS:
 

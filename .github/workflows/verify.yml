@@ -188,18 +188,13 @@ jobs:
 
   e2e:
     name: Packaged and race daemon E2E (${{ matrix.runtime }})
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.runtime == 'docker' && 'ubuntu-24.04' || vars.OPENSBX_APPLE_RUNNER }}
     timeout-minutes: 55
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: ubuntu-24.04
-            runtime: docker
-            archive: linux_amd64
-          - os: ${{ vars.OPENSBX_APPLE_RUNNER || 'macos-26' }}
-            runtime: container
-            archive: macos_arm64
+        # Hosted macOS runners cannot start Apple Container VMs.
+        runtime: ${{ fromJSON(vars.OPENSBX_APPLE_RUNNER && '["docker","container"]' || '["docker"]') }}
     env:
       OPENSBX_E2E_RUNTIME: ${{ matrix.runtime }}
       OPENSBX_E2E_LOCAL_REGISTRY: '1'
@@ -233,7 +228,7 @@ jobs:
           args: release --clean --snapshot --skip=publish
       - name: Verify installer and build complementary race daemon
         env:
-          ARCHIVE: ${{ matrix.archive }}
+          ARCHIVE: ${{ matrix.runtime == 'docker' && 'linux_amd64' || 'macos_arm64' }}
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/opensbx-release" diagnostics

@@ -44,8 +44,9 @@ commit SHA and uses the Go version in `go.mod`. It defines:
   zero targets fails the job. Targets are discovered, then run individually for
   10s (60s on schedule). Scheduled checks also shuffle and repeat sensitive
   runtime/client/proxy/domain package tests under race instrumentation.
-- [Real-process E2E](e2e/README.md) on Docker Linux amd64 and Apple macOS 26+
-  arm64. Each native job runs the GoReleaser-produced **CGO-disabled package**
+- [Real-process E2E](e2e/README.md) on Docker Linux amd64 and, when
+  `OPENSBX_APPLE_RUNNER` is configured, Apple macOS 26+ arm64.
+  Each native job runs the GoReleaser-produced **CGO-disabled package**
   first, then a complementary daemon built with
   `CGO_ENABLED=1 go build -race ./cmd/api`. `OPENSBX_E2E_BINARY` selects the
   executable. These runs are sequential, never simultaneous on one runtime.
@@ -147,12 +148,13 @@ Host/Swift details, the framework result and (when unsupported) its validation
 error are uploaded under `diagnostics/apple-virtualization*.log`. CPU counts and
 `hw.optional` flags are not used as evidence of support.
 
-Set the repository Actions variable `OPENSBX_APPLE_RUNNER` to the label of an
+To enable Apple Container E2E in CI and releases, set the repository Actions
+variable `OPENSBX_APPLE_RUNNER` to the label of an
 approved, isolated, disposable macOS 26+ runner with usable virtualization and
 passwordless installer access. The job executes PR code and changes system
-services; use a fresh host for each run. The fallback label `macos-26` is useful
-for diagnostics but [GitHub-hosted macOS runners](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)
-do not support nested virtualization. The job fails rather than skipping E2E.
+services; use a fresh host for each run. [GitHub-hosted macOS runners](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)
+do not support nested virtualization. With the variable unset, macOS still runs
+unit and race tests. With it set, Apple Container E2E failures block publication.
 Run `bash scripts/check-apple-virtualization.sh` on a prospective runner. It
 compiles and signs the probe with `com.apple.security.virtualization` so an
 unentitled interpreter cannot mask the hardware result. A positive preflight
@@ -191,8 +193,8 @@ The generated `docs.go`, `swagger.json` and `swagger.yaml` are served at
 
 Release maintainers create and push a version tag (for example, `v1.2.0`). The
 `release.yml` workflow first calls the same reusable verification on the exact
-tag commit SHA. Publication depends on successful verification (including both
-native E2E variants); it does not trust an unrelated earlier main-branch run.
+tag commit SHA. Publication requires both Docker E2E variants and, when configured,
+both Apple Container variants. It does not trust an unrelated main-branch run.
 Only the publishing job has `contents: write`; verification has read permission.
 GoReleaser `v2.14.1` builds and publishes binaries and checksums to GitHub Releases;
 packaging configuration is in `.goreleaser.yml`. No circular workflow dependency

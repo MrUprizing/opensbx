@@ -10,17 +10,20 @@ manage files, and expose app ports on your local machine.
 ## Quick start
 
 Start a local [Docker or Apple Container runtime](docs/runtimes.md).
-The CLI below was added after **v0.9.2**. If that is still the latest release,
-build from a checkout of `main` with **Go 1.26.12+**:
+On Linux or macOS, install the [latest CLI release](https://github.com/MrUprizing/opensbx/releases/latest):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/MrUprizing/opensbx/main/scripts/install.sh | bash
+```
+
+The [installer](docs/usage.md#install-and-start) verifies the archive's SHA-256
+checksum and installs the binary directly. Alternatively, build from a checkout
+with **Go 1.26.12+**:
 
 ```sh
 go build -o ./bin/opensbx ./cmd/api
 export PATH="$PWD/bin:$PATH"
 ```
-
-For a [newer published CLI release](https://github.com/MrUprizing/opensbx/releases/latest),
-use the [installer](docs/usage.md#install-and-start) instead. It verifies the
-archive against the release's SHA-256 checksums and installs the binary directly.
 
 In the same terminal, start OpenSBX, prepare an image, run a command and delete
 the sandbox. On Apple Container, replace `--runtime docker` with `--runtime container`.

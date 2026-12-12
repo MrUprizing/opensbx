@@ -10,8 +10,8 @@ and runs this suite against that exact executable with a race-instrumented
 harness. The packaged daemon uses `CGO_ENABLED=0`: `go test -race` does **not**
 instrument that child. CI then builds a complementary daemon with
 `CGO_ENABLED=1 go build -race` and runs the suite again using `OPENSBX_E2E_BINARY`,
-sequentially after packaged-run cleanup. Both Docker and Apple Container jobs
-are required; the Apple job provisions an ephemeral
+sequentially after packaged-run cleanup. Docker is always required. Setting
+`OPENSBX_APPLE_RUNNER` adds a required Apple Container job on an ephemeral
 [virtualization-capable macOS runner](../CONTRIBUTING.md#real-process-end-to-end-tests)
 with the pinned signed runtime and kernel prerequisites.
 When `OPENSBX_E2E_BINARY` is unset, local runs build `cmd/api` directly.
