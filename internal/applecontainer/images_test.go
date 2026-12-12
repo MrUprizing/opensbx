@@ -46,6 +46,7 @@ func TestNativeImageInventoryRejectsMalformedIncompleteAndAmbiguousRows(t *testi
 		want          string
 	}{
 		{name: "invalid JSON", payload: `not-json`, ref: "node:latest", want: "invalid Apple image list JSON"},
+		{name: "unknown inventory is not a cache miss", payload: `null`, ref: "node:latest", want: "invalid Apple image list JSON"},
 		{name: "incomplete record", payload: `[{}]`, ref: "node:latest", want: "incomplete Apple image JSON"},
 		{name: "ambiguous digest alias", payload: `[{"ID":"sha256:same","Configuration":{"Name":"node:one","Descriptor":{"Digest":"sha256:same"}}},{"ID":"sha256:same","Configuration":{"Name":"node:two","Descriptor":{"Digest":"sha256:same"}}}]`, ref: "sha256:same", want: "multiple references"},
 	} {

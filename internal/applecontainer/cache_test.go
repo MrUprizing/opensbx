@@ -3,6 +3,7 @@ package applecontainer
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"reflect"
@@ -14,6 +15,18 @@ import (
 	"opensbx/internal/sandbox"
 	"opensbx/internal/testsupport"
 )
+
+func cacheInventory(args []string, out io.Writer, ref string) bool {
+	if !reflect.DeepEqual(args, []string{"image", "list", "--format", "json"}) {
+		return false
+	}
+	if ref == "" {
+		_, _ = io.WriteString(out, "[]")
+	} else {
+		_, _ = fmt.Fprintf(out, `[{"Configuration":{"Name":%q,"Descriptor":{"Digest":"sha256:index"}},"Variants":[{"Platform":{"Architecture":"arm64","OS":"linux"}}]}]`, ref)
+	}
+	return true
+}
 
 func TestMaterializeUsesCanonicalDigestReferenceAndVerifiesSavedManifest(t *testing.T) {
 	ctx := context.Background()
@@ -34,23 +47,25 @@ func TestMaterializeUsesCanonicalDigestReferenceAndVerifiesSavedManifest(t *test
 		t.Fatal(err)
 	}
 	runner := &scriptedRunner{t: t}
-	var archiveInput string
-	runner.run = func(args []string, _ io.Reader, _, _ io.Writer) error {
+	var saved []byte
+	var local string
+	runner.run = func(args []string, _ io.Reader, out, _ io.Writer) error {
 		switch {
+		case cacheInventory(args, out, local):
 		case len(args) == 4 && reflect.DeepEqual(args[:3], []string{"image", "load", "--input"}):
-			archiveInput = args[3]
-			if _, err := os.Stat(archiveInput); err != nil {
+			if local != "" {
+				t.Fatal("overwrote existing private reference")
+			}
+			saved, err = os.ReadFile(args[3])
+			if err != nil {
 				t.Fatalf("load archive absent: %v", err)
 			}
+			local = wantRef
 		case len(args) == 7 && reflect.DeepEqual(args[:3], []string{"image", "save", "--output"}) && args[4] == "--platform" && args[5] == "linux/arm64" && args[6] == wantRef:
-			if archiveInput == "" {
+			if local == "" {
 				t.Fatal("save preceded local archive load")
 			}
-			input, err := os.ReadFile(archiveInput)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(args[3], input, 0600); err != nil {
+			if err := os.WriteFile(args[3], saved, 0600); err != nil {
 				t.Fatal(err)
 			}
 		default:
@@ -66,8 +81,19 @@ func TestMaterializeUsesCanonicalDigestReferenceAndVerifiesSavedManifest(t *test
 	if got != wantRef || got != "opensbx.invalid/cache@"+image.ManifestDigest {
 		t.Fatalf("materialized cache reference=%q want %q", got, wantRef)
 	}
-	if len(runner.calls) != 2 {
-		t.Fatalf("native image CLI calls=%d want load+save only (%v)", len(runner.calls), runner.calls)
+	original := image.Archive
+	image.Archive = func(string, string) error { return errors.New("unexpected export on cache hit") }
+	if got, err := client.Materialize(ctx, image); err != nil || got != wantRef {
+		t.Fatalf("warm hit: got %q, err %v", got, err)
+	}
+	saved = []byte("corrupted after initial verification")
+	if _, err := client.Materialize(ctx, image); err == nil {
+		t.Fatal("trusted a stale native export")
+	}
+	local = ""
+	image.Archive = original
+	if got, err := client.Materialize(ctx, image); err != nil || got != wantRef {
+		t.Fatalf("offline recovery after eviction: got %q, err %v", got, err)
 	}
 }
 
@@ -159,21 +185,34 @@ func TestMaterializeStopsOnArchiveAndNativeImportErrors(t *testing.T) {
 		Platform:       sandbox.Platform{OS: "linux", Architecture: "arm64"},
 		Archive:        func(string, string) error { return errors.New("offline OCI archive failure") },
 	}
-	t.Run("archive failure", func(t *testing.T) {
+	t.Run("inventory failure is not a miss", func(t *testing.T) {
 		runner := &scriptedRunner{t: t}
+		runner.run = func(args []string, _ io.Reader, _, _ io.Writer) error {
+			if !reflect.DeepEqual(args, []string{"image", "list", "--format", "json"}) {
+				t.Fatalf("unexpected native cache operation: %v", args)
+			}
+			return errors.New("unavailable")
+		}
+		client, _ := testClient(t, runner)
+		if _, err := client.Materialize(ctx, image); err == nil || !strings.Contains(err.Error(), "CLI execution failed") {
+			t.Fatalf("expected inventory failure, got %v", err)
+		}
+	})
+	t.Run("archive failure", func(t *testing.T) {
+		runner := &scriptedRunner{t: t, run: missingCacheOnly(t)}
 		client, _ := testClient(t, runner)
 		_, err := client.Materialize(ctx, image)
 		if err == nil || !strings.Contains(err.Error(), "offline OCI archive failure") {
 			t.Fatalf("archive failure=%v", err)
 		}
-		if len(runner.calls) != 0 {
-			t.Fatalf("native runtime called despite archive failure: %v", runner.calls)
-		}
 	})
 	t.Run("native image load failure", func(t *testing.T) {
 		image.Archive = func(path, _ string) error { return os.WriteFile(path, []byte("archive"), 0600) }
 		runner := &scriptedRunner{t: t}
-		runner.run = func(args []string, _ io.Reader, _, _ io.Writer) error {
+		runner.run = func(args []string, _ io.Reader, out, _ io.Writer) error {
+			if cacheInventory(args, out, "") {
+				return nil
+			}
 			if args[1] != "load" {
 				t.Fatalf("image save ran after load error: %v", args)
 			}
@@ -183,14 +222,17 @@ func TestMaterializeStopsOnArchiveAndNativeImportErrors(t *testing.T) {
 		if _, err := client.Materialize(ctx, image); err == nil || !strings.Contains(err.Error(), "CLI execution failed") {
 			t.Fatalf("load error=%v", err)
 		}
-		if len(runner.calls) != 1 {
+		if len(runner.calls) != 2 {
 			t.Fatalf("native command sequence after load error=%v", runner.calls)
 		}
 	})
 	t.Run("native save failure", func(t *testing.T) {
 		image.Archive = func(path, _ string) error { return os.WriteFile(path, []byte("archive"), 0600) }
 		runner := &scriptedRunner{t: t}
-		runner.run = func(args []string, _ io.Reader, _, _ io.Writer) error {
+		runner.run = func(args []string, _ io.Reader, out, _ io.Writer) error {
+			if cacheInventory(args, out, "") {
+				return nil
+			}
 			if args[1] == "save" {
 				return errors.New("native save rejected")
 			}
@@ -200,7 +242,7 @@ func TestMaterializeStopsOnArchiveAndNativeImportErrors(t *testing.T) {
 		if _, err := client.Materialize(ctx, image); err == nil || !strings.Contains(err.Error(), "CLI execution failed") {
 			t.Fatalf("save error=%v", err)
 		}
-		if len(runner.calls) != 2 {
+		if len(runner.calls) != 3 {
 			t.Fatalf("native command sequence after save error=%v", runner.calls)
 		}
 	})
@@ -231,7 +273,10 @@ func TestMaterializeRejectsNativeSaveThatChangesOCIManifestOrConfig(t *testing.T
 	}
 	runner := &scriptedRunner{t: t}
 	var loadedArchive string
-	runner.run = func(args []string, _ io.Reader, _, _ io.Writer) error {
+	runner.run = func(args []string, _ io.Reader, out, _ io.Writer) error {
+		if cacheInventory(args, out, "") {
+			return nil
+		}
 		switch args[1] {
 		case "load":
 			loadedArchive = args[3]
@@ -267,7 +312,10 @@ func TestMaterializeRejectsMalformedNativeSaveArchive(t *testing.T) {
 		t.Fatal(err)
 	}
 	runner := &scriptedRunner{t: t}
-	runner.run = func(args []string, _ io.Reader, _, _ io.Writer) error {
+	runner.run = func(args []string, _ io.Reader, out, _ io.Writer) error {
+		if cacheInventory(args, out, "") {
+			return nil
+		}
 		if args[1] == "save" {
 			return os.WriteFile(args[3], []byte("not an OCI archive"), 0600)
 		}
@@ -277,12 +325,21 @@ func TestMaterializeRejectsMalformedNativeSaveArchive(t *testing.T) {
 	if _, err := client.Materialize(ctx, image); err == nil {
 		t.Fatal("malformed image save was accepted as a verified native cache entry")
 	}
-	if len(runner.calls) != 2 {
-		t.Fatalf("malformed saved archive command sequence=%v, want load then one save", runner.calls)
+	if len(runner.calls) != 3 {
+		t.Fatalf("malformed saved archive command sequence=%v, want list, load then one save", runner.calls)
 	}
 }
 
-func TestMaterializePropagatesArchiveCancellationWithoutNativeCommands(t *testing.T) {
+func missingCacheOnly(t *testing.T) func([]string, io.Reader, io.Writer, io.Writer) error {
+	return func(args []string, _ io.Reader, out, _ io.Writer) error {
+		if !cacheInventory(args, out, "") {
+			t.Fatalf("unexpected native operation after inventory: %v", args)
+		}
+		return nil
+	}
+}
+
+func TestMaterializePropagatesArchiveCancellationWithoutNativeMutation(t *testing.T) {
 	archive, platform := testsupport.OCIArchivePlatform(t, v1.Platform{OS: "linux", Architecture: "arm64"})
 	store, err := images.Open(t.TempDir())
 	if err != nil {
@@ -297,12 +354,9 @@ func TestMaterializePropagatesArchiveCancellationWithoutNativeCommands(t *testin
 		t.Fatal(err)
 	}
 	image.Archive = func(string, string) error { return context.Canceled }
-	runner := &scriptedRunner{t: t}
+	runner := &scriptedRunner{t: t, run: missingCacheOnly(t)}
 	client, _ := testClient(t, runner)
 	if _, err := client.Materialize(context.Background(), image); !errors.Is(err, context.Canceled) {
 		t.Fatalf("canceled OCI archive export error=%v", err)
-	}
-	if len(runner.calls) != 0 {
-		t.Fatalf("canceled cache materialization reached native commands: %v", runner.calls)
 	}
 }

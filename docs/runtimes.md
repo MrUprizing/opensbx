@@ -63,6 +63,12 @@ Published ports may require macOS **Local Network** permission for
   See the [security matrix](security.md#runtime-support).
 - Apple guest images need `/bin/sh`, Linux `/proc`, `sleep`, and basic file
   utilities for command and filesystem operations.
+- New Apple sandboxes keep `/bin/sh` as PID 1, waiting for `sleep` and handling
+  `TERM` and `INT`. On Docker, OpenSBX requests the engine's init process to
+  forward signals and reap children, except with gVisor or a configured PID
+  limit (including `restricted`), where it leaves the engine setting alone.
+  The helper can add one process. Existing sandboxes keep their original
+  startup command and native stop grace period.
 - App ports are published on loopback. Sandbox URLs route app traffic; they do not
   expose the management API through the sandbox host.
 - OpenSBX does not automatically adopt images from either runtime's native cache.

@@ -48,7 +48,7 @@ func (c *Client) images(ctx context.Context) ([]imageInfo, error) {
 		return nil, err
 	}
 	var images []imageInfo
-	if err := json.Unmarshal(b, &images); err != nil {
+	if err := json.Unmarshal(b, &images); err != nil || images == nil {
 		return nil, errors.New("invalid Apple image list JSON")
 	}
 	for _, im := range images {

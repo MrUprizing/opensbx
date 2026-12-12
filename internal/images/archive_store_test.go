@@ -674,6 +674,74 @@ func TestResolveImageProvidesVerifiedContentAndVariantArchive(t *testing.T) {
 	}
 }
 
+func TestVerifyNativeArchiveRechecksExportAndSource(t *testing.T) {
+	ctx := t.Context()
+	archive, platform := testsupport.OCIArchive(t)
+	store, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	const ref = "example.test/team/native:latest"
+	if err := store.Import(ctx, archive, ref, platform); err != nil {
+		t.Fatal(err)
+	}
+	image, err := store.ResolveImage(ctx, ref, sandbox.Platform{OS: platform.OS, Architecture: platform.Architecture, Variant: platform.Variant})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := VerifyNativeArchive(ctx, archive, image); err != nil {
+		t.Fatal(err)
+	}
+	manifest, err := image.Content.Manifest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries := readArchiveEntries(t, archive)
+	layer := "blobs/sha256/" + manifest.Layers[0].Digest.Hex
+	entries[layer].body[0] ^= 1
+	bad := filepath.Join(t.TempDir(), "changed.tar")
+	writeArchiveEntries(t, bad, entries)
+	if err := VerifyNativeArchive(ctx, bad, image); err == nil {
+		t.Fatal("manifest identity alone accepted a corrupt native layer")
+	}
+	// An index can reference the same manifest first as an opaque blob.
+	// Digest deduplication must not hide missing children of the selected image.
+	delete(entries, layer)
+	var index v1.IndexManifest
+	if err := json.Unmarshal(entries["index.json"].body, &index); err != nil {
+		t.Fatal(err)
+	}
+	opaque := index.Manifests[0]
+	opaque.MediaType = types.OCIContentDescriptor
+	index.Manifests = append([]v1.Descriptor{opaque}, index.Manifests...)
+	body, err := json.Marshal(index)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := descriptor(body, types.OCIImageIndex)
+	entries["blobs/sha256/"+root.Digest.Hex] = archiveEntry{body: body}
+	index.Manifests = []v1.Descriptor{root}
+	body, err = json.Marshal(index)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries["index.json"] = archiveEntry{body: body}
+	writeArchiveEntries(t, bad, entries)
+	if err := VerifyNativeArchive(ctx, bad, image); err == nil {
+		t.Fatal("opaque descriptor hid a missing native layer")
+	}
+	wrongConfig := image
+	wrongConfig.ConfigDigest = image.ManifestDigest
+	if err := VerifyNativeArchive(ctx, archive, wrongConfig); err == nil {
+		t.Fatal("accepted an unrelated pinned config")
+	}
+	changed := errors.New("local source changed")
+	image.Validate = func(context.Context) error { return changed }
+	if err := VerifyNativeArchive(ctx, archive, image); !errors.Is(err, changed) {
+		t.Fatalf("expected source validation failure, got %v", err)
+	}
+}
+
 func TestDescriptorAndCanonicalPlatformNormalizeKnownVariants(t *testing.T) {
 	body := []byte("manifest")
 	d := descriptor(body, types.OCIManifestSchema1)

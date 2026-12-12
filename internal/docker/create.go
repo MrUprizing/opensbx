@@ -52,6 +52,10 @@ func (c *Client) Create(ctx context.Context, req runtimeio.CreateSandboxRequest)
 	isolation := c.isolation()
 	if isolation == "gvisor" {
 		hostCfg.Runtime = "runsc"
+	} else if req.Security.PIDs == 0 {
+		// Forward termination to the image entrypoint instead of leaving
+		// sleep as PID 1. Don't consume a slot from a requested PID budget.
+		hostCfg.Init = new(true)
 	}
 
 	// Apply resource limits (defaults: 1GB RAM, 1 vCPU)

@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"github.com/containerd/errdefs"
 	"github.com/google/go-containerregistry/pkg/name"
@@ -38,6 +39,34 @@ func (c *Client) ImageExists(ctx context.Context, image string) (bool, error) {
 // verification and subsequent creation use the inspected immutable ID, not the tag.
 var materializeLocks runtimeio.KeyLocks
 
+// A proof binds every byte of a previously verified Docker export to its
+// source. Never key a hit on a tag, native ID or advertised layer metadata.
+type exportProof struct {
+	manifest, config, archive v1.Hash
+	platform                  sandbox.Platform
+}
+
+type verifiedExports struct {
+	mu      sync.Mutex
+	entries map[exportProof]struct{}
+}
+
+func (v *verifiedExports) contains(proof exportProof) bool {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	_, ok := v.entries[proof]
+	return ok
+}
+
+func (v *verifiedExports) remember(proof exportProof) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.entries == nil || len(v.entries) >= 64 {
+		v.entries = make(map[exportProof]struct{})
+	}
+	v.entries[proof] = struct{}{}
+}
+
 func (c *Client) Materialize(ctx context.Context, image sandbox.Image) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
@@ -56,22 +85,20 @@ func (c *Client) Materialize(ctx context.Context, image sandbox.Image) (string, 
 		return "", err
 	}
 	defer os.RemoveAll(dir)
-	path := filepath.Join(dir, "image.tar")
-	archive, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-	if err != nil {
-		return "", err
-	}
 	// A classic store uses config IDs; a containerd store may use a synthesized
 	// manifest or index ID. Neither the private tag nor its native ID proves that
 	// the selected source content survived the archive conversion.
 	result, inspectErr := c.cli.ImageInspect(ctx, tag.String())
 	if inspectErr == nil {
-		archive.Close()
 		return c.verifyCache(ctx, image, result.ID, dir)
 	}
 	if !errdefs.IsNotFound(inspectErr) {
-		archive.Close()
 		return "", inspectErr
+	}
+	path := filepath.Join(dir, "image.tar")
+	archive, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
+		return "", err
 	}
 	err = writeImageArchive(tag, image.Content, archive)
 	closeErr := archive.Close()
@@ -143,7 +170,7 @@ func (c *Client) verifyCache(ctx context.Context, image sandbox.Image, id, dir s
 	if err != nil {
 		return "", err
 	}
-	n, copyErr := io.Copy(f, io.LimitReader(saved, images.MaxArchiveBytes+1))
+	digest, n, copyErr := v1.SHA256(io.TeeReader(io.LimitReader(saved, images.MaxArchiveBytes+1), f))
 	closeErr := f.Close()
 	// Cancellation can close the HTTP body while Copy is blocked. Preserve the
 	// caller's context error instead of leaking the resulting transport error.
@@ -158,6 +185,10 @@ func (c *Client) verifyCache(ctx context.Context, image sandbox.Image, id, dir s
 	}
 	if n > images.MaxArchiveBytes {
 		return "", errors.New("runtime: Docker cache export exceeds disk budget")
+	}
+	proof := exportProof{manifest: manifest, config: config, archive: digest, platform: image.Platform}
+	if c.exports.contains(proof) {
+		return id, nil
 	}
 	exported, err := tarball.ImageFromPath(path, nil)
 	if err != nil {
@@ -198,6 +229,7 @@ func (c *Client) verifyCache(ctx context.Context, image sandbox.Image, id, dir s
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
+	c.exports.remember(proof)
 	return id, nil
 }
 

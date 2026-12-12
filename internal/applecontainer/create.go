@@ -106,7 +106,9 @@ func (c *Client) Create(ctx context.Context, req runtimeio.CreateSandboxRequest)
 			args = append(args, "--publish", "127.0.0.1:"+mapped[p]+":"+p)
 		}
 		// Pin the already-local reference; do not pass unvalidated user flags.
-		args = append(args, image.Configuration.Name, "-c", "exec sleep infinity")
+		// Keep the shell as PID 1 so it can handle termination while waiting.
+		// An exec'd sleep can ignore SIGTERM as init and exhaust the stop grace.
+		args = append(args, image.Configuration.Name, "-c", `trap 'exit 0' TERM INT; sleep infinity & wait "$!"`)
 		release()
 		deadline := c.now().Add(req.TTL())
 		op := database.Operation{ID: "container:" + id, RuntimeKind: "container", PublicID: sandbox.CreationID(ctx, id), NativeID: id, NativeName: id, Token: id, Kind: "create", Deadline: &deadline}

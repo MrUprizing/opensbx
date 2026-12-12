@@ -61,44 +61,35 @@ func (c *Client) Materialize(ctx context.Context, image sandbox.Image) (string, 
 		return "", err
 	}
 	defer os.RemoveAll(dir)
-	archive := filepath.Join(dir, "image.tar")
 	ref, err := CacheReference(image.ManifestDigest)
 	if err != nil {
 		return "", err
 	}
-	if err = image.Archive(archive, ref); err != nil {
+	// Only a confirmed local miss permits loading. A hit still needs a fresh
+	// export: the native index ID is not the selected OCI manifest digest.
+	local, err := c.findImage(ctx, ref)
+	switch {
+	case errors.Is(err, sandbox.ErrImageNotFound):
+		archive := filepath.Join(dir, "image.tar")
+		if err = image.Archive(archive, ref); err != nil {
+			return "", err
+		}
+		if _, err = c.run(ctx, nil, "image", "load", "--input", archive); err != nil {
+			return "", err
+		}
+	case err != nil:
 		return "", err
+	default:
+		if _, err := nativeVariant(local); err != nil {
+			return "", err
+		}
 	}
-	// Reimport from the owned layout, not a registry. The private reference is
-	// derived from content and is never a mutable caller-supplied tag.
-	if _, err = c.run(ctx, nil, "image", "load", "--input", archive); err != nil {
-		return "", err
-	}
-	// Loading/tagging may synthesize a native index. Verify the exported selected
-	// manifest instead of confusing the native index ID with source OCI identity.
 	saved := filepath.Join(dir, "verified.tar")
 	if _, err = c.run(ctx, nil, "image", "save", "--output", saved, "--platform", "linux/arm64", ref); err != nil {
 		return "", err
 	}
-	store, err := images.Open(filepath.Join(dir, "verify"))
-	if err != nil {
+	if err = images.VerifyNativeArchive(ctx, saved, image); err != nil {
 		return "", err
-	}
-	p := v1.Platform{OS: "linux", Architecture: "arm64"}
-	const verificationRef = "localhost/opensbx-verification:cache"
-	if err = store.Import(ctx, saved, verificationRef, p); err != nil {
-		return "", err
-	}
-	a, err := store.Resolve(ctx, verificationRef, p)
-	if err != nil {
-		return "", err
-	}
-	config, err := a.Image.ConfigName()
-	if err != nil {
-		return "", err
-	}
-	if a.Manifest.Digest.String() != image.ManifestDigest || config.String() != image.ConfigDigest {
-		return "", errors.New("runtime: Apple Container cache manifest/config verification failed")
 	}
 	return ref, nil
 }

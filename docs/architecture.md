@@ -114,6 +114,13 @@ the relevant adapter, and OCI image operations in `internal/images`.
   management API or MCP routes.
 - The image catalog is separate from runtime caches. Pull/import validate OCI
   content before publication; retagging cannot redirect an already-resolved image.
+- Every materialization checks a fresh native export. Docker hashes the full
+  stream and reuses layer verification only for identical bytes, source manifest,
+  config and platform (up to 64 proofs per client). A miss checks the exported
+  config and ordered expanded layer hashes. Apple loads only on a confirmed
+  local miss. It verifies the exported OCI graph, selected manifest and config
+  against the validated source. Matching compressed blobs need no second
+  expansion. Native index IDs alone never prove content identity.
 - Registry requests validate destinations and do not forward credentials across
   hosts. Custom cross-origin token/CDN services fail closed by default.
 - `internal/snapshots` reserves SQLite metadata before exporting a stopped

@@ -6,126 +6,29 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"github.com/google/go-containerregistry/pkg/name"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
 
+	"github.com/google/go-containerregistry/pkg/name"
 	v1 "github.com/google/go-containerregistry/pkg/v1"
 	"github.com/google/go-containerregistry/pkg/v1/types"
+	"opensbx/internal/sandbox"
 )
 
 // Import accepts a standard OCI layout tar (optionally gzip-compressed). It
 // never extracts paths: only allowlisted regular entries are written to staging.
 func (s *Store) Import(ctx context.Context, path, ref string, p v1.Platform) error {
 	p = canonicalPlatform(p)
-	return func() error {
-		stage, err := os.MkdirTemp(s.dir, ".import-*")
-		if err != nil {
-			return err
-		}
-		defer os.RemoveAll(stage)
-		if err = os.MkdirAll(filepath.Join(stage, "blobs", "sha256"), 0700); err != nil {
-			return err
-		}
-		f, err := os.Open(path)
-		if err != nil {
-			return err
-		}
-		defer f.Close()
-		var input io.Reader = f
-		var magic [2]byte
-		_, _ = io.ReadFull(f, magic[:])
-		if _, err = f.Seek(0, 0); err != nil {
-			return err
-		}
-		if magic == [2]byte{0x1f, 0x8b} {
-			gz, err := gzip.NewReader(f)
-			if err != nil {
-				return err
-			}
-			defer gz.Close()
-			input = gz
-		}
-		limited := &io.LimitedReader{R: contextReader{ctx, input}, N: MaxArchiveBytes + 1}
-		tr := tar.NewReader(limited)
-		seen := map[string]bool{}
-		var index v1.IndexManifest
-		var layoutOK bool
-		for count := 0; ; count++ {
-			if err = ctx.Err(); err != nil {
-				return err
-			}
-			if count > 100000 {
-				return errors.New("archive has too many entries")
-			}
-			h, err := tr.Next()
-			if err == io.EOF {
-				break
-			}
-			if err != nil {
-				return err
-			}
-			if limited.N <= 0 {
-				return errors.New("archive exceeds disk budget")
-			}
-			entry := strings.TrimPrefix(h.Name, "./")
-			if h.Typeflag == tar.TypeDir && (entry == "blobs/" || entry == "blobs" || entry == "blobs/sha256/" || entry == "blobs/sha256" || entry == "" || entry == ".") {
-				continue
-			}
-			if h.Typeflag != tar.TypeReg || seen[entry] || h.Size < 0 {
-				return errors.New("archive must contain unique regular OCI files, not links")
-			}
-			seen[entry] = true
-			switch entry {
-			case "oci-layout", "index.json":
-				if h.Size > maxMetadataBytes {
-					return errors.New("archive metadata exceeds limit")
-				}
-				b, err := io.ReadAll(tr)
-				if err != nil {
-					return err
-				}
-				if entry == "index.json" {
-					if err = json.Unmarshal(b, &index); err != nil {
-						return err
-					}
-				} else {
-					var l struct {
-						Version string `json:"imageLayoutVersion"`
-					}
-					if err = json.Unmarshal(b, &l); err != nil {
-						return err
-					}
-					layoutOK = l.Version == "1.0.0"
-				}
-			default:
-				if !strings.HasPrefix(entry, "blobs/sha256/") {
-					return errors.New("unexpected OCI archive path")
-				}
-				hash, err := v1.NewHash("sha256:" + strings.TrimPrefix(entry, "blobs/sha256/"))
-				if err != nil {
-					return err
-				}
-				if err = putBlob(stage, v1.Descriptor{Digest: hash, Size: h.Size}, tr); err != nil {
-					return err
-				}
-			}
-		}
-		if limited.N <= 0 {
-			return errors.New("archive exceeds disk budget")
-		}
-		if !layoutOK || index.SchemaVersion != 2 || len(index.Manifests) == 0 {
-			return errors.New("invalid OCI archive layout/index")
-		}
+	return withArchive(ctx, s.dir, path, func(stage string, index v1.IndexManifest) error {
 		if ref != "" && len(index.Manifests) != 1 {
 			return errors.New("--reference requires a single archive root")
 		}
 		entries := map[string]Entry{}
 		for _, root := range index.Manifests {
 			// Portable import is strict: every root graph must be complete.
-			if _, err = validateGraphContext(ctx, stage, root, 0, map[string]bool{}); err != nil {
+			if _, err := validateGraphContext(ctx, stage, root, 0, map[string]bool{}); err != nil {
 				return err
 			}
 			d, err := selectManifest(stage, root, p, 0)
@@ -156,7 +59,157 @@ func (s *Store) Import(ctx context.Context, path, ref string, p v1.Platform) err
 			entries[key] = Entry{Root: root, Prepared: map[string]v1.Descriptor{p.String(): d}}
 		}
 		return s.publish(ctx, stage, entries)
-	}()
+	})
+}
+
+// VerifyNativeArchive checks a runtime export against the already validated
+// source without publishing a temporary catalog. The outer index can differ;
+// the selected manifest binds the config and every ordered, compressed layer.
+func VerifyNativeArchive(ctx context.Context, path string, image sandbox.Image) error {
+	p := v1.Platform{OS: image.Platform.OS, Architecture: image.Platform.Architecture, Variant: image.Platform.Variant}
+	return withArchive(ctx, filepath.Dir(path), path, func(stage string, index v1.IndexManifest) error {
+		if len(index.Manifests) != 1 {
+			return errors.New("expected a single native archive root")
+		}
+		root := index.Manifests[0]
+		verified := map[string]bool{}
+		if _, err := validateGraphContext(ctx, stage, root, 0, verified); err != nil {
+			return err
+		}
+		d, err := selectManifest(stage, root, p, 0)
+		if err != nil {
+			return err
+		}
+		kids, err := children(stage, d)
+		if err != nil {
+			return err
+		}
+		if d.Digest.String() != image.ManifestDigest || kids[0].Digest.String() != image.ConfigDigest {
+			return errors.New("native archive manifest/config verification failed")
+		}
+		// Graph traversal deduplicates by digest. An opaque descriptor for
+		// the same manifest must not bypass checks of its config or layers.
+		for _, child := range kids {
+			if !verified[child.Digest.String()] {
+				return errors.New("native archive has an unverified image blob")
+			}
+		}
+		// Identical compressed bytes have the same expanded identities. Reuse
+		// that proof only for an image validated by the local OCI store.
+		if image.Validate == nil || image.Content == nil {
+			return validateLayersContext(ctx, stage, d)
+		}
+		source, err := image.Content.Digest()
+		if err != nil {
+			return err
+		}
+		if source != d.Digest {
+			return errors.New("native archive source verification failed")
+		}
+		return image.Validate(ctx)
+	})
+}
+
+func withArchive(ctx context.Context, dir, path string, consume func(string, v1.IndexManifest) error) error {
+	stage, err := os.MkdirTemp(dir, ".import-*")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(stage)
+	if err = os.MkdirAll(filepath.Join(stage, "blobs", "sha256"), 0700); err != nil {
+		return err
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	var input io.Reader = f
+	var magic [2]byte
+	_, _ = io.ReadFull(f, magic[:])
+	if _, err = f.Seek(0, 0); err != nil {
+		return err
+	}
+	if magic == [2]byte{0x1f, 0x8b} {
+		gz, err := gzip.NewReader(f)
+		if err != nil {
+			return err
+		}
+		defer gz.Close()
+		input = gz
+	}
+	limited := &io.LimitedReader{R: contextReader{ctx, input}, N: MaxArchiveBytes + 1}
+	tr := tar.NewReader(limited)
+	seen := map[string]bool{}
+	var index v1.IndexManifest
+	var layoutOK bool
+	for count := 0; ; count++ {
+		if err = ctx.Err(); err != nil {
+			return err
+		}
+		if count > 100000 {
+			return errors.New("archive has too many entries")
+		}
+		h, err := tr.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return err
+		}
+		if limited.N <= 0 {
+			return errors.New("archive exceeds disk budget")
+		}
+		entry := strings.TrimPrefix(h.Name, "./")
+		if h.Typeflag == tar.TypeDir && (entry == "blobs/" || entry == "blobs" || entry == "blobs/sha256/" || entry == "blobs/sha256" || entry == "" || entry == ".") {
+			continue
+		}
+		if h.Typeflag != tar.TypeReg || seen[entry] || h.Size < 0 {
+			return errors.New("archive must contain unique regular OCI files, not links")
+		}
+		seen[entry] = true
+		switch entry {
+		case "oci-layout", "index.json":
+			if h.Size > maxMetadataBytes {
+				return errors.New("archive metadata exceeds limit")
+			}
+			b, err := io.ReadAll(tr)
+			if err != nil {
+				return err
+			}
+			if entry == "index.json" {
+				if err = json.Unmarshal(b, &index); err != nil {
+					return err
+				}
+			} else {
+				var l struct {
+					Version string `json:"imageLayoutVersion"`
+				}
+				if err = json.Unmarshal(b, &l); err != nil {
+					return err
+				}
+				layoutOK = l.Version == "1.0.0"
+			}
+		default:
+			if !strings.HasPrefix(entry, "blobs/sha256/") {
+				return errors.New("unexpected OCI archive path")
+			}
+			hash, err := v1.NewHash("sha256:" + strings.TrimPrefix(entry, "blobs/sha256/"))
+			if err != nil {
+				return err
+			}
+			if err = putBlob(stage, v1.Descriptor{Digest: hash, Size: h.Size}, tr); err != nil {
+				return err
+			}
+		}
+	}
+	if limited.N <= 0 {
+		return errors.New("archive exceeds disk budget")
+	}
+	if !layoutOK || index.SchemaVersion != 2 || len(index.Manifests) == 0 {
+		return errors.New("invalid OCI archive layout/index")
+	}
+	return consume(stage, index)
 }
 
 // Export defaults to one prepared variant, whose manifest is the archive root.

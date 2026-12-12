@@ -65,6 +65,9 @@ func TestDockerClientCreateInspectListAndLifecycle(t *testing.T) {
 	if fixture.createHost.Resources.Memory != 512*1024*1024 || fixture.createHost.Resources.NanoCPUs != 1500000000 {
 		t.Errorf("resource limits not converted to Docker units: %+v", fixture.createHost.Resources)
 	}
+	if fixture.createHost.Init == nil || !*fixture.createHost.Init {
+		t.Error("default sandbox must request signal forwarding by Docker init")
+	}
 	fixture.mu.Unlock()
 
 	detail, err := dc.Inspect(ctx, created.ID)

@@ -24,9 +24,12 @@ type appleCacheRunner struct {
 	commands  [][]string
 }
 
-func (r *appleCacheRunner) Run(_ context.Context, args []string, _ io.Reader, _, _ io.Writer) error {
+func (r *appleCacheRunner) Run(_ context.Context, args []string, _ io.Reader, out, _ io.Writer) error {
 	r.commands = append(r.commands, append([]string(nil), args...))
 	switch {
+	case reflect.DeepEqual(args, []string{"image", "list", "--format", "json"}):
+		_, err := io.WriteString(out, "[]")
+		return err
 	case len(args) == 4 && reflect.DeepEqual(args[:3], []string{"image", "load", "--input"}):
 		body, err := os.ReadFile(args[3])
 		if err != nil {
@@ -91,7 +94,7 @@ func TestDockerAndAppleCachesMaterializeTheSameResolvedOCIManifest(t *testing.T)
 	if image.RootDigest == "" || image.ManifestDigest == "" || image.ConfigDigest == "" || image.ManifestDigest == image.ConfigDigest || image.RootDigest == image.ConfigDigest {
 		t.Fatalf("resolved manager identities collapsed: %+v", image)
 	}
-	if len(runner.commands) != 2 {
+	if len(runner.commands) != 3 {
 		t.Fatalf("Apple cache commands=%v", runner.commands)
 	}
 	if !strings.Contains(runner.reference, image.ManifestDigest) {

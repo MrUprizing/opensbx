@@ -8,8 +8,47 @@ how long it takes to finish the entire disposable run.
 The [measurement protocol](methodology.md) defines the workloads, sample sizes
 and comparison rules. [Performance reference](../performance.md) covers
 prerequisites, individual metrics, resource accounting and older experiments.
+See [startup latency by function](latency.md) for the native controls and
+the cost of verifying a prepared image on each backend.
 
-## Published baseline · 2026-12-12
+## Verified image reuse and shutdown · 2026-12-12
+
+[Full tables and charts](results/2026-12-12-optimized/README.md) ·
+[Comparison](results/2026-12-12-optimized/comparison.md) ·
+[Raw samples](results/2026-12-12-optimized/)
+
+Median milliseconds before → after, using the same host, runtime versions,
+workload and standard profile as the original baseline below. Both builds
+included local changes: the comparison headings show the checkout revisions,
+and the reports identify the actual binaries by SHA-256. The optimized build
+used `1757fdc` plus the image verification and PID 1 changes.
+
+| Operation | Docker Desktop | Apple Container |
+| --- | ---: | ---: |
+| First create without native cache reference (5 samples) | 3,062 → 2,139 | 2,637 → 1,451 |
+| Create with prepared image (100 samples) | 958 → 371 | 2,045 → 775 |
+| First output | 989 → 384 | 2,131 → 856 |
+| Disposable run through deletion | 1,028 → 422 | 2,225 → 951 |
+| Direct `true` | 20 → 26 | 73 → 71 |
+| Start | 43 → 41 | 492 → 473 |
+| Stop | 3,068 → 32 | 5,362 → 81 |
+| Restart | 3,113 → 75 | 5,873 → 538 |
+| Renew | 2.2 → 2.3 | 21.7 → 22.0 |
+
+Both backends completed 6,000 of 6,000 HTTP requests with no failures.
+All ten runs verified cleanup. We repeated the entire series after an
+[earlier candidate](latency.md#apple-cleanup-after-first-output) had seven
+scheduler drops. Its samples are separate from this comparison.
+
+**Regressions:** Apple disposable-run p95 rose from 2,338 to 4,082 ms;
+9 of 100 runs spent over a second after first output. Native CLI tests also
+reproduced the delay. Apple health p95 rose from 42 to 102 ms and tracked
+command acceptance p50 from 113 to 136 ms. Docker `true` p50 rose by 6 ms
+and `node --version` p95 by 10 ms. The [exit-status profile](latency.md#command-execution)
+found no retries. These measurements do not establish the cause of the
+health or command latency changes.
+
+## Original baseline · 2026-12-12
 
 [Full tables and charts](results/2026-12-12/README.md) ·
 [Docker JSON](results/2026-12-12/docker.json) ·
@@ -33,9 +72,8 @@ the two runtime suites never ran together. Treat these as local observations.
 | Median daemon RSS during HTTP | 137.04 MiB | 66.48 MiB |
 | Median daemon RSS immediately after deletion | 144.75 MiB | 66.72 MiB |
 
-**What to investigate next:** stop and restart take several seconds, while
-starting an already stopped sandbox is much faster. Profile the guest shutdown
-path separately from startup. With Docker, the OpenSBX daemon's RSS remained
+**Follow-up:** the [shutdown experiments](latency.md#native-controls-and-shutdown)
+isolated the multi-second delay in this baseline. With Docker, the OpenSBX daemon's RSS remained
 elevated in the three seconds after deletion in all five rounds. A longer idle observation
 and heap profile would distinguish retained allocations from allocator behavior.
 All ten runs verified runtime, database and cache cleanup.

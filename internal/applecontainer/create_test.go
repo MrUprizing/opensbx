@@ -19,7 +19,7 @@ func TestCreatePinsLocalImageUsesWholeCPUAndRollsBackNothingOnValidation(t *test
 		case reflect.DeepEqual(args, []string{"image", "list", "--format", "json"}):
 			_, _ = io.WriteString(out, `[{"ID":"sha256:img","Configuration":{"Name":"node:24","Descriptor":{"Digest":"sha256:img"}},"Variants":[{"Platform":{"Architecture":"arm64","OS":"linux"},"Size":55}]}]`)
 		case len(args) >= 1 && args[0] == "create":
-			if args[len(args)-3] != "node:24" || args[len(args)-2] != "-c" || args[len(args)-1] != "exec sleep infinity" {
+			if args[len(args)-3] != "node:24" || args[len(args)-2] != "-c" || args[len(args)-1] != `trap 'exit 0' TERM INT; sleep infinity & wait "$!"` {
 				t.Errorf("create argv tail = %#v", args)
 			}
 			if args[0] != "create" || !reflect.DeepEqual(args[1:4], []string{"--max-concurrent-downloads", "0", "--name"}) || !validID(args[4]) {

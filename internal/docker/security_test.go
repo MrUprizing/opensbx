@@ -42,6 +42,20 @@ func TestUnconfirmedDockerPolicyRollsBackBeforeStart(t *testing.T) {
 	require.Contains(t, fixture.requests, "DELETE /containers/container-1")
 }
 
+func TestDockerInitDoesNotConsumeRequestedPIDBudget(t *testing.T) {
+	c, fixture := newDockerFixture(t)
+	_, err := c.Create(t.Context(), runtimeio.CreateSandboxRequest{
+		Image: "alpine:latest", Security: sandbox.SecurityPolicy{PIDs: 1},
+	})
+	// The fixture doesn't confirm the limit, so the sandbox must not start.
+	require.ErrorIs(t, err, sandbox.ErrUnsupported)
+	fixture.mu.Lock()
+	defer fixture.mu.Unlock()
+	require.Nil(t, fixture.createHost.Init)
+	require.Equal(t, new(int64(1)), fixture.createHost.PidsLimit)
+	require.NotContains(t, fixture.requests, "POST /containers/container-1/start")
+}
+
 func TestQuotaRequiresSupportedStorageAndConfirmedSize(t *testing.T) {
 	info := system.Info{Driver: "overlay2", DriverStatus: [][2]string{{"Backing Filesystem", "extfs"}}}
 	require.False(t, securityCapabilities(info).Storage)

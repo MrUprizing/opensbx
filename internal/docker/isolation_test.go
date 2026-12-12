@@ -98,6 +98,7 @@ func TestGVisorCreateRejectsUnconfirmedRuntimeBeforeAndAfterStart(t *testing.T) 
 			}
 			f.mu.Lock()
 			defer f.mu.Unlock()
+			require.Nil(t, f.createHost.Init)
 			require.Equal(t, tc.started, containsString(f.requests, "POST /containers/container-1/start"))
 			require.Contains(t, f.requests, "DELETE /containers/container-1")
 		})

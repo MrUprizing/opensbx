@@ -22,6 +22,7 @@ type Client struct {
 	startup        sandbox.Capabilities // Pinned before recovery by NewWithIsolation.
 	createAttempts sync.Map             // Native ID -> operation held until the service Adopt boundary.
 	recovery       runtimeio.RecoveryQueue
+	exports        verifiedExports
 	cli            *moby.Client
 	repo           *database.Repository
 	lifecycle      runtimeio.Lifecycle
