@@ -10,6 +10,7 @@ import (
 	"github.com/google/go-containerregistry/pkg/name"
 	v1 "github.com/google/go-containerregistry/pkg/v1"
 	"opensbx/internal/images"
+	"opensbx/internal/runtimeio"
 	"opensbx/internal/sandbox"
 )
 
@@ -42,9 +43,15 @@ func (c *Client) Capabilities(ctx context.Context) (sandbox.Capabilities, error)
 	return sandbox.Capabilities{Runtime: "container", Version: "1.4.1/oci-load-v1", Platform: sandbox.Platform{OS: "linux", Architecture: "arm64"},
 		Security: sandbox.SecurityCapabilities{NetworkNone: true, ReadOnly: true, DropAllCapabilities: true, BoundedTmp: true}}, nil
 }
+
+var materializeLocks runtimeio.KeyLocks
+
 func (c *Client) Materialize(ctx context.Context, image sandbox.Image) (string, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	unlock, err := materializeLocks.Acquire(ctx, image.ManifestDigest)
+	if err != nil {
+		return "", err
+	}
+	defer unlock()
 	if image.Platform.OS != "linux" || image.Platform.Architecture != "arm64" || image.Platform.Variant != "" {
 		return "", sandbox.ErrUnsupported
 	}

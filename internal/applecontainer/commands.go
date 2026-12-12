@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"os"
 	"sort"
@@ -93,19 +92,25 @@ func (c *Client) ExecCommand(ctx context.Context, sandbox string, req runtimeio.
 	if err := validateCommandInput(req); err != nil {
 		return runtimeio.CommandDetail{}, err
 	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	var zero runtimeio.CommandDetail
-	if c.closing {
-		return zero, errors.New("backend is shutting down")
+	unlock, lockErr := c.lifecycle.Lock(ctx, sandbox)
+	if lockErr != nil {
+		return runtimeio.CommandDetail{}, lockErr
 	}
+	defer unlock()
+	var zero runtimeio.CommandDetail
 	if err := c.repo.RequireIdle("container", sandbox); err != nil {
 		return zero, err
 	}
 	if err := c.running(ctx, sandbox); err != nil {
 		return zero, err
 	}
-	if len(c.commands) >= maxTrackedCommands {
+	return c.startCommand(sandbox, req)
+}
+
+func (c *Client) reserveCommand() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(c.commands)+c.pendingCommands >= maxTrackedCommands {
 		// Evict only completed log buffers. Persistent metadata remains available.
 		var oldest string
 		var at int64
@@ -120,10 +125,16 @@ func (c *Client) ExecCommand(ctx context.Context, sandbox string, req runtimeio.
 			}
 		}
 		if oldest == "" {
-			return zero, errors.New("too many active commands (maximum 128)")
+			return errors.New("too many active commands (maximum 128)")
 		}
 		delete(c.commands, oldest)
 	}
+	c.pendingCommands++
+	return nil
+}
+
+func (c *Client) startCommand(sandbox string, req runtimeio.ExecCommandRequest) (runtimeio.CommandDetail, error) {
+	var zero runtimeio.CommandDetail
 	args := []string{"exec", "--interactive"}
 	if req.Cwd != "" {
 		args = append(args, "--workdir="+req.Cwd)
@@ -140,6 +151,20 @@ func (c *Client) ExecCommand(ctx context.Context, sandbox string, req runtimeio.
 	if err != nil {
 		return zero, err
 	}
+	if err := c.reserveCommand(); err != nil {
+		return zero, err
+	}
+	// Reserve capacity across native IO, then publish the completed handshake
+	// before releasing the sandbox lock, including on post-start failures.
+	var started *runningCommand
+	defer func() {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		c.pendingCommands--
+		if started != nil {
+			c.commands[id] = started
+		}
+	}()
 	dir := "/tmp/opensbx-" + id
 	args = append(args, sandbox, "/bin/sh", "-c", commandWrapper, "opensbx-command", dir, id, req.Command)
 	args = append(args, req.Args...)
@@ -165,7 +190,7 @@ func (c *Client) ExecCommand(ctx context.Context, sandbox string, req runtimeio.
 		return zero, safeError(err)
 	}
 	r.process = p
-	c.commands[id] = r
+	started = r
 	go func() {
 		err := p.Wait()
 		_ = input.Close()
@@ -224,159 +249,4 @@ func (c *Client) ExecCommand(ctx context.Context, sandbox string, req runtimeio.
 		case <-time.After(25 * time.Millisecond):
 		}
 	}
-}
-
-func (c *Client) GetCommand(ctx context.Context, sandbox, id string) (runtimeio.CommandDetail, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	row, err := c.commandRow(sandbox, id)
-	if err != nil {
-		return runtimeio.CommandDetail{}, err
-	}
-	if r := c.commands[id]; r != nil {
-		return r.snapshot()
-	}
-	return commandDetail(*row), nil
-}
-func (c *Client) ListCommands(ctx context.Context, sandbox string) ([]runtimeio.CommandDetail, error) {
-	if _, err := c.owned(sandbox); err != nil {
-		return nil, err
-	}
-	rows, err := c.repo.FindCommandsBySandbox(sandbox)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]runtimeio.CommandDetail, 0, len(rows))
-	for _, row := range rows {
-		out = append(out, commandDetail(row))
-	}
-	return out, nil
-}
-func (c *Client) KillCommand(ctx context.Context, sandbox, id string, signal int) (runtimeio.CommandDetail, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	var zero runtimeio.CommandDetail
-	row, err := c.commandRow(sandbox, id)
-	if err != nil {
-		return zero, err
-	}
-	if row.ExitCode != nil {
-		return zero, domain.ErrCommandFinished
-	}
-	if signal < 1 || signal > 64 {
-		return zero, errors.New("invalid Linux signal: must be between 1 and 64")
-	}
-	r := c.commands[id]
-	if r == nil {
-		return zero, errors.New("command is not tracked by this server instance")
-	}
-	select {
-	case <-r.done:
-		return zero, domain.ErrCommandFinished
-	default:
-	}
-	if r.pid == "" || r.start == "" {
-		return zero, errors.New("guest command identity is not ready")
-	}
-	if err := c.running(ctx, sandbox); err != nil {
-		return zero, err
-	}
-	if _, err := c.run(ctx, nil, "exec", sandbox, "/bin/sh", "-c", signalWrapper, "opensbx-signal", r.pid, r.start, strconv.Itoa(signal)); err != nil {
-		return zero, fmt.Errorf("guest command signal was not confirmed: %w", err)
-	}
-	return r.snapshot()
-}
-func (c *Client) tracked(sandbox, id string) (*runningCommand, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if _, err := c.commandRow(sandbox, id); err != nil {
-		return nil, err
-	}
-	r := c.commands[id]
-	if r == nil {
-		return nil, errors.New("command logs/lifecycle are no longer retained in this server instance")
-	}
-	return r, nil
-}
-func (c *Client) WaitCommand(ctx context.Context, sandbox, id string) (runtimeio.CommandDetail, error) {
-	r, err := c.tracked(sandbox, id)
-	if err != nil {
-		d, e := c.GetCommand(ctx, sandbox, id)
-		if e == nil && d.ExitCode != nil {
-			return d, nil
-		}
-		return runtimeio.CommandDetail{}, err
-	}
-	select {
-	case <-ctx.Done():
-		return runtimeio.CommandDetail{}, ctx.Err()
-	case <-r.done:
-		return r.snapshot()
-	}
-}
-func (c *Client) GetCommandLogs(ctx context.Context, sandbox, id string) (runtimeio.CommandLogsResponse, error) {
-	r, err := c.tracked(sandbox, id)
-	if err != nil {
-		return runtimeio.CommandLogsResponse{}, err
-	}
-	d, err := r.snapshot()
-	if err != nil {
-		return runtimeio.CommandLogsResponse{}, err
-	}
-	stdout, _ := r.stdout.snapshot()
-	stderr, _ := r.stderr.snapshot()
-	return runtimeio.CommandLogsResponse{Stdout: stdout, Stderr: stderr, ExitCode: d.ExitCode}, nil
-}
-
-type logReader struct {
-	buffer *boundedBuffer
-	done   <-chan struct{}
-	closed chan struct{}
-	once   sync.Once
-	offset uint64
-}
-
-func (r *logReader) Close() error { r.once.Do(func() { close(r.closed) }); return nil }
-func (r *logReader) Read(p []byte) (int, error) {
-	if len(p) == 0 {
-		return 0, nil
-	}
-	for {
-		select {
-		case <-r.closed:
-			return 0, io.ErrClosedPipe
-		default:
-		}
-		r.buffer.mu.Lock()
-		first := r.buffer.total - uint64(len(r.buffer.data))
-		if r.offset < first {
-			r.buffer.mu.Unlock()
-			return 0, domain.ErrLogTruncated
-		}
-		n := copy(p, r.buffer.data[int(r.offset-first):])
-		r.offset += uint64(n)
-		r.buffer.mu.Unlock()
-		if n > 0 {
-			return n, nil
-		}
-		select {
-		case <-r.closed:
-			return 0, io.ErrClosedPipe
-		case <-r.done:
-			r.buffer.mu.Lock()
-			remaining := r.offset < r.buffer.total
-			r.buffer.mu.Unlock()
-			if !remaining {
-				return 0, io.EOF
-			}
-		case <-time.After(25 * time.Millisecond):
-		}
-	}
-}
-func (c *Client) StreamCommandLogs(ctx context.Context, sandbox, id string) (io.ReadCloser, io.ReadCloser, error) {
-	r, err := c.tracked(sandbox, id)
-	if err != nil {
-		return nil, nil, err
-	}
-	return &logReader{buffer: r.stdout, done: r.done, closed: make(chan struct{})}, &logReader{buffer: r.stderr, done: r.done, closed: make(chan struct{})}, nil
 }

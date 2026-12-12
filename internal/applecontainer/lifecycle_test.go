@@ -139,24 +139,25 @@ func TestExpirationTimerStopsOwnedSandboxAndShutdownCancelsTimers(t *testing.T) 
 	if err := repo.Save(database.Sandbox{ID: id, Name: id}); err != nil {
 		t.Fatal(err)
 	}
-	c.mu.Lock()
 	c.scheduleLocked(id, 1)
-	c.mu.Unlock()
 	select {
 	case <-stopped:
 	case <-time.After(3 * time.Second):
 		t.Fatal("TTL did not stop the sandbox")
 	}
-	c.mu.Lock()
-	_, stillTracked := c.timers[id]
-	c.mu.Unlock()
-	if stillTracked {
+	unlock, err := c.lifecycle.Lock(t.Context(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry := c.getTimerEntry(id)
+	unlock()
+	if entry != nil {
 		t.Fatal("expired timer remained active after stop")
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	c.Shutdown(ctx)
-	if !c.closing {
+	if !c.lifecycle.Closing() {
 		t.Fatal("Shutdown did not close the backend")
 	}
 }
@@ -199,10 +200,8 @@ func TestListNetworkAndRenewExpirationReflectOwnedState(t *testing.T) {
 	if err := c.RenewExpiration(context.Background(), id, 0); err == nil {
 		t.Fatal("zero timeout was accepted")
 	}
-	c.mu.Lock()
-	entry := c.timers[id]
+	entry := c.getTimerEntry(id)
 	c.clearTimer(id)
-	c.mu.Unlock()
 	if entry == nil {
 		t.Fatal("renewal did not schedule expiration")
 	}

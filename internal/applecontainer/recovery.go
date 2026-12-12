@@ -4,8 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
-	"time"
 
 	"opensbx/internal/database"
 	"opensbx/internal/runtimeio"
@@ -13,21 +11,12 @@ import (
 )
 
 func (c *Client) AdoptCreation(ctx context.Context, row database.Sandbox) error {
-	for !c.mu.TryLock() {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(10 * time.Millisecond):
-		}
-	}
-	defer c.mu.Unlock()
-	if err := ctx.Err(); err != nil {
+	unlock, err := c.lifecycle.Lock(ctx, row.RuntimeID())
+	if err != nil {
 		return err
 	}
-	if c.closing {
-		return errors.New("backend is shutting down")
-	}
-	err := c.repo.UpdateProvenance(row, true)
+	defer unlock()
+	err = c.repo.UpdateProvenance(row, true)
 	if err == nil {
 		c.createAttempts.Delete(row.RuntimeID())
 	}
@@ -37,99 +26,11 @@ func (c *Client) AdoptCreation(ctx context.Context, row database.Sandbox) error 
 // Recover performs only durable, runtime-scoped recovery before serving traffic.
 // Construction and Ping remain read-only with respect to sandbox lifecycle.
 func (c *Client) Recover(ctx context.Context) error {
-	if err := c.lockRecovery(ctx); err != nil {
-		return err
+	startup := runtimeio.StartupRecovery{
+		Runtime: "container", Now: c.now, Validate: validateIntent, Retry: c.retryOperation,
+		Schedule: c.scheduleDeadline, Reconcile: c.reconcile, Stop: c.stopLocked,
 	}
-	defer c.mu.Unlock()
-	if c.closing {
-		return errors.New("backend is shutting down")
-	}
-	repo := c.repo.WithContext(ctx)
-	ops, err := repo.Operations("container")
-	if err != nil {
-		return err
-	}
-	rows, err := repo.FindAll()
-	if err != nil {
-		return err
-	}
-	for _, op := range ops {
-		if err := repo.ValidateOperation(op); err != nil {
-			return err
-		}
-		if err := validateIntent(op); err != nil {
-			return err
-		}
-		c.retryOperation(op)
-	}
-	for _, row := range rows {
-		if row.RuntimeKind != "container" || row.ExpiresAt == nil {
-			continue
-		}
-		delay := row.ExpiresAt.Sub(c.now())
-		if delay <= 0 {
-			delay = runtimeio.RecoveryRetryDelay
-		}
-		c.scheduleDeadline(row.RuntimeID(), *row.ExpiresAt, delay)
-	}
-	warm, cancel := context.WithTimeout(ctx, runtimeio.RecoveryWarmupBudget)
-	defer cancel()
-	for _, op := range ops {
-		if warm.Err() != nil {
-			break
-		}
-		if err := c.reconcile(warm, op); err != nil {
-			if !runtimeio.IsDeferredRecovery(err) && !(warm.Err() != nil && errors.Is(err, warm.Err())) {
-				return err
-			}
-			log.Printf("Apple startup intent %s deferred to background recovery: %v", op.ID, err)
-		}
-	}
-	for _, row := range rows {
-		if warm.Err() != nil {
-			break
-		}
-		if row.RuntimeKind != "container" || row.ExpiresAt == nil || row.ExpiresAt.After(c.now()) {
-			continue
-		}
-		pending, err := c.repo.Pending("container", row.RuntimeID())
-		if err != nil {
-			return err
-		}
-		if pending != nil {
-			continue
-		}
-		if err := c.stopLocked(warm, row.RuntimeID()); err != nil && !errors.Is(err, sandbox.ErrAlreadyStopped) && !errors.Is(err, sandbox.ErrNotFound) {
-			if !runtimeio.IsDeferredRecovery(err) && !(warm.Err() != nil && errors.Is(err, warm.Err())) {
-				return err
-			}
-			log.Printf("Apple overdue sandbox %s deferred to background recovery: %v", row.ID, err)
-		}
-	}
-	if warm.Err() != nil && ctx.Err() == nil {
-		log.Printf("Apple startup warm-up budget exhausted; all durable work remains registered")
-	}
-	return ctx.Err()
-}
-
-func (c *Client) lockRecovery(ctx context.Context) error {
-	for {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		if c.mu.TryLock() {
-			if c.closing {
-				c.mu.Unlock()
-				return errors.New("backend is shutting down")
-			}
-			return nil
-		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(10 * time.Millisecond):
-		}
-	}
+	return startup.Run(ctx, &c.lifecycle, c.repo)
 }
 
 func validateIntent(op database.Operation) error {
@@ -153,16 +54,10 @@ func validateIntent(op database.Operation) error {
 }
 
 func (c *Client) retryOperation(op database.Operation) {
-	if c.closing {
+	if c.lifecycle.Closing() || !runtimeio.NeedsRetry(c.repo, op.ID) {
 		return
 	}
-	check, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
-	current, err := c.repo.WithContext(check).FindOperation(op.ID)
-	cancel()
-	if err == nil && current == nil {
-		return
-	}
-	if op.Kind != "create" && op.Deadline != nil && c.timers[op.NativeID] == nil {
+	if op.Kind != "create" && op.Deadline != nil && c.getTimerEntry(op.NativeID) == nil {
 		c.scheduleDeadline(op.NativeID, *op.Deadline, max(op.Deadline.Sub(c.now()), runtimeio.RecoveryRetryDelay))
 	}
 	c.queueOperation(op)
@@ -175,24 +70,7 @@ func (c *Client) CreationFailed(id string) {
 }
 
 func (c *Client) queueOperation(op database.Operation) {
-	c.recovery.Schedule(op.ID, func(ctx context.Context) error {
-		if err := c.lockRecovery(ctx); err != nil {
-			return err
-		}
-		defer c.mu.Unlock()
-		current, err := c.repo.WithContext(ctx).FindOperation(op.ID)
-		if err != nil || current == nil {
-			return err
-		}
-		if current.RuntimeKind != op.RuntimeKind || current.Token != op.Token {
-			return errors.New("recovery attempt identity changed")
-		}
-		err = c.reconcile(ctx, *current)
-		if err == nil && (current.Kind == "create" || current.Kind == "delete") {
-			c.createAttempts.Delete(current.NativeID)
-		}
-		return err
-	})
+	c.recovery.ScheduleOperation(op, &c.lifecycle, c.repo, c.reconcile, &c.createAttempts)
 }
 
 func (c *Client) reconcileResource(ctx context.Context, id string) error {
@@ -241,7 +119,7 @@ func (c *Client) reconcile(ctx context.Context, op database.Operation) error {
 			return err
 		}
 		c.clearTimer(op.NativeID)
-		delete(c.finished, op.NativeID)
+		c.clearFinished(op.NativeID)
 		return nil
 	case "stop":
 		if found && info.Status.State != "stopped" {

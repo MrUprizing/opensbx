@@ -50,6 +50,77 @@ live JSON report; avoid race instrumentation when collecting timing data.
   durability, contention or cold-disk measurements. File mode benefits from
   SQLite/OS caches; memory mode excludes persistent-storage costs.
 
+## Lifecycle contention
+
+```sh
+go test ./internal/database -run '^$' -bench SQLiteMixed -benchmem -benchtime=1024x -count=3
+profiles=$(mktemp -d)
+for backend in docker applecontainer; do
+  go test "./internal/$backend" -run '^$' -bench LifecycleRenew -benchtime=128x -count=3 \
+    -o "$profiles/$backend.test" -outputdir="$profiles" \
+    -mutexprofile="$backend.mutex" -blockprofile="$backend.block"
+  go tool pprof -top -cum "$profiles/$backend.block"
+  go tool pprof -top "$profiles/$backend.mutex"
+done
+```
+
+`SQLiteMixed` uses the execution database configuration, a file on local
+storage and one sandbox per worker. Every fourth operation writes a deadline;
+the rest look up ownership. Check `errors/op` before comparing throughput.
+`pool-wait-us/op` is total time queued for a connection divided by all operations.
+`LifecycleRenew` injects a 2 ms native inspection delay (Docker HTTP fixture or
+Apple CLI stub) and uses in-memory SQLite. Workers share a single ID or use
+distinct IDs. Each sample includes waiting, inspection, persistence and timer
+replacement. The Go profiles aggregate all worker counts and both key patterns;
+use `-bench='LifecycleRenew/workers=8/shared=false'` to isolate independent work.
+
+With the [live prerequisites](#live-prerequisites) below, run the separate
+small-batch test against a real daemon, with no other native suite running:
+
+```sh
+OPENSBX_E2E_LOCAL_REGISTRY=1 go test -tags='e2e performance' ./e2e \
+  -run '^TestParallelLifecycle$' -count=1 -timeout=12m -v
+```
+
+### Local comparison (2026-12-12)
+
+Baseline `ddccda3`, Go 1.26.12, Apple M5, darwin/arm64, 10 logical CPUs.
+Values below are medians of three runs, without race instrumentation. They are
+descriptive, not CI thresholds or measurements of native Apple Container.
+
+| Renewal, 8 workers | ops/s before → after | p50 ms | p95 ms | allocs/op |
+| --- | ---: | ---: | ---: | ---: |
+| Docker, distinct IDs | 279 → 3000 | 3.18 → 2.39 | 54.21 → 4.23 | 537 → 549 |
+| Docker, shared ID | 297 → 310 | 3.10 → 25.41 | 55.43 → 27.59 | 538 → 537 |
+| Apple, distinct IDs | 318 → 2187 | 24.94 → 3.33 | 27.87 → 4.84 | 649 → 659 |
+| Apple, shared ID | 327 → 312 | 24.38 → 25.54 | 26.34 → 27.71 | 651 → 654 |
+
+The baseline Docker block profile attributed 14.25 cumulative seconds to
+`lockLifecycle`; the Apple mutex profile attributed 25.12 s to renewal. Waiting
+now appears under keyed channel acquisition (13.25 s Docker, 13.02 s Apple
+across **all** cases, including intentional serialization). Docker's old polling
+loop allowed one worker to reacquire repeatedly: the shared-ID median rose as
+waits became more evenly distributed. Independent operations allocate slightly
+more. No renewal failed in the simulated runs.
+
+With 16 workers, mixed SQLite errors fell from 7.13% to zero; median cost
+went from 115 to 79 µs/op with 1.11 ms of aggregate pool wait per operation.
+A separate local experiment with a 250 ms timeout on every connection still
+failed with four connections (1.86% rollback journal, 17.29% WAL). Single-
+connection WAL reached 39 µs/op without errors. The daemon retains the existing
+journal mode to avoid persistently switching legacy databases and introducing
+new sidecar requirements. For the read-only control benchmarks above
+(`-benchtime=200ms -count=3`), listing 100 records took 236 → 237 µs in
+file SQLite and 24.6 → 20.6 µs in the authenticated HTTP fixture. Allocations
+were unchanged at 4465 and 17 respectively.
+
+Docker Desktop 29.10.1 (2 vCPUs, 3.8 GiB) completed one four-sandbox batch
+in 3.80 s for creation (baseline 3.88), 3.20 s for restart (12.49), 3.11 s
+for stop (12.30), and 83 ms for start (177). The baseline then returned HTTP
+500 `SQLITE_BUSY` during renewal. The updated run completed all three rounds
+of renewals and command submissions and verified cleanup. These are elapsed
+batch times, not per-request percentiles.
+
 ## Live prerequisites
 
 Use the project's Go toolchain, `curl` with `.localhost` support and an already

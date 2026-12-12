@@ -143,12 +143,15 @@ func TestShutdownConcurrentCancellationAndRenewal(t *testing.T) {
 
 func TestLifecycleLockWaitRespectsCancellation(t *testing.T) {
 	c, _ := newDockerFixture(t)
-	c.lifecycleMu.Lock()
+	unlock, lockErr := c.lifecycle.Lock(t.Context(), "container-1")
+	if lockErr != nil {
+		t.Fatal(lockErr)
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
 	defer cancel()
 	err := c.Stop(ctx, "container-1")
 	c.Shutdown(ctx)
-	c.lifecycleMu.Unlock()
+	unlock()
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("lock wait: %v", err)
 	}

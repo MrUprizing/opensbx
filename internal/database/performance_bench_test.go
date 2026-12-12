@@ -3,8 +3,56 @@ package database
 import (
 	"fmt"
 	"path/filepath"
+	"sync"
 	"testing"
+	"time"
 )
+
+func BenchmarkSQLiteMixed(b *testing.B) {
+	for _, workers := range []int{1, 4, 8, 16} {
+		b.Run(fmt.Sprintf("workers=%d", workers), func(b *testing.B) {
+			db := New(filepath.Join(b.TempDir(), "mixed.db"))
+			pool, err := db.DB()
+			if err != nil {
+				b.Fatal(err)
+			}
+			b.Cleanup(func() { _ = pool.Close() })
+			repo := NewRepository(db)
+			var wg sync.WaitGroup
+			start := make(chan struct{})
+			errs := make([]int, workers)
+			for i := range workers {
+				id := fmt.Sprintf("sandbox-%d", i)
+				if err := repo.CreateOwnership(Sandbox{ID: id, Name: id}); err != nil {
+					b.Fatal(err)
+				}
+				wg.Go(func() {
+					<-start
+					for j := i; j < b.N; j += workers {
+						if (j/workers+i)%4 == 0 {
+							at := time.Now().Add(time.Hour)
+							if err := repo.SetDeadline(id, "docker", &at); err != nil {
+								errs[i]++
+							}
+						} else if row, err := repo.FindByID(id); err != nil || row == nil {
+							errs[i]++
+						}
+					}
+				})
+			}
+			b.ResetTimer()
+			close(start)
+			wg.Wait()
+			b.StopTimer()
+			var failures int
+			for _, n := range errs {
+				failures += n
+			}
+			b.ReportMetric(float64(failures)/float64(b.N), "errors/op")
+			b.ReportMetric(pool.Stats().WaitDuration.Seconds()*1e6/float64(b.N), "pool-wait-us/op")
+		})
+	}
+}
 
 func BenchmarkSQLiteRepositoryFindAll(b *testing.B) {
 	benchmarkSQLiteRepository(b, func(repo *Repository) error {

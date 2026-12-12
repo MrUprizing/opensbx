@@ -53,11 +53,9 @@ func TestRecoverRegistersRetryForEveryOverdueSandboxBeforeCallerBudgetExpires(t 
 	}
 	client := New(repo, runner, time.Now)
 	t.Cleanup(func() {
-		client.mu.Lock()
-		for id := range client.timers {
-			client.clearTimer(id)
-		}
-		client.mu.Unlock()
+		client.recovery.Stop()
+		client.clearTimer(firstID)
+		client.clearTimer(secondID)
 	})
 
 	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Millisecond)
@@ -119,11 +117,9 @@ func TestRecoverInternalWarmupRegistersAllDeadlinesAndReturnsForListenerStartup(
 	}
 	client := New(repo, runner, time.Now)
 	t.Cleanup(func() {
-		client.mu.Lock()
-		for id := range client.timers {
-			client.clearTimer(id)
-		}
-		client.mu.Unlock()
+		client.recovery.Stop()
+		client.clearTimer(firstID)
+		client.clearTimer(secondID)
 	})
 
 	callerCtx, cancel := context.WithTimeout(context.Background(), runtimeio.RecoveryWarmupBudget+2*time.Second)

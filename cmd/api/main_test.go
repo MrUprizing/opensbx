@@ -490,7 +490,6 @@ func TestStartAndStopCLIControlsBackgroundServer(t *testing.T) {
 	workDir := t.TempDir()
 	dataDir := filepath.Join(workDir, "data")
 	logPath := filepath.Join(workDir, "opensbx.log")
-	addr := reserveTCPAddress(t)
 	env := make([]string, 0, len(os.Environ())+3)
 	for _, item := range os.Environ() {
 		if strings.HasPrefix(item, "ADDR=") || strings.HasPrefix(item, "API_KEY=") || strings.HasPrefix(item, "BASE_DOMAIN=") || strings.HasPrefix(item, "DOCKER_HOST=") || strings.HasPrefix(item, "LOG_FILE=") || strings.HasPrefix(item, "OPENSBX_DATA_DIR=") || strings.HasPrefix(item, "PROXY_ADDR=") {
@@ -499,7 +498,7 @@ func TestStartAndStopCLIControlsBackgroundServer(t *testing.T) {
 		env = append(env, item)
 	}
 	env = append(env, "DOCKER_HOST=tcp://"+strings.TrimPrefix(engine.URL, "http://"))
-	startArgs := []string{"start", "-runtime", "docker", "-addr", addr, "-data-dir", dataDir, "-log-file", logPath}
+	startArgs := []string{"start", "-runtime", "docker", "-addr", "127.0.0.1:0", "-data-dir", dataDir, "-log-file", logPath}
 	started := false
 	stop := func() {
 		if started {
@@ -519,6 +518,11 @@ func TestStartAndStopCLIControlsBackgroundServer(t *testing.T) {
 	started = true
 	if !strings.Contains(string(output), "OpenSBX started") {
 		t.Fatalf("start output=%s", output)
+	}
+	_, endpoint, ok := strings.Cut(string(output), "API: http://")
+	addr, _, _ := strings.Cut(endpoint, "\n")
+	if !ok || !strings.HasPrefix(addr, "127.0.0.1:") || strings.HasSuffix(addr, ":0") {
+		t.Fatalf("start did not report the bound loopback port: %s", output)
 	}
 
 	client := &http.Client{Timeout: time.Second}

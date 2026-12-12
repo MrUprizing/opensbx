@@ -60,11 +60,9 @@ func TestRecoverRestoresExactDeadlineAndIgnoresOtherRuntimeRowsAndIntents(t *tes
 	if err := client.Recover(context.Background()); err != nil {
 		t.Fatalf("Recover() = %v", err)
 	}
-	client.mu.Lock()
-	entry := client.timers[appleID]
+	entry := client.getTimerEntry(appleID)
 	client.clearTimer(appleID)
-	_, dockerTimer := client.timers[dockerID]
-	client.mu.Unlock()
+	dockerTimer := client.getTimerEntry(dockerID) != nil
 	if entry == nil || !entry.at.Equal(deadline) {
 		t.Fatalf("restored Apple timer deadline=%v; want %v", expirationDeadline(entry), deadline)
 	}
@@ -128,10 +126,8 @@ func TestRecoverRetriesOverdueStopWithOriginalDeadline(t *testing.T) {
 		t.Fatalf("pending stop intent=%+v err=%v", ops, err)
 	}
 
-	client.mu.Lock()
 	err = client.reconcileResource(context.Background(), id)
 	client.clearTimer(id)
-	client.mu.Unlock()
 	if err != nil {
 		t.Fatalf("retry reconciliation = %v", err)
 	}
@@ -194,9 +190,7 @@ func TestShutdownCancelsQueuedRecoveryAndExpirationTimers(t *testing.T) {
 		return nil
 	})
 	deadline := time.Now().Add(time.Hour)
-	client.mu.Lock()
 	client.scheduleDeadline("unowned-test-timer", deadline, time.Hour)
-	client.mu.Unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 	client.Shutdown(ctx)

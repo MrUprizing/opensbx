@@ -201,11 +201,11 @@ func (s *Service) url(row database.Sandbox) string {
 	return "http://" + row.Name + ".localhost:" + s.port
 }
 func (s *Service) List(ctx context.Context) ([]sandbox.Summary, error) {
-	items, err := s.Runtime.List(ctx)
+	ctx, rows, err := s.repo.ListInventory(ctx)
 	if err != nil {
 		return nil, err
 	}
-	rows, err := s.repo.FindAll()
+	items, err := s.Runtime.List(ctx)
 	if err != nil {
 		return nil, err
 	}

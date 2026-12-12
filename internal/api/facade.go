@@ -15,6 +15,29 @@ import (
 // application/runtime contracts, and opaque native handles never enter DTOs.
 type facade struct{ app sandbox.Application }
 
+// Keep transport-specific diagnostics while enforcing the same bounds.
+type limitViolation struct{ rest, mcp string }
+
+func checkCreateLimits(timeout int, resources *models.ResourceLimits) *limitViolation {
+	const memory = "resources.memory must be between 0 and 8192"
+	const cpus = "resources.cpus must be between 0 and 4.0"
+	switch {
+	case timeout < 0:
+		return &limitViolation{"timeout must be >= 0", "timeout must be >= 0"}
+	case resources == nil:
+		return nil
+	case resources.Memory < 0:
+		return &limitViolation{"resources.memory must be >= 0", memory}
+	case resources.Memory > 8192:
+		return &limitViolation{"resources.memory must be <= 8192 (8GB)", memory}
+	case resources.CPUs < 0:
+		return &limitViolation{"resources.cpus must be >= 0", cpus}
+	case resources.CPUs > 4:
+		return &limitViolation{"resources.cpus must be <= 4.0", cpus}
+	}
+	return nil
+}
+
 func (f *facade) Ping(ctx context.Context) error { return f.app.Ping(ctx) }
 func duration(seconds int) (time.Duration, error) {
 	if seconds < 0 || int64(seconds) > math.MaxInt64/int64(time.Second) {

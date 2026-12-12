@@ -1,6 +1,8 @@
 package database
 
 import (
+	"context"
+
 	"gorm.io/gorm"
 )
 
@@ -104,6 +106,23 @@ func (r *Repository) FindByID(id string) (*Sandbox, error) {
 		return nil, err
 	}
 	return &s, nil
+}
+
+type inventoryKey struct{ db *gorm.DB }
+
+// ListInventory pins public ownership for one List call, including native
+// enrichment. Never use this read-only snapshot for authorization or mutations.
+// No transaction is held while the runtime performs IO.
+func (r *Repository) ListInventory(ctx context.Context) (context.Context, []Sandbox, error) {
+	key := inventoryKey{r.db}
+	if rows, ok := ctx.Value(key).([]Sandbox); ok {
+		return ctx, rows, nil
+	}
+	rows, err := r.PublicView().WithContext(ctx).FindAll()
+	if err != nil {
+		return ctx, nil, err
+	}
+	return context.WithValue(ctx, key, rows), rows, nil
 }
 
 // FindAll returns all persisted sandboxes.

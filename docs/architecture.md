@@ -94,7 +94,7 @@ the relevant adapter, and OCI image operations in `internal/images`.
   intents before native mutation. This is recoverable orchestration, not a
   distributed transaction.
 - Ownership and command history are deleted together. Command registration shares
-  the runtime lifecycle lock with removal; provenance updates cannot recreate a
+  the sandbox's lifecycle lock with removal; provenance updates cannot recreate a
   deleted owner or overwrite its expiration.
 - App-host routing happens before path routing; a sandbox URL cannot reach
   management API or MCP routes.
@@ -143,6 +143,29 @@ they do not certify complete history. The client bounds encoded NDJSON records t
 Exceeding either fails observation and cancels attachment, without partial successful
 JSON, guest signaling or inferring terminal success from EOF.
 
+## Lifecycle concurrency
+
+Both adapters use `runtimeio.Lifecycle`. A mutation takes shared admission and
+then a cancelable lock for its native ID. The key stays registered until its
+last owner or waiter leaves. Commands hold it through registration, not guest
+execution or log streaming. An accepted creation holds admission before the
+native ID is known and binds the key before publishing ownership. Docker also
+reserves generated names until the create returns. A pending creation remains
+protected by its durable intent between native creation and service adoption.
+Private image references have their own keyed locks.
+
+Startup recovery and shutdown take exclusive admission. A background attempt
+uses its sandbox key, except for lost create responses that require exclusive
+identity discovery. Timer callbacks verify the generation after acquiring the
+key. Startup rechecks persisted deadlines after reconciling pending restarts.
+
+Each execution database queues short transactions on one SQLite connection.
+This prevents competing read-to-write upgrades. The 250 ms busy timeout bounds
+waits for other connections, not the entire request. Native IO is outside the
+transaction. A list call pins one read-only ownership snapshot across service,
+adapter and runtime; a concurrent removal can appear in that list and disappear
+on the next one. Mutations and routing always use live ownership checks.
+
 ## Startup recovery and expiration
 
 The server explicitly calls the selected client's `Recover(ctx)` after acquiring
@@ -163,9 +186,9 @@ operation retains its intent and blocks conflicting lifecycle changes until
 recovery. Failed work is retried in the same process every 30 seconds, independently
 of its TTL or request cancellation. Each background attempt has a two-second
 budget including lifecycle-lock acquisition. The dispatcher runs one attempt at a
-time with a 100ms yield between attempts so stalled recovery cannot continuously
-hold the lifecycle lock against API traffic. Shutdown cancels recovery workers
-before acquiring that lock and leaves unfinished durable work for the next process.
+time with a 100ms yield between attempts. Waiters wake on completion of that
+window or cancellation. Shutdown cancels recovery workers before draining
+admitted operations and leaves unfinished durable work for the next process.
 
 Successful creates awaiting service adoption are not registered for rollback.
 Only failed create/adoption/compensation paths (or startup's interrupted intents)

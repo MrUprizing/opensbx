@@ -58,7 +58,7 @@ func main() {
 	}
 }
 
-func runServer(args []string) error {
+func runServer(args []string) (result error) {
 	cfg, err := config.Parse(args)
 	if err != nil {
 		return err
@@ -68,6 +68,13 @@ func runServer(args []string) error {
 		return fmt.Errorf("logging setup failed: %w", err)
 	}
 	defer logFileCloser.Close()
+	// Background launches have no stderr. Keep the actual startup failure as
+	// the last log entry, even when initialization fails before binding.
+	defer func() {
+		if result != nil {
+			log.Printf("server failed: %s", terminaltext.Escape(result.Error(), false))
+		}
+	}()
 
 	ctx, stop := signal.NotifyContext(context.Background(), serverSignals()...)
 	defer stop()
@@ -102,7 +109,15 @@ func runServer(args []string) error {
 			return fmt.Errorf("runtime validation failed: %w", err)
 		}
 	}
-	db := database.New(dbPath)
+	db, err := database.Open(dbPath)
+	if err != nil {
+		return err
+	}
+	pool, err := db.DB()
+	if err != nil {
+		return err
+	}
+	defer pool.Close()
 	repo := database.NewRepository(db)
 	var dc interface {
 		runtimeio.Engine
@@ -144,7 +159,6 @@ func runServer(args []string) error {
 		return fmt.Errorf("sandbox recovery incomplete (durable intents retained; restore runtime/database access and restart): %w", err)
 	}
 	if err := app.RequireProfile(ctx, cfg.MinimumProfile); err != nil {
-		log.Printf("minimum isolation profile: %v", err)
 		return fmt.Errorf("minimum isolation profile: %w", err)
 	}
 	// Open one loopback listener only after runtime and store validation.
@@ -201,6 +215,7 @@ func runServer(args []string) error {
 		return err
 	}
 	cancelReady()
+	log.Printf("OpenSBX ready (PID %d): %s", os.Getpid(), listener.Addr())
 	if err := serverLock.Publish(os.Getpid()); err != nil {
 		return fmt.Errorf("record server process: %w", err)
 	}

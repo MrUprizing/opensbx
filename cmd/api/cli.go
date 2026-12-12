@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/netip"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -110,7 +111,15 @@ func startServer(args []string, out io.Writer) error {
 			return err
 		}
 		if running && pid == cmd.Process.Pid {
-			_, err := fmt.Fprintf(out, "OpenSBX started (PID %d). API: http://%s\nLogs: %s\n", pid, cfg.Addr, cfg.LogFile)
+			addr := cfg.Addr
+			if strings.HasSuffix(addr, ":0") {
+				addr = readyAddress(cfg.LogFile, logOffset, pid)
+			}
+			api := ""
+			if addr != "" {
+				api = " API: http://" + addr
+			}
+			_, err := fmt.Fprintf(out, "OpenSBX started (PID %d).%s\nLogs: %s\n", pid, api, cfg.LogFile)
 			return err
 		}
 		select {
@@ -151,25 +160,40 @@ func checkAddressAvailable(addr string) error {
 	return listener.Close()
 }
 
-func startupError(logPath string, offset int64, childErr error) error {
-	file, readErr := os.Open(logPath)
-	if readErr == nil {
-		defer file.Close()
-		if info, err := file.Stat(); err == nil && info.Size() > offset {
-			if info.Size()-offset > 64*1024 {
-				offset = info.Size() - 64*1024
-			}
-			contents := make([]byte, info.Size()-offset)
-			if _, err := file.ReadAt(contents, offset); err == nil {
-				lines := strings.Split(strings.TrimSpace(string(contents)), "\n")
-				for i := len(lines) - 1; i >= 0; i-- {
-					line := strings.TrimSpace(lines[i])
-					if line != "" {
-						return fmt.Errorf("OpenSBX could not start: %s (log: %s)", line, logPath)
-					}
-				}
+func startupLog(logPath string, offset int64) string {
+	file, err := os.Open(logPath)
+	if err != nil {
+		return ""
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil || info.Size() <= offset {
+		return ""
+	}
+	offset = max(offset, info.Size()-64*1024)
+	contents := make([]byte, info.Size()-offset)
+	if _, err := file.ReadAt(contents, offset); err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(contents))
+}
+
+func readyAddress(logPath string, offset int64, pid int) string {
+	marker := fmt.Sprintf("OpenSBX ready (PID %d): ", pid)
+	for line := range strings.SplitSeq(startupLog(logPath, offset), "\n") {
+		if _, addr, ok := strings.Cut(line, marker); ok {
+			if a, err := netip.ParseAddrPort(addr); err == nil && a.Addr().IsLoopback() && a.Port() != 0 {
+				return addr
 			}
 		}
+	}
+	return ""
+}
+
+func startupError(logPath string, offset int64, childErr error) error {
+	if text := startupLog(logPath, offset); text != "" {
+		line := strings.TrimSpace(text[strings.LastIndexByte(text, '\n')+1:])
+		return fmt.Errorf("OpenSBX could not start: %s (log: %s)", line, logPath)
 	}
 	if childErr != nil {
 		return fmt.Errorf("OpenSBX could not start: %w (check log %s)", childErr, logPath)

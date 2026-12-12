@@ -20,6 +20,30 @@ type CreateSandboxRequest struct {
 	Resources *ResourceLimits
 	Env       []string
 }
+
+const DefaultTTL = 15 * time.Minute
+
+func (r CreateSandboxRequest) TTL() time.Duration {
+	if r.Timeout <= 0 {
+		return DefaultTTL
+	}
+	return time.Duration(r.Timeout) * time.Second
+}
+
+func (r CreateSandboxRequest) Limits() ResourceLimits {
+	var limits ResourceLimits
+	if r.Resources != nil {
+		limits = *r.Resources
+	}
+	if limits.Memory == 0 {
+		limits.Memory = 1024
+	}
+	if limits.CPUs == 0 {
+		limits.CPUs = 1
+	}
+	return limits
+}
+
 type CreateSandboxResponse struct {
 	ID, Name string
 	Ports    []string

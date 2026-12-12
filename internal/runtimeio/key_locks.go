@@ -1,34 +1,34 @@
-package docker
+package runtimeio
 
 import (
 	"context"
 	"sync"
 )
 
-type cacheLockEntry struct {
+type lockEntry struct {
 	held chan struct{}
-	refs int // Owner plus registered waiters, protected by cacheLocks.mu.
+	refs int // Owner plus registered waiters, protected by KeyLocks.mu.
 }
 
-type cacheLocks struct {
+type KeyLocks struct {
 	mu      sync.Mutex
-	entries map[string]*cacheLockEntry
+	entries map[string]*lockEntry
 }
 
-// acquire serializes one private reference across clients without blocking other
+// Acquire serializes one private reference across clients without blocking other
 // references. On success the caller must release exactly once. Cancellation never
 // returns ownership, including when cancellation races with acquisition.
-func (l *cacheLocks) acquire(ctx context.Context, ref string) (func(), error) {
+func (l *KeyLocks) Acquire(ctx context.Context, ref string) (func(), error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	l.mu.Lock()
 	if l.entries == nil {
-		l.entries = make(map[string]*cacheLockEntry)
+		l.entries = make(map[string]*lockEntry)
 	}
 	entry := l.entries[ref]
 	if entry == nil {
-		entry = &cacheLockEntry{held: make(chan struct{}, 1)}
+		entry = &lockEntry{held: make(chan struct{}, 1)}
 		l.entries[ref] = entry
 	}
 	entry.refs++
@@ -48,7 +48,17 @@ func (l *cacheLocks) acquire(ctx context.Context, ref string) (func(), error) {
 	return release, nil
 }
 
-func (l *cacheLocks) drop(ref string, entry *cacheLockEntry, owned bool) {
+// References reports the owner and waiter count for contention diagnostics.
+func (l *KeyLocks) References(ref string) int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if entry := l.entries[ref]; entry != nil {
+		return entry.refs
+	}
+	return 0
+}
+
+func (l *KeyLocks) drop(ref string, entry *lockEntry, owned bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if owned {

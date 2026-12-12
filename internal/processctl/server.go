@@ -1,6 +1,7 @@
 package processctl
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -40,8 +41,12 @@ func Acquire(dataDir string) (*ServerLock, error) {
 		_ = file.Close()
 	}
 	guard := flock.New(path)
-	acquired, err := guard.TryLock()
-	if err != nil {
+	// A concurrent status probe can briefly hold a shared lock while cleaning
+	// up a stale PID. Give it time to leave without waiting on a live server.
+	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+	defer cancel()
+	acquired, err := guard.TryLockContext(ctx, 5*time.Millisecond)
+	if err != nil && !errors.Is(err, context.DeadlineExceeded) {
 		return nil, fmt.Errorf("lock server control directory: %w", err)
 	}
 	if !acquired {
@@ -58,8 +63,11 @@ func Acquire(dataDir string) (*ServerLock, error) {
 
 // Publish records the process only after its API listener is ready.
 func (l *ServerLock) Publish(pid int) error {
-	if l == nil || l.lock == nil {
+	if l == nil || l.lock == nil || !l.lock.Locked() {
 		return errors.New("server control lock is not held")
+	}
+	if pid <= 0 {
+		return errors.New("invalid server PID")
 	}
 	tmp, err := os.CreateTemp(filepath.Dir(l.pidPath), ".opensbx.pid-*")
 	if err != nil {
@@ -95,7 +103,9 @@ func (l *ServerLock) Close() error {
 	if pid, err := readPID(l.pidPath); err == nil && pid == os.Getpid() {
 		_ = os.Remove(l.pidPath)
 	}
-	return l.lock.Unlock()
+	err := l.lock.Unlock()
+	l.lock = nil
+	return err
 }
 
 // Running reports whether a server currently holds the control lock. Stale
@@ -116,7 +126,8 @@ func Running(dataDir string) (pid int, running bool, err error) {
 		return 0, false, fmt.Errorf("server control path %q is not a directory", dir)
 	}
 	guard := flock.New(filepath.Join(dir, lockFileName))
-	acquired, err := guard.TryLock()
+	// Probes must not mistake another probe for the exclusive server owner.
+	acquired, err := guard.TryRLock()
 	if err != nil {
 		return 0, false, fmt.Errorf("check server process: %w", err)
 	}
@@ -131,6 +142,10 @@ func Running(dataDir string) (pid int, running bool, err error) {
 
 // Stop sends the platform's graceful termination signal and waits for release.
 func Stop(dataDir string, wait time.Duration) (int, error) {
+	return stop(dataDir, wait, signalProcess)
+}
+
+func stop(dataDir string, wait time.Duration, signal func(int) error) (int, error) {
 	pid, running, err := Running(dataDir)
 	if err != nil {
 		return 0, err
@@ -141,7 +156,7 @@ func Stop(dataDir string, wait time.Duration) (int, error) {
 	if pid <= 0 {
 		return 0, errors.New("OpenSBX is starting; wait a moment and retry `opensbx stop`")
 	}
-	if err := signalProcess(pid); err != nil {
+	if err := signal(pid); err != nil {
 		if _, active, checkErr := Running(dataDir); checkErr == nil && !active {
 			return pid, nil
 		}
@@ -152,14 +167,14 @@ func Stop(dataDir string, wait time.Duration) (int, error) {
 	}
 	deadline := time.Now().Add(wait)
 	for time.Now().Before(deadline) {
-		_, active, err := Running(dataDir)
+		current, active, err := Running(dataDir)
 		if err != nil {
 			return 0, err
 		}
-		if !active {
+		if !active || (current > 0 && current != pid) {
 			return pid, nil
 		}
-		time.Sleep(100 * time.Millisecond)
+		time.Sleep(min(100*time.Millisecond, time.Until(deadline)))
 	}
 	return 0, fmt.Errorf("OpenSBX (PID %d) did not stop within %s; check its log and retry", pid, wait)
 }
@@ -169,9 +184,9 @@ func readPID(path string) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	pid, err := strconv.Atoi(strings.TrimSpace(string(contents)))
+	pid, err := strconv.ParseInt(strings.TrimSpace(string(contents)), 10, 32)
 	if err != nil || pid <= 0 {
 		return 0, fmt.Errorf("invalid OpenSBX process record %q", path)
 	}
-	return pid, nil
+	return int(pid), nil
 }

@@ -17,7 +17,7 @@ import (
 // state from Docker. Stopped containers are always included.
 func (c *Client) List(ctx context.Context) ([]runtimeio.SandboxSummary, error) {
 	// Fetch all persisted sandboxes from the database.
-	dbSandboxes, err := c.repo.FindAll()
+	_, dbSandboxes, err := c.repo.ListInventory(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -57,6 +57,7 @@ func (c *Client) List(ctx context.Context) ([]runtimeio.SandboxSummary, error) {
 
 	summaries := make([]runtimeio.SandboxSummary, 0, len(dbSandboxes))
 	for _, db := range dbSandboxes {
+		db.ID = db.RuntimeID()
 		s := runtimeio.SandboxSummary{
 			ID:    db.ID,
 			Name:  db.Name,

@@ -42,11 +42,10 @@ type recoveryJob struct {
 // No queue lock is held during work. Each attempt includes lock acquisition in
 // its budget, preventing a burst of jobs from monopolizing a runtime lifecycle.
 type RecoveryQueue struct {
-	mu          sync.Mutex
-	jobs        map[string]*recoveryJob
-	closed      bool
-	running     bool
-	nextAttempt time.Time
+	mu     sync.Mutex
+	jobs   map[string]*recoveryJob
+	closed bool
+	ready  chan struct{} // closed after the active attempt and its yield window
 }
 
 func (q *RecoveryQueue) Schedule(key string, work func(context.Context) error) {
@@ -81,10 +80,10 @@ func (q *RecoveryQueue) Run(parent context.Context, key string) error {
 		// Dispatch one bounded attempt at a time with an API-access window between
 		// attempts. Waiting jobs retain fresh budgets instead of all timing out
 		// behind the same stalled resource on every retry cycle.
-		if q.running || time.Now().Before(q.nextAttempt) {
+		if ready := q.ready; ready != nil {
 			q.mu.Unlock()
 			select {
-			case <-time.After(recoveryYield):
+			case <-ready:
 				continue
 			case <-parent.Done():
 				q.mu.Lock()
@@ -95,7 +94,7 @@ func (q *RecoveryQueue) Run(parent context.Context, key string) error {
 				return parent.Err()
 			}
 		}
-		q.running = true
+		q.ready = make(chan struct{})
 		ctx, cancel := context.WithTimeout(parent, RecoveryAttemptBudget)
 		job.cancel = cancel
 		q.mu.Unlock()
@@ -103,8 +102,13 @@ func (q *RecoveryQueue) Run(parent context.Context, key string) error {
 		cancel()
 		q.mu.Lock()
 		defer q.mu.Unlock()
-		q.running = false
-		q.nextAttempt = time.Now().Add(recoveryYield)
+		if !q.closed {
+			time.AfterFunc(recoveryYield, func() {
+				q.mu.Lock()
+				defer q.mu.Unlock()
+				q.wakeWaiters()
+			})
+		}
 		job.cancel = nil
 		if q.closed || q.jobs[key] != job {
 			return err
@@ -119,11 +123,19 @@ func (q *RecoveryQueue) Run(parent context.Context, key string) error {
 	}
 }
 
+func (q *RecoveryQueue) wakeWaiters() {
+	if q.ready != nil {
+		close(q.ready)
+		q.ready = nil
+	}
+}
+
 // Stop cancels active attempts before callers wait for the lifecycle lock.
 func (q *RecoveryQueue) Stop() {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	q.closed = true
+	q.wakeWaiters()
 	for key, job := range q.jobs {
 		job.timer.Stop()
 		if job.cancel != nil {

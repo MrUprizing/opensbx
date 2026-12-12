@@ -18,6 +18,7 @@ import (
 	"github.com/google/go-containerregistry/pkg/v1/tarball"
 	"github.com/klauspost/compress/zstd"
 	"opensbx/internal/images"
+	"opensbx/internal/runtimeio"
 	"opensbx/internal/sandbox"
 )
 
@@ -35,7 +36,7 @@ func (c *Client) ImageExists(ctx context.Context, image string) (bool, error) {
 
 // Serialize each private tag across clients. External tag changes are harmless:
 // verification and subsequent creation use the inspected immutable ID, not the tag.
-var materializeLocks cacheLocks
+var materializeLocks runtimeio.KeyLocks
 
 func (c *Client) Materialize(ctx context.Context, image sandbox.Image) (string, error) {
 	if err := ctx.Err(); err != nil {
@@ -45,7 +46,7 @@ func (c *Client) Materialize(ctx context.Context, image sandbox.Image) (string, 
 	if err != nil {
 		return "", err
 	}
-	release, err := materializeLocks.acquire(ctx, tag.String())
+	release, err := materializeLocks.Acquire(ctx, tag.String())
 	if err != nil {
 		return "", err
 	}

@@ -72,6 +72,10 @@ a native Go HTTP load generator. See [performance documentation](../docs/perform
 for exact commands, bounded settings, report interpretation and sequential
 Docker/Apple runs without race instrumentation. It emits data only, without
 latency thresholds or an automatic CI load job; ordinary E2E runs do not execute it.
+`TestParallelLifecycle` uses the same tags and harness for batches of 1, 2 and
+4 sandboxes. It checks status codes, ownership and cleanup, and logs batch
+throughput. Run it separately from other native suites; see
+[lifecycle contention](../docs/performance.md#lifecycle-contention).
 
 ## Scenarios
 

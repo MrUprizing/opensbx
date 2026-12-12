@@ -97,11 +97,11 @@ func root(row database.Sandbox) sandbox.ImageID {
 	return sandbox.ImageID(row.Image)
 }
 func (a *Adapter) List(ctx context.Context) ([]sandbox.Summary, error) {
-	items, err := a.engine.List(ctx)
+	ctx, rows, err := a.repo.ListInventory(ctx)
 	if err != nil {
 		return nil, err
 	}
-	rows, err := a.repo.FindAll()
+	items, err := a.engine.List(ctx)
 	if err != nil {
 		return nil, err
 	}
