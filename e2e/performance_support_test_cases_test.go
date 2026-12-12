@@ -23,7 +23,8 @@ func TestPerformanceSettingsRejectInvalidValuesBeforeSetup(t *testing.T) {
 	}{
 		{"unknown runtime", map[string]string{"OPENSBX_E2E_RUNTIME": "remote"}},
 		{"zero rate", map[string]string{"OPENSBX_PERF_RATE": "0"}},
-		{"unbounded rate", map[string]string{"OPENSBX_PERF_RATE": "21"}},
+		{"unbounded rate", map[string]string{"OPENSBX_PERF_RATE": "201"}},
+		{"unknown profile", map[string]string{"OPENSBX_PERF_PROFILE": "unknown"}},
 		{"invalid iterations", map[string]string{"OPENSBX_PERF_ITERATIONS": "many"}},
 		{"too many commands", map[string]string{"OPENSBX_PERF_COMMAND_HISTORY": "101"}},
 		{"invalid duration", map[string]string{"OPENSBX_PERF_DURATION": "0s"}},

@@ -74,6 +74,31 @@ shell-free images still execute directly, with signals unavailable for those com
 Logs have bounded retention, and foreground
 JSON capture is limited to 8 MiB total; see [output and safety limits](docs/usage.md#commands-output-and-interruption).
 
+## Performance
+
+On an Apple M5 with 24 GiB of RAM, a new disposable sandbox produced its
+first `echo ok` output in **989 ms on Docker Desktop** and **2.13 s on Apple
+Container** (medians, prepared image). Each backend ran five rounds of 20
+iterations with the same ARM64 Node image, one CPU and 1 GiB per sandbox.
+
+| Local operation | Docker Desktop 29.10.1 p50 / p95 | Apple Container 1.7.1 p50 / p95 |
+| --- | ---: | ---: |
+| Create a sandbox | 958 / 1,035 ms | 2,045 / 2,125 ms |
+| First output in a new sandbox | 989 / 1,061 ms | 2,131 / 2,207 ms |
+| Ephemeral run including deletion | 1,028 / 1,100 ms | 2,225 / 2,338 ms |
+| Run `true` in an existing sandbox | 20 / 36 ms | 73 / 85 ms |
+| Start a stopped sandbox | 43 / 51 ms | 492 / 555 ms |
+| Stop a sandbox | 3,068 / 3,080 ms | 5,362 / 5,448 ms |
+| Delete a running sandbox | 39 / 49 ms | 83 / 88 ms |
+
+Both completed 6,000 mixed HTTP requests at 20 requests/s without errors or
+drops. This is a local baseline, not a capacity limit. Docker Desktop used
+a two-vCPU VM with 3.83 GiB; Apple Container runs individual Linux VMs.
+
+[Results and raw samples](docs/benchmarks/results/2026-12-12/README.md) ·
+[Reproduce the benchmarks](docs/benchmarks/README.md) ·
+[Methodology](docs/benchmarks/methodology.md)
+
 ## Sponsors
 
 Thanks to these amazing people for supporting this project:

@@ -22,6 +22,7 @@ import (
 )
 
 type httpEndpointResult struct {
+	samples         []float64
 	Requests        int                    `json:"requests"`
 	HTTPSuccesses   int                    `json:"http_successes"`
 	HTTPFailures    int                    `json:"http_failures"`
@@ -131,12 +132,17 @@ func observeLoadRequest(ctx context.Context, client *http.Client, endpoint loadE
 	return observation
 }
 
+// Integer arithmetic avoids phantom boundary arrivals from float rounding.
+func offeredArrivals(duration time.Duration, rate int) int {
+	return int((duration*time.Duration(rate) + time.Second - 1) / time.Second)
+}
+
 // Each arrival has an absolute deadline independent of earlier responses.
 // There is no queue: capacity exhaustion or a missed scheduling interval drops
 // that arrival instead of slowing down the offered rate or emitting a catch-up burst.
 func runHTTPPerformanceLoad(ctx context.Context, endpoints []loadEndpoint, key string, settings performanceSettings) (httpLoadResult, error) {
 	result := httpLoadResult{OfferedRate: float64(settings.rate), SchedulingWindow: settings.duration.String(), LatencyTimingSource: "Go monotonic elapsed time around HTTP request and complete bounded body read; includes connection setup and all outcomes", Endpoints: map[string]httpEndpointResult{}}
-	if settings.rate < 1 || settings.rate > 20 || settings.duration <= 0 || settings.duration > 2*time.Minute || settings.maxVUs < 1 || settings.maxVUs > 50 || settings.requestTimeout <= 0 || settings.requestTimeout > 30*time.Second || len(endpoints) == 0 {
+	if settings.rate < 1 || settings.rate > 200 || settings.duration <= 0 || settings.duration > 2*time.Minute || settings.maxVUs < 1 || settings.maxVUs > 50 || settings.requestTimeout <= 0 || settings.requestTimeout > 30*time.Second || len(endpoints) == 0 {
 		return result, fmt.Errorf("invalid bounded load settings")
 	}
 	for _, endpoint := range endpoints {
@@ -153,8 +159,7 @@ func runHTTPPerformanceLoad(ctx context.Context, endpoints []loadEndpoint, key s
 		return result, err
 	}
 	defer client.CloseIdleConnections()
-	// Integer arithmetic avoids phantom boundary arrivals from float rounding.
-	result.OfferedIterations = int((settings.duration*time.Duration(settings.rate) + time.Second - 1) / time.Second)
+	result.OfferedIterations = offeredArrivals(settings.duration, settings.rate)
 	observations := make(chan loadObservation, result.OfferedIterations)
 	slots := make(chan struct{}, settings.maxVUs)
 	var workers sync.WaitGroup
@@ -220,6 +225,7 @@ func runHTTPPerformanceLoad(ctx context.Context, endpoints []loadEndpoint, key s
 	}
 	for name, samples := range values {
 		e := result.Endpoints[name]
+		e.samples = samples
 		e.Latency, err = summarizePerformance(samples)
 		if err != nil {
 			return result, err

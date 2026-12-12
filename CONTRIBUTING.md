@@ -31,7 +31,7 @@ commit SHA and uses the Go version in `go.mod`. It defines:
   Coverage is evidence, not an arbitrary 100% gate.
 - Default, race and integration/E2E/performance-tagged vet, pinned Staticcheck
   `v0.8.2` and govulncheck `v1.11.0`, and runtime-free performance regressions
-  (normal and race). No scheduled live load/performance collection is run.
+  (normal and race) and informational API/SQLite microbenchmarks.
 - Repository-wide gofmt debt reporting, with enforcement on Go files changed by
   the PR (or current commit for other runs), plus whitespace diff checks. Existing
   formatting debt is not rewritten as a side effect.
@@ -176,11 +176,12 @@ E2E runs rather than skipping runtime prerequisites.
 
 ## Performance data collection
 
-See [performance commands, prerequisites and measurement scopes](docs/performance.md)
-for runtime-free benchmarks and opt-in Docker/Apple collection. These emit data
-only: no latency thresholds, regression gates, or automatic CI load job. Live
-timing runs use the Go load generator in `e2e` and run sequentially without race
-instrumentation.
+See [performance commands and prerequisites](docs/performance.md) and the
+[benchmark protocol](docs/benchmarks/methodology.md). Start with
+`scripts/benchmark.sh --profile quick --runtime docker`. Live runs are
+sequential, without race instrumentation. `.github/workflows/benchmarks.yml`
+is separate from required verification. The weekly run requires a dedicated
+runner configured by the maintainer. Timing changes never block releases.
 
 ## API documentation
 

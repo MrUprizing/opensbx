@@ -71,8 +71,10 @@ image. Use an isolated Docker daemon for that case.
 The separate `TestPerformance` requires both `e2e` and `performance` tags and uses
 a native Go HTTP load generator. See [performance documentation](../docs/performance.md)
 for exact commands, bounded settings, report interpretation and sequential
-Docker/Apple runs without race instrumentation. It emits data only, without
-latency thresholds or an automatic CI load job; ordinary E2E runs do not execute it.
+Docker/Apple runs without race instrumentation. Use
+`scripts/benchmark.sh --profile quick --runtime docker` from the repository root
+to generate a [benchmark report](../docs/benchmarks/methodology.md). Ordinary
+E2E runs do not execute live performance tests.
 `TestParallelLifecycle` uses the same tags and harness for batches of 1, 2 and
 4 sandboxes. It checks status codes, ownership and cleanup, and logs batch
 throughput. Run it separately from other native suites; see

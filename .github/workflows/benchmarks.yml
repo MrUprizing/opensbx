@@ -1,0 +1,55 @@
+name: Live benchmarks
+
+on:
+  workflow_dispatch:
+    inputs:
+      profile:
+        type: choice
+        options: [quick, standard, full]
+        default: quick
+      runtime:
+        type: choice
+        options: [docker, container]
+        default: docker
+  schedule:
+    - cron: '37 5 * * 3'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: opensbx-live-benchmarks
+  cancel-in-progress: false
+
+jobs:
+  measure:
+    # Scheduled runs require an explicitly provisioned, idle Docker runner.
+    if: github.event_name == 'workflow_dispatch' || vars.OPENSBX_BENCHMARK_RUNNER != ''
+    runs-on: ${{ inputs.runtime == 'container' && (vars.OPENSBX_BENCHMARK_APPLE_RUNNER || 'macos-latest') || vars.OPENSBX_BENCHMARK_RUNNER || 'ubuntu-24.04' }}
+    timeout-minutes: 240
+    steps:
+      - name: Check Apple runner configuration
+        if: inputs.runtime == 'container' && vars.OPENSBX_BENCHMARK_APPLE_RUNNER == ''
+        run: |
+          echo 'Set OPENSBX_BENCHMARK_APPLE_RUNNER to a dedicated Apple Container runner.' >&2
+          exit 1
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@4b73464bb391d4059bd26b0524d20df3927bd417 # v6.3.0
+        with:
+          go-version-file: go.mod
+      - name: Collect sequential runs
+        env:
+          PROFILE: ${{ inputs.profile || 'standard' }}
+          BACKEND: ${{ inputs.runtime || 'docker' }}
+        run: |
+          set -euo pipefail
+          scripts/benchmark.sh --runtime "$BACKEND" --profile "$PROFILE" --output "$RUNNER_TEMP/benchmarks-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          sed '/^!\[/d' "$RUNNER_TEMP/benchmarks-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT/README.md" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: benchmarks-${{ inputs.runtime || 'docker' }}-${{ github.sha }}
+          path: ${{ runner.temp }}/benchmarks-${{ github.run_id }}-${{ github.run_attempt }}/
+          retention-days: 30

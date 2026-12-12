@@ -1,13 +1,15 @@
-# Performance data collection
+# Performance and benchmarks
 
-This opt-in suite runs and emits performance data. The HTTP load generator,
-collector and synthetic tests are written in Go and live in `e2e/`. No external
-load-testing executable or script is required. There are no latency thresholds,
-regression gates, production optimizations or automatic CI load jobs.
+See [published benchmarks](benchmarks/README.md) and the
+[measurement protocol](benchmarks/methodology.md). Run a short check from the
+repository root with `scripts/benchmark.sh --runtime docker --profile quick`.
+The [live prerequisites](#live-prerequisites) apply. The runner builds one daemon
+and one test binary, collects private JSON files, then generates Markdown,
+summary JSON and SVGs. All measurement and reporting code is Go in `e2e/`.
 
-Normal `go test ./...` does not run benchmarks or live performance tests.
-Defaults are short exploratory runs; small sample sets do not provide reliable
-tail estimates. Percentiles are descriptive, not performance conclusions.
+Normal `go test ./...` does not run live benchmarks. CI records runtime-free
+microbenchmarks; live runs are manual unless a dedicated scheduled runner is
+configured. Regression signals are informational, not release gates.
 
 ## Runtime-free regression checks
 
@@ -157,19 +159,23 @@ must use the same `DOCKER_HOST` if set. Remote daemons are unsupported.
 Apple requires Apple Silicon macOS, Apple Container 1.7.1 or 1.4.1, a configured kernel
 and locally available trusted vminit. See [runtime setup](runtimes.md).
 
-Registry access to `node:25-alpine` is needed. Each run pulls, exports and imports
-the selected OCI image into private state, warms the native image cache and
-completes an untimed lifecycle. Build/startup, image preparation, warm-up and
-cleanup are excluded from measurement. Runtime/registry problems can fail setup.
+Registry access to `node:25-alpine` is needed. `OPENSBX_E2E_LOCAL_REGISTRY=1`
+loads a [pinned platform digest](../e2e/registry_test.go) from Docker Hub and
+serves it locally. Each run pulls, exports and imports the selected OCI image
+into private state. Setup and cleanup are excluded from warm measurements.
+The first create is timed separately when the managed native tag was absent.
 
 ## Run Docker, then Apple
 
-Run from the repository root, sequentially. Do not concurrently run tools that
+Prefer `scripts/benchmark.sh --runtime all --profile standard` for a repeatable
+baseline. The following low-level commands collect **one custom run** per
+runtime without aggregation. Run sequentially. Do not concurrently run tools that
 mutate the same runtime resources. The harness supplies its own API key.
 
 ```sh
 (
   set -eu
+  export OPENSBX_E2E_LOCAL_REGISTRY=1
   reports="$HOME/opensbx-performance-artifacts"
   mkdir -p "$reports/docker" "$reports/container"
 
@@ -193,15 +199,18 @@ Let deadlines and cleanup finish instead of killing the test runner.
 
 ## Configuration
 
-Unset or empty values use the following defaults. Bounds are inclusive and
-validated before live setup.
+The defaults below are for direct `go test` with no profile. Bounds are
+inclusive and validated before live setup. The script normalizes overrides;
+use direct collection to customize a run.
 
 | Variable | Default | Meaning / bounds |
 | --- | --- | --- |
 | `OPENSBX_E2E_RUNTIME` | `docker` | `docker` or `container` |
+| `OPENSBX_PERF_PROFILE` | `custom` | `custom`, `quick`, `standard`, `full` or `stress` |
+| `OPENSBX_PERF_MAX_SANDBOXES` | `4` | 2–100; concurrent batches in `full` and `stress` only |
 | `OPENSBX_PERF_ITERATIONS` | `3` | 1–20 lifecycle and exec/log samples |
 | `OPENSBX_PERF_COMMAND_HISTORY` | `10` | 1–100 preloaded commands, plus proxy and measured commands |
-| `OPENSBX_PERF_RATE` | `5` | 1–20 total mixed arrivals/second, not per endpoint |
+| `OPENSBX_PERF_RATE` | `5` | 1–200 total mixed arrivals/second, not per endpoint |
 | `OPENSBX_PERF_DURATION` | `10s` | 1s–2m arrival scheduling window |
 | `OPENSBX_PERF_MAX_VUS` | `10` | 1–50 concurrent requests; name retained for existing configurations |
 | `OPENSBX_PERF_REQUEST_TIMEOUT` | `5s` | 1s–30s HTTP-load and first-log-data deadline |
@@ -262,17 +271,22 @@ counts, including zero.
 
 ## Lifecycle, commands and resources
 
-The fixture has one sandbox during load and at most two during lifecycle
-measurement. Both runtimes request 1 CPU, but Docker requests 128 MiB and Apple
-1024 MiB to accommodate guest startup. These are not equivalent configurations
-for ranking runtime performance.
+The fixture has one sandbox during HTTP load and at most two during baseline
+lifecycle measurement. Both runtimes request 1 CPU and 1024 MiB. Docker VM
+capacity and Apple guest virtualization still differ. Use the same backend,
+machine and runtime limits for revision comparisons.
 
-- `lifecycle/create`, `stop`, `start`, `delete`: local HTTP timings including
+- `lifecycle/create`, `stop`, `start`, `restart`, `renew`, `delete`: local HTTP timings including
   encoding, transfer and body reading. Ownership/native verification is untimed.
   If verification fails after a timed response, its diagnostic does not mark the
   already collected sample missing. Uncertain state stops subsequent creations
   and dependent measurement phases; exact-resource cleanup still runs.
 - `exec/acceptance`: POST through command registration, excluding guest completion.
+- `exec/true`, `exec/node_version`: WebSocket direct sessions through confirmed
+  exit, including the handshake. Neither includes polling or artificial dwell.
+- `run/first_result`: local Go client call to `POST /runs` through the first
+  nonempty stdout chunk from `echo ok` in a new sandbox. `run/total` includes
+  the exit event after deletion. Both measurements require correct output and exit.
 - `exec/completion`: POST start until the API exposes guest exit code; includes
   25ms polling and the Node workload's intentional 150ms dwell.
 - `logs/first_data`: attachment start to first nonempty stdout/stderr NDJSON
@@ -290,11 +304,11 @@ are unavailable, not invented zeros.
 ## Reports and cleanup
 
 Verbose output prints the summary and a unique private JSON file:
-`opensbx-performance-<runtime>-<UTC timestamp>-<pid>.json`. There is only one report
-per run, with schema version **2**, an `http` section and `http/` measurement names.
-The previous schema's tool-specific fields and companion files are removed.
-The timing method changed, so older integer-millisecond reports should not be
-treated as equivalent baselines without accounting for the different collector.
+`opensbx-performance-<runtime>-<UTC timestamp>-<pid>.json`. Schema **3**
+adds individual `samples_ms`, population standard deviation, process samples
+by phase, environment details, daemon binary SHA-256 and profile settings.
+Older schema versions cannot be pooled: they lack raw observations and used
+different memory limits. The wrapper also writes one summary per runtime.
 
 Reports include runtime/image digest, OS/architecture/Go, revision/dirty state,
 generator/connection policy, configuration, dataset, counts, scopes, diagnostics,

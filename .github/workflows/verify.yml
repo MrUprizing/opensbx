@@ -107,6 +107,18 @@ jobs:
           set -euo pipefail
           go test -json -tags='e2e performance' ./e2e -run "$SYNTHETIC_TESTS" -count=1 -timeout=5m 2>&1 | tee diagnostics/performance.jsonl
           go test -race -json -tags='e2e performance' ./e2e -run "$SYNTHETIC_TESTS" -count=1 -timeout=5m 2>&1 | tee diagnostics/performance-race.jsonl
+      - name: Record runtime-free microbenchmarks
+        run: |
+          set -euo pipefail
+          go test ./internal/api ./internal/database -run '^$' \
+            -bench '^(BenchmarkAuthenticatedAPI|BenchmarkSQLiteRepository)' \
+            -benchmem -benchtime=200ms -count=3 -timeout=5m | tee diagnostics/microbenchmarks.txt
+          {
+            echo '### OpenSBX microbenchmarks (hosted runner, informational)'
+            echo '```'
+            cat diagnostics/microbenchmarks.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
       - name: Upload analysis diagnostics
         if: ${{ always() }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

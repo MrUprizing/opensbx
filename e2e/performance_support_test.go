@@ -16,13 +16,29 @@ import (
 
 type performanceSettings struct {
 	runtime                                  string
+	profile                                  string
+	warmups                                  int
+	maxSandboxes                             int
 	iterations, commandHistory, rate, maxVUs int
 	duration, requestTimeout                 time.Duration
 	artifactDirectory                        string
 }
 
 func parsePerformanceSettings(values map[string]string) (performanceSettings, error) {
-	s := performanceSettings{runtime: "docker", iterations: 3, commandHistory: 10, rate: 5, maxVUs: 10, duration: 10 * time.Second, requestTimeout: 5 * time.Second}
+	s := performanceSettings{runtime: "docker", profile: "custom", warmups: 1, iterations: 3, commandHistory: 10, rate: 5, maxVUs: 10, duration: 10 * time.Second, requestTimeout: 5 * time.Second}
+	switch profile := values["OPENSBX_PERF_PROFILE"]; profile {
+	case "", "custom":
+	case "quick", "standard", "full", "stress":
+		s.profile = profile
+		if profile == "full" || profile == "stress" {
+			s.maxSandboxes = 4
+		}
+		if profile != "quick" {
+			s.warmups, s.iterations, s.rate, s.duration = 3, 20, 20, time.Minute
+		}
+	default:
+		return s, fmt.Errorf("invalid OPENSBX_PERF_PROFILE")
+	}
 	if value := values["OPENSBX_E2E_RUNTIME"]; value != "" {
 		s.runtime = value
 	}
@@ -35,8 +51,9 @@ func parsePerformanceSettings(values map[string]string) (performanceSettings, er
 		min, max int
 	}{
 		{"OPENSBX_PERF_ITERATIONS", &s.iterations, 1, 20},
+		{"OPENSBX_PERF_MAX_SANDBOXES", &s.maxSandboxes, 2, 100},
 		{"OPENSBX_PERF_COMMAND_HISTORY", &s.commandHistory, 1, 100},
-		{"OPENSBX_PERF_RATE", &s.rate, 1, 20},
+		{"OPENSBX_PERF_RATE", &s.rate, 1, 200},
 		{"OPENSBX_PERF_MAX_VUS", &s.maxVUs, 1, 50},
 	} {
 		if raw := values[item.key]; raw != "" {
@@ -71,13 +88,14 @@ func parsePerformanceSettings(values map[string]string) (performanceSettings, er
 }
 
 type performanceStatistics struct {
-	Count  int     `json:"count"`
-	MinMS  float64 `json:"min_ms"`
-	MeanMS float64 `json:"mean_ms"`
-	P50MS  float64 `json:"p50_ms"`
-	P95MS  float64 `json:"p95_ms"`
-	P99MS  float64 `json:"p99_ms"`
-	MaxMS  float64 `json:"max_ms"`
+	Count    int     `json:"count"`
+	MinMS    float64 `json:"min_ms"`
+	MeanMS   float64 `json:"mean_ms"`
+	StdDevMS float64 `json:"stddev_ms"`
+	P50MS    float64 `json:"p50_ms"`
+	P95MS    float64 `json:"p95_ms"`
+	P99MS    float64 `json:"p99_ms"`
+	MaxMS    float64 `json:"max_ms"`
 }
 
 func summarizePerformance(values []float64) (*performanceStatistics, error) {
@@ -93,7 +111,12 @@ func summarizePerformance(values []float64) (*performanceStatistics, error) {
 		sum += value
 	}
 	sort.Float64s(ordered)
-	return &performanceStatistics{Count: len(ordered), MinMS: ordered[0], MeanMS: sum / float64(len(ordered)), P50MS: percentile(ordered, .5), P95MS: percentile(ordered, .95), P99MS: percentile(ordered, .99), MaxMS: ordered[len(ordered)-1]}, nil
+	mean := sum / float64(len(ordered))
+	var variance float64
+	for _, value := range ordered {
+		variance += (value - mean) * (value - mean)
+	}
+	return &performanceStatistics{Count: len(ordered), MinMS: ordered[0], MeanMS: mean, StdDevMS: math.Sqrt(variance / float64(len(ordered))), P50MS: percentile(ordered, .5), P95MS: percentile(ordered, .95), P99MS: percentile(ordered, .99), MaxMS: ordered[len(ordered)-1]}, nil
 }
 
 func percentile(sorted []float64, fraction float64) float64 {
@@ -111,7 +134,7 @@ type performanceSeries struct {
 	Errors       []performanceError     `json:"errors"`
 	Statistics   *performanceStatistics `json:"statistics"`
 	Warnings     []string               `json:"warnings,omitempty"`
-	values       []float64
+	Values       []float64              `json:"samples_ms,omitempty"`
 }
 type performanceError struct {
 	Kind   string `json:"kind"`
@@ -122,7 +145,7 @@ func newPerformanceSeries(name, unit, scope string) *performanceSeries {
 	return &performanceSeries{Name: name, Unit: unit, Scope: scope, Errors: []performanceError{}}
 }
 func (s *performanceSeries) add(value time.Duration) {
-	s.values = append(s.values, float64(value)/float64(time.Millisecond))
+	s.Values = append(s.Values, float64(value)/float64(time.Millisecond))
 	s.SampleCount++
 }
 func (s *performanceSeries) noteError(kind, detail string) {
@@ -130,9 +153,9 @@ func (s *performanceSeries) noteError(kind, detail string) {
 }
 func (s *performanceSeries) fail(kind, detail string) { s.MissingCount++; s.noteError(kind, detail) }
 func (s *performanceSeries) finalize() error {
-	if len(s.values) > 0 || s.Statistics == nil {
+	if len(s.Values) > 0 || s.Statistics == nil {
 		var err error
-		s.Statistics, err = summarizePerformance(s.values)
+		s.Statistics, err = summarizePerformance(s.Values)
 		if err != nil {
 			return fmt.Errorf("%s statistics: %w", s.Name, err)
 		}
@@ -155,18 +178,23 @@ func addPerformanceWarning(s *performanceSeries, warning string) {
 }
 
 type performanceReport struct {
-	SchemaVersion int                         `json:"schema_version"`
-	StartedAt     time.Time                   `json:"started_at"`
-	FinishedAt    time.Time                   `json:"finished_at"`
-	Runtime       performanceRuntimeMetadata  `json:"runtime"`
-	Environment   performanceEnvironment      `json:"environment"`
-	Configuration performanceRunConfiguration `json:"configuration"`
-	Dataset       performanceDataset          `json:"dataset"`
-	Measurements  []*performanceSeries        `json:"measurements"`
-	HTTP          *httpLoadResult             `json:"http,omitempty"`
-	Warnings      []string                    `json:"warnings,omitempty"`
-	Process       processObservation          `json:"open_sbx_process_observation"`
-	TestFailed    bool                        `json:"test_failed"`
+	Capacity      map[string]capacityObservation `json:"capacity,omitempty"`
+	LoadSteps     []httpLoadResult               `json:"load_steps,omitempty"`
+	SnapshotSizes map[string]int64               `json:"snapshot_bytes,omitempty"`
+	TransferSizes map[string]int64               `json:"transfer_bytes,omitempty"`
+	SchemaVersion int                            `json:"schema_version"`
+	StartedAt     time.Time                      `json:"started_at"`
+	FinishedAt    time.Time                      `json:"finished_at"`
+	Runtime       performanceRuntimeMetadata     `json:"runtime"`
+	Environment   performanceEnvironment         `json:"environment"`
+	Configuration performanceRunConfiguration    `json:"configuration"`
+	Dataset       performanceDataset             `json:"dataset"`
+	Measurements  []*performanceSeries           `json:"measurements"`
+	HTTP          *httpLoadResult                `json:"http,omitempty"`
+	Warnings      []string                       `json:"warnings,omitempty"`
+	Process       processObservation             `json:"open_sbx_process_observation"`
+	Phases        map[string]processObservation  `json:"daemon_phases,omitempty"`
+	TestFailed    bool                           `json:"test_failed"`
 }
 type performanceRuntimeMetadata struct {
 	Name        string `json:"name"`
@@ -176,6 +204,12 @@ type performanceRuntimeMetadata struct {
 	Digest      string `json:"selected_platform_manifest_digest"`
 }
 type performanceEnvironment struct {
+	CPU              string `json:"cpu,omitempty"`
+	LogicalCPUs      int    `json:"logical_cpus"`
+	MemoryBytes      int64  `json:"memory_bytes,omitempty"`
+	OSVersion        string `json:"os_version,omitempty"`
+	BinarySHA256     string `json:"binary_sha256"`
+	RuntimeLimits    string `json:"runtime_limits,omitempty"`
 	OS               string `json:"os"`
 	Architecture     string `json:"architecture"`
 	GoVersion        string `json:"go_version"`
@@ -186,6 +220,8 @@ type performanceEnvironment struct {
 	ConnectionPolicy string `json:"connection_policy"`
 }
 type performanceRunConfiguration struct {
+	Profile               string `json:"profile"`
+	Warmups               int    `json:"warmups"`
 	RatePerSecond         int    `json:"arrival_rate_per_second"`
 	Duration              string `json:"duration"`
 	MaxConcurrentRequests int    `json:"max_concurrent_requests"`
@@ -210,13 +246,14 @@ type processObservation struct {
 	Unavailable string              `json:"unavailable,omitempty"`
 }
 type resourceStatistics struct {
-	Count int     `json:"count"`
-	Min   float64 `json:"min"`
-	Mean  float64 `json:"mean"`
-	P50   float64 `json:"p50"`
-	P95   float64 `json:"p95"`
-	P99   float64 `json:"p99"`
-	Max   float64 `json:"max"`
+	Values []float64 `json:"samples,omitempty"`
+	Count  int       `json:"count"`
+	Min    float64   `json:"min"`
+	Mean   float64   `json:"mean"`
+	P50    float64   `json:"p50"`
+	P95    float64   `json:"p95"`
+	P99    float64   `json:"p99"`
+	Max    float64   `json:"max"`
 }
 
 func summarizeResources(values []float64) *resourceStatistics {
@@ -224,7 +261,7 @@ func summarizeResources(values []float64) *resourceStatistics {
 	if err != nil || s == nil {
 		return nil
 	}
-	return &resourceStatistics{Count: s.Count, Min: s.MinMS, Mean: s.MeanMS, P50: s.P50MS, P95: s.P95MS, P99: s.P99MS, Max: s.MaxMS}
+	return &resourceStatistics{Values: values, Count: s.Count, Min: s.MinMS, Mean: s.MeanMS, P50: s.P50MS, P95: s.P95MS, P99: s.P99MS, Max: s.MaxMS}
 }
 func writePerformanceReport(path string, report *performanceReport) error {
 	for _, s := range report.Measurements {
@@ -263,7 +300,7 @@ func appendHTTPMetrics(report *performanceReport, result httpLoadResult) {
 	for _, name := range names {
 		e := result.Endpoints[name]
 		s := newPerformanceSeries("http/"+name, "ms", result.LatencyTimingSource)
-		s.SampleCount, s.Statistics = e.Requests, e.Latency
+		s.SampleCount, s.Statistics, s.Values = e.Requests, e.Latency, e.samples
 		if e.HTTPFailures > 0 {
 			s.noteError("http_or_shape_failure", fmt.Sprintf("%d responses failed expected status or payload validation", e.HTTPFailures))
 		}

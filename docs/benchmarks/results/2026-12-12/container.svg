@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 536" font-family="sans-serif" font-size="14" fill="#172b3c"><rect width="100%" height="100%" fill="#f7fafc" rx="10"/>
+<text x="20" y="36" font-size="16" font-weight="bold">container · Lifecycle · p50 ms</text>
+<text x="20" y="62">lifecycle/create</text><rect x="240" y="50" width="139.266" height="14" fill="#087f78"/><text x="735" y="62" text-anchor="end">2044.85</text>
+<text x="20" y="88">run/first_result</text><rect x="240" y="76" width="145.129" height="14" fill="#087f78"/><text x="735" y="88" text-anchor="end">2130.93</text>
+<text x="20" y="114">run/total</text><rect x="240" y="102" width="151.550" height="14" fill="#087f78"/><text x="735" y="114" text-anchor="end">2225.22</text>
+<text x="20" y="140">lifecycle/stop</text><rect x="240" y="128" width="365.172" height="14" fill="#087f78"/><text x="735" y="140" text-anchor="end">5361.84</text>
+<text x="20" y="166">lifecycle/restart</text><rect x="240" y="154" width="400.000" height="14" fill="#087f78"/><text x="735" y="166" text-anchor="end">5873.21</text>
+<text x="20" y="208" font-size="16" font-weight="bold">container · Warm sandbox · p50 ms</text>
+<text x="20" y="234">exec/true</text><rect x="240" y="222" width="59.063" height="14" fill="#087f78"/><text x="735" y="234" text-anchor="end">72.67</text>
+<text x="20" y="260">exec/node_version</text><rect x="240" y="248" width="61.326" height="14" fill="#087f78"/><text x="735" y="260" text-anchor="end">75.46</text>
+<text x="20" y="286">lifecycle/start</text><rect x="240" y="274" width="400.000" height="14" fill="#087f78"/><text x="735" y="286" text-anchor="end">492.17</text>
+<text x="20" y="312">lifecycle/renew</text><rect x="240" y="300" width="17.641" height="14" fill="#087f78"/><text x="735" y="312" text-anchor="end">21.71</text>
+<text x="20" y="338">lifecycle/delete</text><rect x="240" y="326" width="67.860" height="14" fill="#087f78"/><text x="735" y="338" text-anchor="end">83.50</text>
+<text x="20" y="380" font-size="16" font-weight="bold">container · Daemon RSS · p50 MiB</text>
+<text x="20" y="406">after_delete</text><rect x="240" y="394" width="382.788" height="14" fill="#087f78"/><text x="735" y="406" text-anchor="end">66.72</text>
+<text x="20" y="432">commands</text><rect x="240" y="420" width="372.120" height="14" fill="#087f78"/><text x="735" y="432" text-anchor="end">64.86</text>
+<text x="20" y="458">http</text><rect x="240" y="446" width="381.398" height="14" fill="#087f78"/><text x="735" y="458" text-anchor="end">66.48</text>
+<text x="20" y="484">idle</text><rect x="240" y="472" width="373.823" height="14" fill="#087f78"/><text x="735" y="484" text-anchor="end">65.16</text>
+<text x="20" y="510">lifecycle</text><rect x="240" y="498" width="400.000" height="14" fill="#087f78"/><text x="735" y="510" text-anchor="end">69.72</text>
+</svg>

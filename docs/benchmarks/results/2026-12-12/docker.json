@@ -1,0 +1,385 @@
+{
+  "load_steps": {
+    "20": {
+      "offered": 6000,
+      "completed": 6000,
+      "dropped": 0,
+      "failed": 0,
+      "timeouts": 0
+    }
+  },
+  "runtime": {
+    "name": "docker",
+    "version": "29.10.1",
+    "image_reference": "e2e-imported:local",
+    "source_image_reference": "node:25-alpine",
+    "selected_platform_manifest_digest": "sha256:818761312e481165909adaaec0a09e23076e2fed626000c8e286f1d9470e4551"
+  },
+  "environment": {
+    "cpu": "Apple M5",
+    "logical_cpus": 10,
+    "memory_bytes": 25769803776,
+    "os_version": "27.2.1",
+    "binary_sha256": "6e2448c79c3ac3892266d7b703397080c3b83b83cf2829a2bfd8eb91f05812bb",
+    "runtime_limits": "2 vCPUs, 4107341824 bytes",
+    "os": "darwin",
+    "architecture": "arm64",
+    "go_version": "go1.26.12",
+    "revision": "c476fab3700ac7647e2d46e80c739e018142ac34",
+    "dirty": true,
+    "load_generator": "Go net/http fixed-arrival-rate",
+    "connection_reuse": true,
+    "connection_policy": "shared Go HTTP transport with keep-alive; sandbox.localhost dialed at 127.0.0.1 with original Host"
+  },
+  "configuration": {
+    "profile": "standard",
+    "warmups": 3,
+    "arrival_rate_per_second": 20,
+    "duration": "1m0s",
+    "max_concurrent_requests": 10,
+    "lifecycle_iterations": 20,
+    "request_timeout": "5s",
+    "timing_unit": "milliseconds",
+    "scope": "local OpenSBX process and loopback HTTP; excludes setup, warm-up, image preparation, and cleanup"
+  },
+  "dataset": {
+    "sandboxes_during_load": 1,
+    "commands_during_load": 31,
+    "maximum_runtime_sandboxes": 2,
+    "sandbox_memory_mib": 1024,
+    "sandbox_cpus": 1
+  },
+  "runs_utc": [
+    "2026-12-12T16:48:35.251691Z",
+    "2026-12-12T16:59:54.586908Z",
+    "2026-12-12T17:11:17.796155Z",
+    "2026-12-12T17:22:31.654153Z",
+    "2026-12-12T17:33:56.458152Z"
+  ],
+  "latency": {
+    "exec/acceptance": {
+      "count": 100,
+      "min_ms": 14.6,
+      "mean_ms": 31.707946240000005,
+      "stddev_ms": 5.978733222869379,
+      "p50_ms": 31.857437500000003,
+      "p95_ms": 39.48702295,
+      "p99_ms": 44.43868157999999,
+      "max_ms": 59.537625
+    },
+    "exec/completion": {
+      "count": 100,
+      "min_ms": 216.854209,
+      "mean_ms": 233.55176462000006,
+      "stddev_ms": 5.885829140998991,
+      "p50_ms": 233.58462500000002,
+      "p95_ms": 241.0876223,
+      "p99_ms": 246.19828083,
+      "max_ms": 260.407833
+    },
+    "exec/node_version": {
+      "count": 100,
+      "min_ms": 14.593292,
+      "mean_ms": 16.954960409999998,
+      "stddev_ms": 2.3429516105083694,
+      "p50_ms": 16.4027295,
+      "p95_ms": 20.03656285,
+      "p99_ms": 29.107713569999998,
+      "max_ms": 29.764041
+    },
+    "exec/true": {
+      "count": 100,
+      "min_ms": 13.020459,
+      "mean_ms": 23.78911665000001,
+      "stddev_ms": 8.287562389510251,
+      "p50_ms": 20.131062999999997,
+      "p95_ms": 36.35544555,
+      "p99_ms": 37.93817315999999,
+      "max_ms": 44.55525
+    },
+    "http/command_history": {
+      "count": 1200,
+      "min_ms": 4.152458,
+      "mean_ms": 7.8288530775000105,
+      "stddev_ms": 1.2267419573858662,
+      "p50_ms": 7.858479,
+      "p95_ms": 9.7765833,
+      "p99_ms": 10.948180089999997,
+      "max_ms": 14.609042
+    },
+    "http/health": {
+      "count": 1200,
+      "min_ms": 0.794125,
+      "mean_ms": 3.2175544508333336,
+      "stddev_ms": 0.8025706838592616,
+      "p50_ms": 3.1713955,
+      "p95_ms": 4.2604104,
+      "p99_ms": 5.319389579999997,
+      "max_ms": 11.260333
+    },
+    "http/load": {
+      "count": 5,
+      "min_ms": 60000.944417,
+      "mean_ms": 60001.888883399995,
+      "stddev_ms": 0.6472226145137988,
+      "p50_ms": 60001.862125,
+      "p95_ms": 60002.7580084,
+      "p99_ms": 60002.93590168,
+      "max_ms": 60002.980375
+    },
+    "http/proxy_app": {
+      "count": 1200,
+      "min_ms": 2.226958,
+      "mean_ms": 6.805214113333331,
+      "stddev_ms": 1.1482429135058982,
+      "p50_ms": 6.764354,
+      "p95_ms": 8.549886050000001,
+      "p99_ms": 10.206636839999993,
+      "max_ms": 14.131291
+    },
+    "http/sandbox_inspect": {
+      "count": 1200,
+      "min_ms": 2.09975,
+      "mean_ms": 4.321883407500005,
+      "stddev_ms": 1.027846206233578,
+      "p50_ms": 4.13625,
+      "p95_ms": 5.9331965,
+      "p99_ms": 6.523088749999999,
+      "max_ms": 18.125875
+    },
+    "http/sandbox_list": {
+      "count": 1200,
+      "min_ms": 9.6745,
+      "mean_ms": 17.931564199999993,
+      "stddev_ms": 2.650530143881497,
+      "p50_ms": 17.4177915,
+      "p95_ms": 22.8455577,
+      "p99_ms": 26.466625,
+      "max_ms": 40.889625
+    },
+    "lifecycle/create": {
+      "count": 100,
+      "min_ms": 900.832416,
+      "mean_ms": 963.8979133500001,
+      "stddev_ms": 33.9937344048829,
+      "p50_ms": 957.5650215000001,
+      "p95_ms": 1035.35659375,
+      "p99_ms": 1081.52128408,
+      "max_ms": 1083.735625
+    },
+    "lifecycle/delete": {
+      "count": 100,
+      "min_ms": 30.849542,
+      "mean_ms": 40.57623584999998,
+      "stddev_ms": 6.645052266040329,
+      "p50_ms": 39.190667,
+      "p95_ms": 49.18161664999998,
+      "p99_ms": 66.85469499999999,
+      "max_ms": 75.499375
+    },
+    "lifecycle/first_materialization": {
+      "count": 5,
+      "min_ms": 1999.168292,
+      "mean_ms": 2898.1828998,
+      "stddev_ms": 459.2434724798988,
+      "p50_ms": 3061.582042,
+      "p95_ms": 3258.9367746000003,
+      "p99_ms": 3295.10252132,
+      "max_ms": 3304.143958
+    },
+    "lifecycle/renew": {
+      "count": 100,
+      "min_ms": 1.611833,
+      "mean_ms": 2.58164501,
+      "stddev_ms": 0.9522206934587852,
+      "p50_ms": 2.2081045,
+      "p95_ms": 4.4699690499999996,
+      "p99_ms": 5.587925659999999,
+      "max_ms": 6.698375
+    },
+    "lifecycle/restart": {
+      "count": 100,
+      "min_ms": 3095.047708,
+      "mean_ms": 3113.5521004099974,
+      "stddev_ms": 10.036200669660017,
+      "p50_ms": 3112.906187,
+      "p95_ms": 3129.2986972500003,
+      "p99_ms": 3136.0975408299996,
+      "max_ms": 3142.301458
+    },
+    "lifecycle/start": {
+      "count": 100,
+      "min_ms": 36.660459,
+      "mean_ms": 43.87857255,
+      "stddev_ms": 4.123853184143543,
+      "p50_ms": 43.3718535,
+      "p95_ms": 51.06388155,
+      "p99_ms": 53.43829941,
+      "max_ms": 58.74375
+    },
+    "lifecycle/stop": {
+      "count": 100,
+      "min_ms": 3049.00275,
+      "mean_ms": 3068.08464957,
+      "stddev_ms": 6.9231202542420895,
+      "p50_ms": 3068.050333,
+      "p95_ms": 3080.13739855,
+      "p99_ms": 3084.4853983400003,
+      "max_ms": 3087.185459
+    },
+    "logs/first_data": {
+      "count": 100,
+      "min_ms": 21.612709,
+      "mean_ms": 28.546514559999995,
+      "stddev_ms": 3.0156928174540827,
+      "p50_ms": 28.0947915,
+      "p95_ms": 33.39447085,
+      "p99_ms": 36.292176999999995,
+      "max_ms": 43.136542
+    },
+    "run/first_result": {
+      "count": 100,
+      "min_ms": 932.228917,
+      "mean_ms": 991.3996104099997,
+      "stddev_ms": 33.24468758002014,
+      "p50_ms": 988.863479,
+      "p95_ms": 1060.8305521,
+      "p99_ms": 1086.039852,
+      "max_ms": 1139.394417
+    },
+    "run/total": {
+      "count": 100,
+      "min_ms": 967.963417,
+      "mean_ms": 1032.3150416999995,
+      "stddev_ms": 34.24324584542386,
+      "p50_ms": 1028.3309795,
+      "p95_ms": 1100.3425021,
+      "p99_ms": 1130.29029875,
+      "max_ms": 1182.913625
+    }
+  },
+  "daemon": {
+    "after_delete": {
+      "scope": "daemon only",
+      "method": "ps, one-second intervals",
+      "samples": 15,
+      "cpu_percent": {
+        "count": 15,
+        "min": 0,
+        "mean": 1.7933333333333337,
+        "p50": 0,
+        "p95": 5.63,
+        "p99": 5.686,
+        "max": 5.7
+      },
+      "rss_kb": {
+        "count": 15,
+        "min": 140432,
+        "mean": 150819.2,
+        "p50": 148224,
+        "p95": 162192,
+        "p99": 162192,
+        "max": 162192
+      }
+    },
+    "commands": {
+      "scope": "daemon only",
+      "method": "ps, one-second intervals",
+      "samples": 133,
+      "cpu_percent": {
+        "count": 133,
+        "min": 0.7,
+        "mean": 56.47744360902258,
+        "p50": 62.6,
+        "p95": 91.16,
+        "p99": 92.904,
+        "max": 93.7
+      },
+      "rss_kb": {
+        "count": 133,
+        "min": 91584,
+        "mean": 100987.66917293234,
+        "p50": 104032,
+        "p95": 105648,
+        "p99": 105792.64,
+        "max": 105872
+      }
+    },
+    "http": {
+      "scope": "daemon only",
+      "method": "ps, one-second intervals",
+      "samples": 300,
+      "cpu_percent": {
+        "count": 300,
+        "min": 2.5,
+        "mean": 4.6736666666666675,
+        "p50": 4.7,
+        "p95": 5.5,
+        "p99": 6.907999999999999,
+        "max": 8.9
+      },
+      "rss_kb": {
+        "count": 300,
+        "min": 94112,
+        "mean": 135359.41333333333,
+        "p50": 140328,
+        "p95": 161154.4,
+        "p99": 162080.16,
+        "max": 162160
+      }
+    },
+    "idle": {
+      "scope": "daemon only",
+      "method": "ps, one-second intervals",
+      "samples": 15,
+      "cpu_percent": {
+        "count": 15,
+        "min": 0,
+        "mean": 0.1733333333333333,
+        "p50": 0,
+        "p95": 0.6299999999999999,
+        "p99": 0.6859999999999999,
+        "max": 0.7
+      },
+      "rss_kb": {
+        "count": 15,
+        "min": 67136,
+        "mean": 67692.8,
+        "p50": 67680,
+        "p95": 68192,
+        "p99": 68192,
+        "max": 68192
+      }
+    },
+    "lifecycle": {
+      "scope": "daemon only",
+      "method": "ps, one-second intervals",
+      "samples": 743,
+      "cpu_percent": {
+        "count": 743,
+        "min": 0,
+        "mean": 9.645491251682367,
+        "p50": 0,
+        "p95": 72.50999999999996,
+        "p99": 89.55799999999999,
+        "max": 92
+      },
+      "rss_kb": {
+        "count": 743,
+        "min": 71776,
+        "mean": 99154.84253028264,
+        "p50": 100784,
+        "p95": 103195.2,
+        "p99": 103625.28,
+        "max": 103744
+      }
+    }
+  },
+  "offered": 6000,
+  "completed": 6000,
+  "dropped": 0,
+  "failed": 0,
+  "timeouts": 0,
+  "completed_per_second": 20,
+  "error_percent": 0
+}

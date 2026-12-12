@@ -36,7 +36,8 @@ func TestPerformance(t *testing.T) {
 	require.NoError(t, err)
 
 	report := &performanceReport{
-		SchemaVersion: 2,
+		SchemaVersion: 3,
+		Phases:        make(map[string]processObservation),
 		StartedAt:     time.Now().UTC(),
 		Environment: performanceEnvironment{
 			OS: runtime.GOOS, Architecture: runtime.GOARCH, GoVersion: runtime.Version(),
@@ -44,6 +45,7 @@ func TestPerformance(t *testing.T) {
 			ConnectionPolicy: "shared Go HTTP transport with keep-alive; sandbox.localhost dialed at 127.0.0.1 with original Host",
 		},
 		Configuration: performanceRunConfiguration{
+			Profile: settings.profile, Warmups: settings.warmups,
 			RatePerSecond: settings.rate, Duration: settings.duration.String(),
 			MaxConcurrentRequests: settings.maxVUs,
 			Iterations:            settings.iterations, RequestTimeout: settings.requestTimeout.String(),
@@ -51,7 +53,7 @@ func TestPerformance(t *testing.T) {
 		},
 		Dataset: performanceDataset{
 			Sandboxes: 1, CommandHistory: settings.commandHistory + 1,
-			ConcurrentRuntimeSandboxes: 2, SandboxMemoryMiB: performanceSandboxMemory(settings.runtime), SandboxCPUs: 1,
+			ConcurrentRuntimeSandboxes: 2, SandboxMemoryMiB: 1024, SandboxCPUs: 1,
 		},
 		Measurements: []*performanceSeries{},
 		Process:      processObservation{Scope: "OpenSBX server process only; excludes runtime daemons and the Go test/load-generator process", Method: "one-second macOS/Linux ps samples; CPU is ps %cpu, RSS is ps resident kilobytes", Samples: 0, Unavailable: "load phase did not start"},
@@ -61,6 +63,12 @@ func TestPerformance(t *testing.T) {
 		{"lifecycle/stop", "one local HTTP POST; excludes native inventory verification"},
 		{"lifecycle/start", "one local HTTP POST; excludes native inventory verification"},
 		{"lifecycle/delete", "one local HTTP DELETE; excludes post-delete inventory verification"},
+		{"lifecycle/restart", "HTTP restart of a running sandbox"},
+		{"lifecycle/renew", "HTTP renewal of a running sandbox"},
+		{"run/first_result", "POST /runs with echo through first nonempty stdout received by the Go client"},
+		{"run/total", "same POST /runs through confirmed exit and cleanup"},
+		{"exec/true", "true on an existing sandbox through verified exit using a direct WebSocket session"},
+		{"exec/node_version", "node --version through verified exit using a direct WebSocket session"},
 		{"exec/acceptance", "one local HTTP POST returning command registration; excludes guest completion"},
 		{"exec/completion", "elapsed from exec request start until API reports non-nil guest exit code; includes polling"},
 		{"logs/first_data", "GET request start to first non-empty stdout/stderr NDJSON record, which may be retained output; excludes headers/empty records and does not claim guest emit latency"},
@@ -95,12 +103,23 @@ func TestPerformance(t *testing.T) {
 		Name: settings.runtime, Version: performanceRuntimeVersion(t, h),
 		Image: importedImage, SourceImage: workload, Digest: artifact.Manifest.Digest.String(),
 	}
-	report.Environment.Revision, report.Environment.Dirty = performanceRevision(t)
+	report.Environment.Revision, report.Environment.Dirty = performanceRevision(t, filepath.Dir(reportPath))
+	recordMachine(t, h, &report.Environment)
 
-	// Materialize the selected image cache and exercise one complete lifecycle
-	// before collecting lifecycle values. The warm-up resource is removed exactly.
-	warm := createPerformanceSandbox(t, h, nil)
-	h.remove(t, warm.ID)
+	observeDaemon(h, report, "idle", func() { time.Sleep(3 * time.Second) })
+	for i := range settings.warmups {
+		elapsed, body, err := timedPerformanceRequest(h, "POST", "/v1/sandboxes", performanceRequest(nil), 201)
+		require.NoError(t, err)
+		var warm models.CreateSandboxResponse
+		require.NoError(t, json.Unmarshal(body, &warm))
+		verifyCreated(t, h, warm.ID)
+		if i == 0 && !h.baseline[h.cache] {
+			cold := newPerformanceSeries("lifecycle/first_materialization", "ms", "first create with no pre-existing OpenSBX native cache tag; native layers may be shared")
+			cold.add(elapsed)
+			report.Measurements = append(report.Measurements, cold)
+		}
+		h.remove(t, warm.ID)
+	}
 	main := createPerformanceSandbox(t, h, []string{"3000"})
 	startPerformanceNode(t, h, main.ID)
 	eventually(t, 20*time.Second, "performance app readiness", func() (bool, string) {
@@ -118,12 +137,19 @@ func TestPerformance(t *testing.T) {
 	h.api(t, http.MethodGet, "/v1/sandboxes/"+main.ID+"/cmd", nil, http.StatusOK, &history)
 	require.Len(t, history.Commands, settings.commandHistory+1, "preloaded command history plus proxy process must remain fixed during HTTP load")
 
-	if !measureRealLifecycle(t, h, settings, report) {
+	var complete bool
+	observeDaemon(h, report, "lifecycle", func() {
+		complete = measureRealLifecycle(t, h, settings, report)
+	})
+	if !complete {
 		seriesByName(report, "http/load").fail("fixture_incomplete", "load phase not run after lifecycle resource uncertainty")
 		report.Warnings = append(report.Warnings, "HTTP load and later measurements were not run because lifecycle ownership/state was uncertain; exact harness cleanup will reconcile captured owners")
 		return
 	}
-	measureCommandAndLogs(t, h, main.ID, settings, report)
+	observeDaemon(h, report, "commands", func() {
+		measureDirectCommands(t, h, main.ID, settings, report)
+		measureCommandAndLogs(t, h, main.ID, settings, report)
+	})
 	var fixedHistory models.CommandListResponse
 	h.api(t, http.MethodGet, "/v1/sandboxes/"+main.ID+"/cmd", nil, http.StatusOK, &fixedHistory)
 	require.GreaterOrEqual(t, len(fixedHistory.Commands), settings.commandHistory+1, "measured workload and proxy server command history must remain observable")
@@ -139,14 +165,28 @@ func TestPerformance(t *testing.T) {
 	report.Process = processSampler.stop()
 	samplingFinished = true
 
-	// Main sandbox deletion is deliberately left to the exact-ownership harness
-	// cleanup, which validates API/native/database/cache absence.
+	if settings.profile == "full" || settings.profile == "stress" {
+		measureLoadSteps(t, h, main, settings, report)
+		observeDaemon(h, report, "extended_commands", func() { measureCommandBatches(t, h, main.ID, report) })
+		if settings.profile == "full" {
+			observeDaemon(h, report, "transfers", func() { measureTransfers(t, h, main.ID, report) })
+		}
+	}
+	h.remove(t, main.ID)
+	if settings.profile == "full" || settings.profile == "stress" {
+		measureSandboxBatches(t, h, settings, report)
+		if settings.profile == "full" {
+			observeDaemon(h, report, "snapshots", func() { measureSnapshots(t, h, report) })
+			observeDaemon(h, report, "agents", func() { measureAgents(t, h, report) })
+		}
+	}
+	observeDaemon(h, report, "after_delete", func() { time.Sleep(3 * time.Second) })
 }
 
 func environmentMap() map[string]string {
 	values := map[string]string{}
 	for _, key := range []string{
-		"OPENSBX_E2E_RUNTIME", "OPENSBX_PERF_ITERATIONS", "OPENSBX_PERF_COMMAND_HISTORY",
+		"OPENSBX_E2E_RUNTIME", "OPENSBX_PERF_PROFILE", "OPENSBX_PERF_ITERATIONS", "OPENSBX_PERF_COMMAND_HISTORY", "OPENSBX_PERF_MAX_SANDBOXES",
 		"OPENSBX_PERF_RATE", "OPENSBX_PERF_DURATION",
 		"OPENSBX_PERF_MAX_VUS", "OPENSBX_PERF_REQUEST_TIMEOUT", "OPENSBX_PERF_ARTIFACTS",
 	} {
@@ -192,13 +232,21 @@ func performanceRuntimeVersion(t *testing.T, h *harness) string {
 	return strings.TrimSpace(string(output))
 }
 
-func performanceRevision(t *testing.T) (string, *bool) {
+func performanceRevision(t *testing.T, output string) (string, *bool) {
 	t.Helper()
-	revision, err := exec.Command("git", "rev-parse", "--short", "HEAD").Output()
+	revision, err := exec.Command("git", "rev-parse", "HEAD").Output()
 	if err != nil {
 		return "unavailable", nil
 	}
-	dirtyOutput, err := exec.Command("git", "status", "--porcelain").Output()
+	// Earlier rounds in an in-tree output directory are not source changes.
+	args := []string{"status", "--porcelain"}
+	if root, err := exec.Command("git", "rev-parse", "--show-toplevel").Output(); err == nil {
+		rel, err := filepath.Rel(strings.TrimSpace(string(root)), output)
+		if err == nil && filepath.IsLocal(rel) && rel != "." {
+			args = append(args, "--", ":/", ":(top,exclude,literal)"+filepath.ToSlash(rel))
+		}
+	}
+	dirtyOutput, err := exec.Command("git", args...).Output()
 	if err != nil {
 		return strings.TrimSpace(string(revision)), nil
 	}
@@ -231,25 +279,21 @@ func timedPerformanceRequest(h *harness, method, path string, body any, expected
 func createPerformanceSandbox(t *testing.T, h *harness, ports []string) models.CreateSandboxResponse {
 	t.Helper()
 	var created models.CreateSandboxResponse
-	h.api(t, http.MethodPost, "/v1/sandboxes", models.CreateSandboxRequest{
-		Image: importedImage, Ports: ports, Timeout: 300,
-		Resources: &models.ResourceLimits{Memory: performanceSandboxMemory(h.runtime), CPUs: 1},
-	}, http.StatusCreated, &created)
-	require.NoError(t, h.captureOwnership())
-	require.Contains(t, h.owned, created.ID)
-	states, err := h.inventory()
-	require.NoError(t, err)
-	require.Equal(t, "running", states[h.owned[created.ID]], "created performance resource must run in selected runtime")
+	h.api(t, http.MethodPost, "/v1/sandboxes", performanceRequest(ports), http.StatusCreated, &created)
+	verifyCreated(t, h, created.ID)
 	return created
 }
 
-func performanceSandboxMemory(runtime string) int64 {
-	if runtime == "container" {
-		// Apple Container's Linux guest has higher fixed VM startup needs; retain
-		// its supported 1 GiB default rather than under-provisioning the VM.
-		return 1024
-	}
-	return 128
+func verifyCreated(t *testing.T, h *harness, id string) {
+	t.Helper()
+	require.NoError(t, h.captureOwnership())
+	require.Contains(t, h.owned, id)
+	require.NoError(t, verifyPerformanceNativeState(h, id, "running"))
+}
+
+func performanceRequest(ports []string) models.CreateSandboxRequest {
+	return models.CreateSandboxRequest{Image: importedImage, Ports: ports, Timeout: 1800,
+		Resources: &models.ResourceLimits{Memory: 1024, CPUs: 1}}
 }
 
 type lifecycleFailure struct {
@@ -262,22 +306,22 @@ func (failure *lifecycleFailure) Error() string { return failure.err.Error() }
 func (failure *lifecycleFailure) Unwrap() error { return failure.err }
 
 type lifecycleSampleOps struct {
-	create        func(int) (string, time.Duration, error)
-	verifyRunning func(string) error
-	stop          func(string) (time.Duration, error)
-	verifyStopped func(string) error
-	start         func(string) (time.Duration, error)
-	verifyStarted func(string) error
-	delete        func(string) (time.Duration, error)
-	verifyDeleted func(string) error
+	create          func(int) (string, time.Duration, error)
+	verifyRunning   func(string) error
+	stop            func(string) (time.Duration, error)
+	verifyStopped   func(string) error
+	start           func(string) (time.Duration, error)
+	verifyStarted   func(string) error
+	restartAndRenew func(string)
+	delete          func(string) (time.Duration, error)
+	verifyDeleted   func(string) error
 }
 
 func measureRealLifecycle(t *testing.T, h *harness, settings performanceSettings, report *performanceReport) bool {
 	t.Helper()
 	ops := lifecycleSampleOps{
 		create: func(sample int) (string, time.Duration, error) {
-			request := models.CreateSandboxRequest{Image: importedImage, Timeout: 300,
-				Resources: &models.ResourceLimits{Memory: performanceSandboxMemory(h.runtime), CPUs: 1}}
+			request := performanceRequest(nil)
 			elapsed, response, requestErr := timedPerformanceRequest(h, http.MethodPost, "/v1/sandboxes", request, http.StatusCreated)
 			if err := h.captureOwnership(); err != nil {
 				return "", elapsed, &lifecycleFailure{kind: "fixture", err: fmt.Errorf("capture ownership after measured create: %w", err), fixture: true}
@@ -315,6 +359,20 @@ func measureRealLifecycle(t *testing.T, h *harness, settings performanceSettings
 			return elapsed, err
 		},
 		verifyStarted: func(id string) error { return verifyPerformanceNativeState(h, id, "running") },
+		restartAndRenew: func(id string) {
+			base := "/v1/sandboxes/" + id + "/"
+			for _, op := range []struct {
+				name, route string
+				body        any
+			}{
+				{"restart", "restart", nil}, {"renew", "renew-expiration", map[string]int{"timeout": 1800}},
+			} {
+				elapsed, _, err := timedPerformanceRequest(h, http.MethodPost, base+op.route, op.body, http.StatusOK)
+				require.NoError(t, err, op.name)
+				seriesByName(report, "lifecycle/"+op.name).add(elapsed)
+			}
+			require.NoError(t, verifyPerformanceNativeState(h, id, "running"))
+		},
 		delete: func(id string) (time.Duration, error) {
 			elapsed, _, err := timedPerformanceRequest(h, http.MethodDelete, "/v1/sandboxes/"+id, nil, http.StatusNoContent)
 			return elapsed, err
@@ -422,6 +480,9 @@ func runLifecycleSamples(t *testing.T, iterations int, ops lifecycleSampleOps, r
 		if err := ops.verifyStarted(id); err != nil {
 			verificationFailure(sample, start, "runtime_state", err, remove)
 			return false
+		}
+		if ops.restartAndRenew != nil {
+			ops.restartAndRenew(id)
 		}
 		elapsed, err = ops.delete(id)
 		if err != nil {
@@ -684,9 +745,9 @@ func printPerformanceSummary(t *testing.T, report *performanceReport, path strin
 				result.TransportErrors, result.Timeouts, latency)
 		}
 	}
-	if report.Process.Unavailable != "" {
+	if report.Process.Unavailable != "" || report.Process.CPUPercent == nil || report.Process.RSSKB == nil {
 		t.Logf("process metrics unavailable: %s", report.Process.Unavailable)
 	} else {
-		t.Logf("OpenSBX process observations: %d samples CPU=%+v RSS=%+v", report.Process.Samples, report.Process.CPUPercent, report.Process.RSSKB)
+		t.Logf("OpenSBX process observations: %d samples CPU p50=%.2f%% RSS p50=%.2f MiB", report.Process.Samples, report.Process.CPUPercent.P50, report.Process.RSSKB.P50/1024)
 	}
 }
