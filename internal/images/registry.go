@@ -66,7 +66,14 @@ func (p *registryPolicy) token(host string) bool {
 	return p.registry(host) || (p.hub && host == "auth.docker.io")
 }
 func (p *registryPolicy) cdn(host string) bool {
-	return p.hub && (host == "production.cloudflare.docker.com" || host == "production.cloudfront.docker.com" || strings.HasSuffix(host, ".r2.cloudflarestorage.com")) || p.primary == "ghcr.io" && (host == "pkg-containers.githubusercontent.com" || strings.HasSuffix(host, ".pkg-containers.githubusercontent.com"))
+	// Docker Hub can redirect AWS clients directly to its us-east-1 bucket.
+	if p.hub && (host == "docker-images-prod.s3.dualstack.us-east-1.amazonaws.com" ||
+		host == "production.cloudfront.docker.com" ||
+		host == "production.cloudflare.docker.com" ||
+		strings.HasSuffix(host, ".r2.cloudflarestorage.com")) {
+		return true
+	}
+	return p.primary == "ghcr.io" && (host == "pkg-containers.githubusercontent.com" || strings.HasSuffix(host, ".pkg-containers.githubusercontent.com"))
 }
 
 var realmPattern = regexp.MustCompile(`(?i)\brealm\s*=\s*(?:"([^"]+)"|([^,\s]+))`)

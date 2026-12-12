@@ -61,17 +61,33 @@ func TestRegistryPolicyAllowsOnlyExplicitOriginAndStripsCredentialsFromStorageCD
 	}
 }
 
-func TestDockerHubCloudFrontRedirectAllowsOnlySafeReadsAndStripsSensitiveHeaders(t *testing.T) {
+func TestDockerHubBlobRedirects(t *testing.T) {
+	for _, host := range []string{
+		"production.cloudfront.docker.com",
+		"docker-images-prod.s3.dualstack.us-east-1.amazonaws.com",
+	} {
+		t.Run(host, func(t *testing.T) {
+			checkDockerHubBlobReads(t, host)
+			checkDockerHubBlobRestrictions(t, host)
+		})
+	}
+}
+
+func checkDockerHubBlobReads(t *testing.T, host string) {
+	const signedPath = "/blob?X-Amz-Signature=synthetic%2Bsignature"
 	var originRequests, cdnRequests int
 	policy := &registryPolicy{primary: "registry-1.docker.io", hub: true, base: roundTripFunc(func(r *http.Request) (*http.Response, error) {
 		switch r.URL.Hostname() {
 		case "registry-1.docker.io":
 			originRequests++
 			header := make(http.Header)
-			header.Set("Location", "https://production.cloudfront.docker.com/blob")
+			header.Set("Location", "https://"+host+signedPath)
 			return &http.Response{StatusCode: http.StatusTemporaryRedirect, Header: header, Body: io.NopCloser(strings.NewReader("")), Request: r}, nil
-		case "production.cloudfront.docker.com":
+		case host:
 			cdnRequests++
+			if r.URL.RequestURI() != signedPath {
+				t.Error("signed blob URL changed during redirect")
+			}
 			if r.Header.Get("Authorization") != "" || r.Header.Get("Cookie") != "" || r.Header.Get("Proxy-Authorization") != "" {
 				t.Errorf("credentials reached approved Docker Hub CDN: %v", r.Header)
 			}
@@ -92,7 +108,8 @@ func TestDockerHubCloudFrontRedirectAllowsOnlySafeReadsAndStripsSensitiveHeaders
 		request.Header.Set("Proxy-Authorization", "Basic synthetic")
 		response, err := client.Do(request)
 		if err != nil {
-			t.Fatalf("follow Docker Hub blob redirect for %s: %v", method, err)
+			d := registryErrorDiagnostic(err)
+			t.Fatalf("follow Docker Hub blob redirect for %s: category=%s stage=%s status=%d", method, d.category, d.stage, d.status)
 		}
 		_ = response.Body.Close()
 		if response.StatusCode != http.StatusOK {
@@ -104,22 +121,25 @@ func TestDockerHubCloudFrontRedirectAllowsOnlySafeReadsAndStripsSensitiveHeaders
 	}
 }
 
-func TestDockerHubCloudFrontPolicyRejectsNearbyAuthoritiesMethodsAndBearerRealms(t *testing.T) {
+func checkDockerHubBlobRestrictions(t *testing.T, host string) {
 	baseCalls := 0
 	policy := &registryPolicy{primary: "registry-1.docker.io", hub: true, base: roundTripFunc(func(r *http.Request) (*http.Response, error) {
 		baseCalls++
 		if r.URL.Hostname() == "registry-1.docker.io" {
 			header := make(http.Header)
-			header.Set("WWW-Authenticate", `Bearer realm="https://production.cloudfront.docker.com/token"`)
+			header.Set("WWW-Authenticate", `Bearer realm="https://`+host+`/token"`)
 			return policyResponse(r, header), nil
 		}
 		return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader("ok")), Request: r}, nil
 	})}
 	for _, raw := range []string{
-		"https://evil-production.cloudfront.docker.com/blob",
-		"https://production.cloudfront.docker.com.evil.test/blob",
-		"https://nested.production.cloudfront.docker.com/blob",
-		"https://production.cloudfront.docker.com:444/blob",
+		"http://" + host + "/blob",
+		"https://evil-" + host + "/blob",
+		"https://" + host + ".evil.test/blob",
+		"https://nested." + host + "/blob",
+		"https://" + host + ":444/blob",
+		"https://other-bucket.s3.dualstack.us-east-1.amazonaws.com/blob",
+		"https://docker-images-prod.s3.dualstack.us-west-2.amazonaws.com/blob",
 		"https://production.cloudflare.docker.com:444/blob",
 	} {
 		request, _ := http.NewRequest(http.MethodGet, raw, nil)
@@ -127,9 +147,14 @@ func TestDockerHubCloudFrontPolicyRejectsNearbyAuthoritiesMethodsAndBearerRealms
 			t.Errorf("unapproved nearby CDN authority accepted: %s", raw)
 		}
 	}
-	post, _ := http.NewRequest(http.MethodPost, "https://production.cloudfront.docker.com/blob", nil)
+	other := &registryPolicy{primary: "registry.example.test", base: policy.base}
+	get, _ := http.NewRequest(http.MethodGet, "https://"+host+"/blob", nil)
+	if _, err := other.RoundTrip(get); err == nil {
+		t.Fatal("non-Hub registry was allowed to use Docker Hub storage")
+	}
+	post, _ := http.NewRequest(http.MethodPost, "https://"+host+"/blob", nil)
 	if _, err := policy.RoundTrip(post); err == nil {
-		t.Fatal("POST to approved CloudFront hostname was accepted")
+		t.Fatal("POST to approved storage hostname was accepted")
 	}
 	origin, _ := http.NewRequest(http.MethodGet, "https://registry-1.docker.io/v2/library/node/manifests/latest", nil)
 	if _, err := policy.RoundTrip(origin); err == nil {
