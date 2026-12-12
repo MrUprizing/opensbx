@@ -95,9 +95,120 @@ paths took over three seconds once in 30 trials, in `delete` for the first
 and `stop` for the second. An extra stop increased median cleanup from 83
 to 115 ms, so we kept the single native operation.
 
+## Follow-up: lifecycle controls
+
+### Image verification
+
+On Apple, OpenSBX now hashes every matching compressed layer directly from the
+fresh export. This avoids writing a second copy, syncing it and reading it
+back to hash again. The verifier still walks the native graph, checks sizes
+and identities, and revalidates the local source. Without a validated source,
+it still stages and expands the layers. The native export itself stays on
+disk: Apple's [stdout path](https://github.com/apple/container/blob/1.7.1/Sources/ContainerCommands/Image/ImageSave.swift)
+also creates a temporary tar, then copies it in 4 KiB chunks.
+
+We alternated the old and new verifier in a temporary Go build, reversing
+order each round. Both paths used the same daemon, pinned image and running
+Node app. After two warm-up pairs, each of 24 pairs included a create,
+stop, start, restart, delete and a separate disposable `echo ok` per path.
+Native state and cleanup checks ran outside the timers.
+
+| Apple operation | n per path | Before p50 (ms) | Streaming p50 (ms) | Before p95 (ms) | Streaming p95 (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Verify native archive | 48 | 116 | 56 | 144 | 63 |
+| Prepare image, including verification | 48 | 254 | 194 | 318 | 218 |
+| Create | 24 | 746 | 702 | 792 | 834 |
+| Start | 24 | 481 | 477 | 519 | 485 |
+| Restart | 24 | 540 | 541 | 612 | 572 |
+| First output | 24 | 816 | 760 | 1,038 | 803 |
+| Disposable run including cleanup | 24 | 914 | 857 | 4,123 | 4,018 |
+
+Creation was faster in 22 of 24 pairs but its p95 rose in this small sample.
+Start and restart do not prepare an image. These are paired diagnostics,
+not a replacement for the standard benchmark.
+
+On Docker, 20 rotations of the same 61,518,848-byte SDK export took 288 ms
+with SHA-256 and file output, 276 ms with SHA-256 alone and 279 ms just
+draining the response (medians). Even removing all client-side verification
+would leave the cost of transferring the fresh export. In 100 alternating
+HTTP pairs, sharing one inspection between state and ownership checks changed
+start from 36.66 to 36.14 ms and stop from 30.29 to 30.81 ms. Neither control
+justified changing the Docker path.
+
+### Native start and disposable execution
+
+With the same pinned image, the median of 20 native Apple starts was 449 ms
+with the default settings, 450 ms with a quiet kernel and 446 ms without
+networking. Removing networking changes the sandbox contract. In one default
+boot trace the kernel reached `/sbin/vminitd` at 106 ms of guest uptime. The
+agent then took 40 ms to serve its API and another 116 ms to report the
+initial process running. These guest timestamps do not include host-side
+runtime startup. Apple Container 1.7.1 boots the container on
+[start](https://github.com/apple/container/blob/1.7.1/Sources/ContainerCommands/Container/ContainerStart.swift#L84-L105);
+the CLI has no VM state restore operation. A filesystem clone is not a VM resume.
+
+We also compared starting a shell that ran `echo ok` via `start --attach`
+with a detached idle shell followed by `exec`. Both used a separate create
+and forced deletion. The controls checked stdout, stderr and exit 7 separately.
+The table sums only the timed native commands per trial, excluding any extra
+stop/start probes. It measures through command exit, **not** first output.
+
+| Native CLI path | n | Through command exit, p50 | Including deletion, p50 |
+| --- | ---: | ---: | ---: |
+| Docker detached + exec | 20 | 105 ms | 156 ms |
+| Docker attached | 19 | 105 ms | 133 ms |
+| Apple detached + exec | 20 | 552 ms | 645 ms |
+| Apple attached | 19 | 535 ms | 582 ms |
+
+The attached controls would run user code before OpenSBX verifies the
+running sandbox, adopts it and signals readiness. We kept the separate
+session so a failed adoption or disconnected client can prevent execution.
+Docker production calls use the SDK. These measurements are not savings
+to subtract from the HTTP benchmark.
+
+### Apple idle process I/O
+
+In the Apple controls, six slow native stops/deletes and seven more in a
+second experiment each matched **two** runtime log entries for the same
+initial process: `timeout waiting for IO to complete`. Apple's
+[`waitIoComplete`](https://github.com/apple/containerization/blob/0.54.0/Sources/Containerization/LinuxProcess.swift#L483-L505)
+uses `Timeout.run(seconds: 3)` while waiting for stdout and stderr to finish.
+Both the [exit monitor](https://github.com/apple/container/blob/1.7.1/Sources/Services/RuntimeLinux/Server/RuntimeService.swift#L963-L976)
+and [stop path](https://github.com/apple/container/blob/1.7.1/Sources/Services/RuntimeLinux/Server/RuntimeService.swift#L1368-L1399)
+wait for the initial process. Redirecting the idle shell's output to `/dev/null`
+did not resolve the problem: 6 of 60 deletes still exceeded a second, versus
+1 of 60 alternating controls.
+
+Instead, new sandboxes give only the idle shell a terminal. Apple's
+[runtime](https://github.com/apple/container/blob/1.7.1/Sources/Services/RuntimeLinux/Server/RuntimeService.swift#L250-L260)
+then configures one output channel for that process. Each
+[`exec`](https://github.com/apple/container/blob/1.7.1/Sources/ContainerCommands/Container/ContainerExec.swift#L52-L62)
+still selects its own terminal mode (`config.terminal = tty`). In 60
+alternating trials per variant, native delete p95 fell from 3,277 to 97 ms.
+All five slow control deletions matched the same paired timeout messages.
+None of the terminal trials exceeded one second. Both variants exercised
+20 stop/start cycles and checked independent stdout, stderr and exit code 7.
+
+In the [standard series](results/2026-12-12-lifecycle/README.md), subtracting
+first output from total time **within each run** gave a median of 94 ms
+after output, previously 93 ms. The p95 fell from 3,213 to 104 ms, and the
+maximum was 157 ms. This interval includes command completion and confirmed
+deletion. No stop, restart or delete exceeded one second in the new series.
+
+### Apple stats
+
+In a separate HTTP test, `stats` p50 fell from 4,368 to 2,194 ms. Each
+build reported five idle samples, three with one busy core and one after
+restart. Apple Container 1.7.1 reports `cpuUtilization` as a fraction of a
+core, so one invocation suffices. The new build reported 0% idle and
+99.46–100.02% busy, and rejected a sample spanning a restart. Missing or
+null utilization (including 1.4.1) still requires two counter readings.
+
 ## Method
 
-On 2026-12-12, we used the [standard baseline host and image](README.md),
+The follow-up used the same host and image as the original diagnostics,
+with `7667056` and local changes. For the original diagnostics on 2026-12-12,
+we used the [standard baseline host and image](README.md),
 revision `1757fdc` and a local candidate. Temporary Go build overlays placed
 monotonic timers around the calls above. The `custom` collector ran one warm-up,
 five iterations and a 10-second window at 5 requests/s per backend. We excluded

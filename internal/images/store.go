@@ -240,22 +240,14 @@ func putBlob(dir string, d v1.Descriptor, r io.Reader) error {
 	if err != nil {
 		return err
 	}
-	if d.Size < 0 || d.Size > MaxArchiveBytes {
-		return errors.New("blob exceeds disk budget")
-	}
 	f, err := os.CreateTemp(filepath.Dir(p), ".blob-*")
 	if err != nil {
 		return err
 	}
 	defer os.Remove(f.Name())
-	h, n, err := v1.SHA256(io.TeeReader(io.LimitReader(r, d.Size+1), f))
-	if err != nil {
+	if err = verifyBlob(d, io.TeeReader(r, f)); err != nil {
 		f.Close()
 		return err
-	}
-	if n != d.Size || h != d.Digest {
-		f.Close()
-		return errors.New("OCI blob digest or size mismatch")
 	}
 	if err = f.Sync(); err != nil {
 		f.Close()
@@ -266,6 +258,21 @@ func putBlob(dir string, d v1.Descriptor, r io.Reader) error {
 	}
 	return os.Rename(f.Name(), p)
 }
+
+func verifyBlob(d v1.Descriptor, r io.Reader) error {
+	if d.Size < 0 || d.Size > MaxArchiveBytes {
+		return errors.New("blob exceeds disk budget")
+	}
+	h, n, err := v1.SHA256(io.LimitReader(r, d.Size+1))
+	if err != nil {
+		return err
+	}
+	if n != d.Size || h != d.Digest {
+		return errors.New("OCI blob digest or size mismatch")
+	}
+	return nil
+}
+
 func readBlob(dir string, d v1.Descriptor) ([]byte, error) {
 	if d.Size > maxMetadataBytes {
 		return nil, errors.New("OCI metadata exceeds limit")

@@ -21,7 +21,7 @@ import (
 // never extracts paths: only allowlisted regular entries are written to staging.
 func (s *Store) Import(ctx context.Context, path, ref string, p v1.Platform) error {
 	p = canonicalPlatform(p)
-	return withArchive(ctx, s.dir, path, func(stage string, index v1.IndexManifest) error {
+	return withArchive(ctx, s.dir, path, putBlob, func(stage string, index v1.IndexManifest) error {
 		if ref != "" && len(index.Manifests) != 1 {
 			return errors.New("--reference requires a single archive root")
 		}
@@ -67,13 +67,38 @@ func (s *Store) Import(ctx context.Context, path, ref string, p v1.Platform) err
 // the selected manifest binds the config and every ordered, compressed layer.
 func VerifyNativeArchive(ctx context.Context, path string, image sandbox.Image) error {
 	p := v1.Platform{OS: image.Platform.OS, Architecture: image.Platform.Architecture, Variant: image.Platform.Variant}
-	return withArchive(ctx, filepath.Dir(path), path, func(stage string, index v1.IndexManifest) error {
+	// Only the local store can attest to expanded layer identities. Hash those
+	// compressed layers directly from the fresh tar; stage metadata as usual.
+	save := putBlob
+	var streamed map[v1.Hash]int64
+	if image.Validate != nil && image.Content != nil {
+		manifest, err := image.Content.Manifest()
+		if err != nil {
+			return err
+		}
+		layers := make(map[v1.Hash]bool, len(manifest.Layers))
+		for _, layer := range manifest.Layers {
+			layers[layer.Digest] = true
+		}
+		streamed = make(map[v1.Hash]int64, len(layers))
+		save = func(dir string, d v1.Descriptor, r io.Reader) error {
+			if !layers[d.Digest] {
+				return putBlob(dir, d, r)
+			}
+			if err := verifyBlob(d, r); err != nil {
+				return err
+			}
+			streamed[d.Digest] = d.Size
+			return nil
+		}
+	}
+	return withArchive(ctx, filepath.Dir(path), path, save, func(stage string, index v1.IndexManifest) error {
 		if len(index.Manifests) != 1 {
 			return errors.New("expected a single native archive root")
 		}
 		root := index.Manifests[0]
 		verified := map[string]bool{}
-		if _, err := validateGraphContext(ctx, stage, root, 0, verified); err != nil {
+		if _, err := validateGraphBlobs(ctx, stage, root, 0, verified, streamed); err != nil {
 			return err
 		}
 		d, err := selectManifest(stage, root, p, 0)
@@ -110,7 +135,7 @@ func VerifyNativeArchive(ctx context.Context, path string, image sandbox.Image) 
 	})
 }
 
-func withArchive(ctx context.Context, dir, path string, consume func(string, v1.IndexManifest) error) error {
+func withArchive(ctx context.Context, dir, path string, save func(string, v1.Descriptor, io.Reader) error, consume func(string, v1.IndexManifest) error) error {
 	stage, err := os.MkdirTemp(dir, ".import-*")
 	if err != nil {
 		return err
@@ -198,7 +223,7 @@ func withArchive(ctx context.Context, dir, path string, consume func(string, v1.
 			if err != nil {
 				return err
 			}
-			if err = putBlob(stage, v1.Descriptor{Digest: hash, Size: h.Size}, tr); err != nil {
+			if err = save(stage, v1.Descriptor{Digest: hash, Size: h.Size}, tr); err != nil {
 				return err
 			}
 		}

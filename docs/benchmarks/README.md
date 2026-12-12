@@ -11,6 +11,43 @@ prerequisites, individual metrics, resource accounting and older experiments.
 See [startup latency by function](latency.md) for the native controls and
 the cost of verifying a prepared image on each backend.
 
+## Apple image verification and cleanup · 2026-12-12
+
+[Full tables and charts](results/2026-12-12-lifecycle/README.md) ·
+[Comparison](results/2026-12-12-lifecycle/comparison.md) ·
+[Raw samples](results/2026-12-12-lifecycle/)
+
+The follow-up build used `7667056` with local changes to Apple image
+verification, idle process I/O and stats. The comparison uses the previous
+optimized series below. Each runtime completed 6,000 of 6,000 HTTP requests
+with no failures or drops. All ten rounds verified cleanup.
+
+| Operation (ms, p50 unless noted) | Docker Desktop | Apple Container |
+| --- | ---: | ---: |
+| Create with prepared image | 371 → 357 | 775 → 718 |
+| First output | 384 → 372 | 856 → 789 |
+| Disposable run through deletion | 422 → 412 | 951 → 886 |
+| Disposable run p95 | 492 → 439 | 4,082 → 971 |
+| Start | 40.9 → 38.6 | 473 → 484 |
+| Restart | 75.2 → 76.4 | 538 → 549 |
+| Stop | 32.4 → 32.0 | 81.5 → 81.0 |
+| Delete | 36.8 → 36.0 | 82.7 → 82.8 |
+
+Apple runs taking over a second **after** first output fell from 9/100 to
+0/100. Median start and restart each increased by about 12 ms, while the
+slowest restart fell from 3,819 to 647 ms. See the [paired controls](latency.md#follow-up-lifecycle-controls)
+for the effects of image verification and idle process I/O.
+
+| Daemon during lifecycle (median) | Docker Desktop | Apple Container |
+| --- | ---: | ---: |
+| CPU | 20.1% → 20.5% | 2.95% → 2.90% |
+| RSS (MiB) | 76.17 → 74.23 | 71.17 → 62.30 |
+
+These one-second samples exclude the runtime and guests. Docker served as
+a control: no Docker-specific optimization was retained. The comparison
+flagged higher Docker HTTP medians for history, health and proxy requests
+(0.39–0.85 ms). The two series alone cannot establish the cause.
+
 ## Verified image reuse and shutdown · 2026-12-12
 
 [Full tables and charts](results/2026-12-12-optimized/README.md) ·

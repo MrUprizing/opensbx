@@ -80,6 +80,10 @@ func validateGraph(dir string, d v1.Descriptor, depth int, seen map[string]bool)
 	return validateGraphContext(context.Background(), dir, d, depth, seen)
 }
 func validateGraphContext(ctx context.Context, dir string, d v1.Descriptor, depth int, seen map[string]bool) (int64, error) {
+	return validateGraphBlobs(ctx, dir, d, depth, seen, nil)
+}
+
+func validateGraphBlobs(ctx context.Context, dir string, d v1.Descriptor, depth int, seen map[string]bool, streamed map[v1.Hash]int64) (int64, error) {
 	if d.MediaType == "" {
 		return 0, errors.New("OCI descriptor media type is required")
 	}
@@ -97,6 +101,17 @@ func validateGraphContext(ctx context.Context, dir string, d v1.Descriptor, dept
 	}
 	if depth > 16 || len(seen) > 100000 {
 		return 0, errors.New("OCI graph exceeds limits")
+	}
+	if size, ok := streamed[d.Digest]; ok {
+		// A verified layer is a leaf, never a shortcut around graph traversal.
+		if d.MediaType.IsIndex() || d.MediaType.IsImage() || size != d.Size {
+			return 0, errors.New("invalid streamed OCI layer descriptor")
+		}
+		if seen[d.Digest.String()] {
+			return 0, nil
+		}
+		seen[d.Digest.String()] = true
+		return size, nil
 	}
 	p, err := blobPath(dir, d.Digest)
 	if err != nil {
@@ -130,7 +145,7 @@ func validateGraphContext(ctx context.Context, dir string, d v1.Descriptor, dept
 		return 0, err
 	}
 	for _, kid := range kids {
-		size, err := validateGraphContext(ctx, dir, kid, depth+1, seen)
+		size, err := validateGraphBlobs(ctx, dir, kid, depth+1, seen, streamed)
 		if err != nil {
 			return 0, err
 		}

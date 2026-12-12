@@ -698,6 +698,46 @@ func TestVerifyNativeArchiveRechecksExportAndSource(t *testing.T) {
 	}
 	entries := readArchiveEntries(t, archive)
 	layer := "blobs/sha256/" + manifest.Layers[0].Digest.Hex
+	// Every descriptor in the native graph must agree with the bytes in the
+	// export, including aliases of a layer that was already verified.
+	var index v1.IndexManifest
+	if err := json.Unmarshal(entries["index.json"].body, &index); err != nil {
+		t.Fatal(err)
+	}
+	nestedArchive := func(t *testing.T, blobs map[string]archiveEntry, children ...v1.Descriptor) string {
+		t.Helper()
+		body, err := json.Marshal(v1.IndexManifest{SchemaVersion: 2, Manifests: children})
+		if err != nil {
+			t.Fatal(err)
+		}
+		root := descriptor(body, types.OCIImageIndex)
+		blobs["blobs/sha256/"+root.Digest.Hex] = archiveEntry{body: body}
+		body, err = json.Marshal(v1.IndexManifest{SchemaVersion: 2, Manifests: []v1.Descriptor{root}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		blobs["index.json"] = archiveEntry{body: body}
+		path := filepath.Join(t.TempDir(), "nested.tar")
+		writeArchiveEntries(t, path, blobs)
+		return path
+	}
+	wrongSize, asIndex := manifest.Layers[0], manifest.Layers[0]
+	wrongSize.Size++
+	asIndex.MediaType = types.OCIImageIndex
+	for _, tc := range []struct {
+		name  string
+		alias v1.Descriptor
+	}{
+		{"wrong size", wrongSize},
+		{"layer as index", asIndex},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := nestedArchive(t, readArchiveEntries(t, archive), index.Manifests[0], tc.alias)
+			if err := VerifyNativeArchive(ctx, path, image); err == nil {
+				t.Fatal("accepted a conflicting native layer descriptor")
+			}
+		})
+	}
 	entries[layer].body[0] ^= 1
 	bad := filepath.Join(t.TempDir(), "changed.tar")
 	writeArchiveEntries(t, bad, entries)
@@ -707,26 +747,9 @@ func TestVerifyNativeArchiveRechecksExportAndSource(t *testing.T) {
 	// An index can reference the same manifest first as an opaque blob.
 	// Digest deduplication must not hide missing children of the selected image.
 	delete(entries, layer)
-	var index v1.IndexManifest
-	if err := json.Unmarshal(entries["index.json"].body, &index); err != nil {
-		t.Fatal(err)
-	}
 	opaque := index.Manifests[0]
 	opaque.MediaType = types.OCIContentDescriptor
-	index.Manifests = append([]v1.Descriptor{opaque}, index.Manifests...)
-	body, err := json.Marshal(index)
-	if err != nil {
-		t.Fatal(err)
-	}
-	root := descriptor(body, types.OCIImageIndex)
-	entries["blobs/sha256/"+root.Digest.Hex] = archiveEntry{body: body}
-	index.Manifests = []v1.Descriptor{root}
-	body, err = json.Marshal(index)
-	if err != nil {
-		t.Fatal(err)
-	}
-	entries["index.json"] = archiveEntry{body: body}
-	writeArchiveEntries(t, bad, entries)
+	bad = nestedArchive(t, entries, opaque, index.Manifests[0])
 	if err := VerifyNativeArchive(ctx, bad, image); err == nil {
 		t.Fatal("opaque descriptor hid a missing native layer")
 	}

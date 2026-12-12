@@ -19,7 +19,7 @@ func TestCreatePinsLocalImageUsesWholeCPUAndRollsBackNothingOnValidation(t *test
 		case reflect.DeepEqual(args, []string{"image", "list", "--format", "json"}):
 			_, _ = io.WriteString(out, `[{"ID":"sha256:img","Configuration":{"Name":"node:24","Descriptor":{"Digest":"sha256:img"}},"Variants":[{"Platform":{"Architecture":"arm64","OS":"linux"},"Size":55}]}]`)
 		case len(args) >= 1 && args[0] == "create":
-			if args[len(args)-3] != "node:24" || args[len(args)-2] != "-c" || args[len(args)-1] != `trap 'exit 0' TERM INT; sleep infinity & wait "$!"` {
+			if !reflect.DeepEqual(args[len(args)-4:], []string{"--tty", "node:24", "-c", `trap 'exit 0' TERM INT; sleep infinity & wait "$!"`}) {
 				t.Errorf("create argv tail = %#v", args)
 			}
 			if args[0] != "create" || !reflect.DeepEqual(args[1:4], []string{"--max-concurrent-downloads", "0", "--name"}) || !validID(args[4]) {
@@ -123,7 +123,7 @@ func TestCreateFailureDeletesOnlyTheNewOwnedContainer(t *testing.T) {
 		switch {
 		case reflect.DeepEqual(args, []string{"image", "list", "--format", "json"}):
 			_, _ = io.WriteString(out, `[{"ID":"sha256:img","Configuration":{"Name":"node:24","Descriptor":{"Digest":"sha256:img"}},"Variants":[{"Platform":{"Architecture":"arm64","OS":"linux"},"Size":55}]}]`)
-		case len(args) == 18 && args[0] == "create":
+		case len(args) == 19 && args[0] == "create":
 			id := args[4]
 			if !validID(id) || !reflect.DeepEqual(args[1:4], []string{"--max-concurrent-downloads", "0", "--name"}) {
 				t.Fatalf("create did not use a generated ID: %#v", args)
@@ -168,7 +168,7 @@ func TestCreatePinsCanonicalOpenSBXCacheReferenceWithoutNativePull(t *testing.T)
 		switch {
 		case reflect.DeepEqual(args, []string{"image", "list", "--format", "json"}):
 			_, _ = io.WriteString(out, `[{"ID":"sha256:native-index","Configuration":{"Name":"`+ref+`","Descriptor":{"Digest":"sha256:native-index"}},"Variants":[{"Platform":{"Architecture":"arm64","OS":"linux"},"Size":1}]}]`)
-		case len(args) == 18 && args[0] == "create":
+		case len(args) == 19 && args[0] == "create":
 			if !reflect.DeepEqual(args[1:4], []string{"--max-concurrent-downloads", "0", "--name"}) {
 				t.Fatalf("create download guard/identity args=%v", args)
 			}
@@ -204,7 +204,7 @@ func TestCreateClassifiesMissingVminitOfflineAndDoesNotRetry(t *testing.T) {
 		switch {
 		case reflect.DeepEqual(args, []string{"image", "list", "--format", "json"}):
 			_, _ = io.WriteString(out, `[{"ID":"sha256:native","Configuration":{"Name":"`+imageRef+`","Descriptor":{"Digest":"sha256:native"}},"Variants":[{"Platform":{"Architecture":"arm64","OS":"linux"},"Size":1}]}]`)
-		case len(args) == 18 && args[0] == "create":
+		case len(args) == 19 && args[0] == "create":
 			createAttempts++
 			_, _ = io.WriteString(stderr, diagnostic)
 			return exitStatusError(1)

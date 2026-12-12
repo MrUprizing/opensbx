@@ -108,7 +108,10 @@ func (c *Client) Create(ctx context.Context, req runtimeio.CreateSandboxRequest)
 		// Pin the already-local reference; do not pass unvalidated user flags.
 		// Keep the shell as PID 1 so it can handle termination while waiting.
 		// An exec'd sleep can ignore SIGTERM as init and exhaust the stop grace.
-		args = append(args, image.Configuration.Name, "-c", `trap 'exit 0' TERM INT; sleep infinity & wait "$!"`)
+		// Give only the idle process a single output stream. Apple's stop and
+		// exit monitor can otherwise time out waiting for both streams to close.
+		// Each exec selects its own terminal mode independently.
+		args = append(args, "--tty", image.Configuration.Name, "-c", `trap 'exit 0' TERM INT; sleep infinity & wait "$!"`)
 		release()
 		deadline := c.now().Add(req.TTL())
 		op := database.Operation{ID: "container:" + id, RuntimeKind: "container", PublicID: sandbox.CreationID(ctx, id), NativeID: id, NativeName: id, Token: id, Kind: "create", Deadline: &deadline}

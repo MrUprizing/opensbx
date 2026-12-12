@@ -56,6 +56,52 @@ func TestDeleteAndListFileOperationsUseFixedScriptsAndReturnGuestErrors(t *testi
 	}
 }
 
+func TestStatsUsesNativeCPUUtilizationWhenAvailable(t *testing.T) {
+	const id = "opensbx-cccccccccccccccccccccccccccccccc"
+	for _, tc := range []struct {
+		name, utilization string
+		cpu               float64
+		samples           int
+		wantErr           bool
+	}{
+		{"idle", "0", 0, 1, false},
+		{"fraction of one core", "0.375", 37.5, 1, false},
+		{"multiple cores", "1.5", 150, 1, false},
+		{"null uses counter delta", "null", 25, 2, false},
+		{"negative", "-0.1", 0, 1, true},
+		{"percentage overflow", "1e307", 0, 1, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := &scriptedRunner{t: t}
+			samples := 0
+			r.run = func(args []string, _ io.Reader, out, _ io.Writer) error {
+				switch {
+				case reflect.DeepEqual(args, []string{"list", "--all", "--format", "json"}):
+					_, _ = io.WriteString(out, listJSON(id, "running", "[]"))
+				case reflect.DeepEqual(args, []string{"stats", "--no-stream", "--format", "json", id}):
+					samples++
+					_, _ = fmt.Fprintf(out, `[{"id":%q,"cpuUsageUsec":%d,"cpuUtilization":%s,"memoryUsageBytes":10,"memoryLimitBytes":40,"numProcesses":3}]`, id, samples*250000, tc.utilization)
+				default:
+					t.Fatalf("unexpected stats argv: %v", args)
+				}
+				return nil
+			}
+			c, repo := testClient(t, r)
+			c.now = func() time.Time { return time.Unix(int64(samples), 0) }
+			if err := repo.Save(database.Sandbox{ID: id, Name: id}); err != nil {
+				t.Fatal(err)
+			}
+			got, err := c.Stats(t.Context(), id)
+			if samples != tc.samples || (err != nil) != tc.wantErr {
+				t.Fatalf("samples=%d err=%v, want %d samples and error=%t", samples, err, tc.samples, tc.wantErr)
+			}
+			if !tc.wantErr && (got.CPU != tc.cpu || got.Memory.Usage != 10 || got.Memory.Limit != 40 || got.Memory.Percent != 25 || got.PIDs != 3) {
+				t.Fatalf("Stats() = %+v, want CPU %g%% and matching memory/PID sample", got, tc.cpu)
+			}
+		})
+	}
+}
+
 func TestStatsUsesTwoTimedCPUObservationsAndLatestMemoryAndPIDs(t *testing.T) {
 	id := "opensbx-cccccccccccccccccccccccccccccccc"
 	r := &scriptedRunner{t: t}
@@ -160,11 +206,13 @@ func TestStatsRejectsMissingFieldsAndCounterReset(t *testing.T) {
 func TestStatsRevalidatesSandboxStateAfterSampling(t *testing.T) {
 	id := "opensbx-19191919191919191919191919191919"
 	for _, tc := range []struct {
-		name string
-		want error
+		name   string
+		want   error
+		native bool
 	}{
 		{name: "stopped while sampling", want: sandbox.ErrNotRunning},
 		{name: "restarted while sampling"},
+		{name: "restarted during native sampling", native: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			inventoryCalls, sampleCalls := 0, 0
@@ -175,16 +223,19 @@ func TestStatsRevalidatesSandboxStateAfterSampling(t *testing.T) {
 					inventoryCalls++
 					state := "running"
 					payload := listJSON(id, state, "[]")
-					if inventoryCalls == 2 && tc.name == "stopped while sampling" {
+					if inventoryCalls == 2 && tc.want == sandbox.ErrNotRunning {
 						payload = listJSON(id, "stopped", "[]")
-					}
-					if inventoryCalls == 2 && tc.name == "restarted while sampling" {
+					} else if inventoryCalls == 2 {
 						payload = strings.Replace(payload, "2026-09-26T00:00:00Z", "2026-09-26T00:00:01Z", 1)
 					}
 					_, _ = io.WriteString(out, payload)
 				case reflect.DeepEqual(args, []string{"stats", "--no-stream", "--format", "json", id}):
 					sampleCalls++
-					_, _ = fmt.Fprintf(out, `[{"id":%q,"cpuUsageUsec":%d,"memoryUsageBytes":10,"memoryLimitBytes":20,"numProcesses":1}]`, id, uint64(sampleCalls*100))
+					utilization := "null"
+					if tc.native {
+						utilization = "0.5"
+					}
+					_, _ = fmt.Fprintf(out, `[{"id":%q,"cpuUsageUsec":%d,"cpuUtilization":%s,"memoryUsageBytes":10,"memoryLimitBytes":20,"numProcesses":1}]`, id, uint64(sampleCalls*100), utilization)
 				default:
 					t.Fatalf("unexpected stats revalidation argv: %#v", args)
 				}
@@ -213,8 +264,12 @@ func TestStatsRevalidatesSandboxStateAfterSampling(t *testing.T) {
 			if tc.want == nil && !strings.Contains(err.Error(), "restarted") {
 				t.Fatalf("Stats restart error=%v", err)
 			}
-			if inventoryCalls != 2 || sampleCalls != 2 {
-				t.Fatalf("inventory/sample calls=%d/%d, want 2/2", inventoryCalls, sampleCalls)
+			wantSamples := 2
+			if tc.native {
+				wantSamples = 1
+			}
+			if inventoryCalls != 2 || sampleCalls != wantSamples {
+				t.Fatalf("inventory/sample calls=%d/%d, want 2/%d", inventoryCalls, sampleCalls, wantSamples)
 			}
 		})
 	}

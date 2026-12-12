@@ -40,7 +40,7 @@ func TestAppleIsolationCreationAndDrift(t *testing.T) {
 			_, _ = io.WriteString(out, `[{"ID":"sha256:img","Configuration":{"Name":"node:24","Descriptor":{"Digest":"sha256:img"}},"Variants":[{"Platform":{"Architecture":"arm64","OS":"linux"},"Size":55}]}]`)
 		case "create":
 			id = args[4]
-			require.Contains(t, strings.Join(args, " "), "--network none --read-only --tmpfs /tmp:nosuid,nodev,noexec,size=64m,mode=1777 --cap-drop ALL node:24")
+			require.Contains(t, strings.Join(args, " "), "--network none --read-only --tmpfs /tmp:nosuid,nodev,noexec,size=64m,mode=1777 --cap-drop ALL --tty node:24")
 		case "start":
 			require.False(t, drift)
 			state = "running"
