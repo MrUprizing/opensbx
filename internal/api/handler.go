@@ -1,7 +1,9 @@
 package api
 
 import (
+	"context"
 	"net/http"
+	"sync"
 
 	"opensbx/internal/sandbox"
 
@@ -10,12 +12,31 @@ import (
 
 // Handler holds dependencies for all API handlers.
 type Handler struct {
-	app *facade
+	app           *facade
+	terminalCtx   context.Context
+	stopTerminals context.CancelFunc
+	terminalMu    sync.Mutex
+	terminals     sync.WaitGroup
 }
 
 // New creates a transport backed by the application facade.
 func New(d sandbox.Application) *Handler {
-	return &Handler{app: &facade{app: d}}
+	ctx, cancel := context.WithCancel(context.Background())
+	return &Handler{app: &facade{app: d}, terminalCtx: ctx, stopTerminals: cancel}
+}
+
+// ShutdownTerminals also drains upgraded connections, which http.Server
+// does not own after the WebSocket handshake.
+func (h *Handler) ShutdownTerminals(ctx context.Context) {
+	h.terminalMu.Lock()
+	h.stopTerminals()
+	h.terminalMu.Unlock()
+	done := make(chan struct{})
+	go func() { h.terminals.Wait(); close(done) }()
+	select {
+	case <-ctx.Done():
+	case <-done:
+	}
 }
 
 // healthCheck handles GET /health.

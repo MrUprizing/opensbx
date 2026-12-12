@@ -29,11 +29,23 @@ func (s StartupRecovery) Run(ctx context.Context, lifecycle *Lifecycle, repo *da
 	}
 	defer unlock()
 	repo = repo.WithContext(ctx)
-	ops, err := repo.Operations(s.Runtime)
+	rows, err := repo.FindAll()
 	if err != nil {
 		return err
 	}
-	rows, err := repo.FindAll()
+	// A run cannot outlive the daemon that owned its client connection.
+	// Convert interrupted runs to ordinary verified deletes before admission.
+	for _, row := range rows {
+		if row.RuntimeKind == s.Runtime && row.Ephemeral {
+			if row.AttemptToken == "" || row.NativeID == "" {
+				return errors.New("ephemeral sandbox lacks native ownership")
+			}
+			if _, err := repo.BeginOperation(s.Runtime, row.RuntimeID(), "delete", nil); err != nil {
+				return err
+			}
+		}
+	}
+	ops, err := repo.Operations(s.Runtime)
 	if err != nil {
 		return err
 	}
@@ -47,7 +59,7 @@ func (s StartupRecovery) Run(ctx context.Context, lifecycle *Lifecycle, repo *da
 		s.Retry(op)
 	}
 	for _, row := range rows {
-		if row.RuntimeKind != s.Runtime || row.ExpiresAt == nil {
+		if row.RuntimeKind != s.Runtime || row.Ephemeral || row.ExpiresAt == nil {
 			continue
 		}
 		delay := row.ExpiresAt.Sub(s.Now())
@@ -76,7 +88,7 @@ func (s StartupRecovery) Run(ctx context.Context, lifecycle *Lifecycle, repo *da
 		if warm.Err() != nil {
 			break
 		}
-		if row.RuntimeKind != s.Runtime || row.ExpiresAt == nil || row.ExpiresAt.After(s.Now()) {
+		if row.RuntimeKind != s.Runtime || row.Ephemeral || row.ExpiresAt == nil || row.ExpiresAt.After(s.Now()) {
 			continue
 		}
 		id := row.RuntimeID()

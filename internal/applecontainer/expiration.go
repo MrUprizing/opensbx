@@ -67,7 +67,11 @@ func (c *Client) expireLocked(ctx context.Context, id string, e *expiration) {
 		c.scheduleDeadline(id, *row.ExpiresAt, row.ExpiresAt.Sub(c.now()))
 		return
 	}
-	if err := c.stopLocked(ctx, id); err != nil && !errors.Is(err, sandbox.ErrAlreadyStopped) && !errors.Is(err, sandbox.ErrNotFound) {
+	expire := c.stopLocked
+	if row.Ephemeral {
+		expire = c.removeLocked
+	}
+	if err := expire(ctx, id); err != nil && !errors.Is(err, sandbox.ErrAlreadyStopped) && !errors.Is(err, sandbox.ErrNotFound) {
 		log.Printf("Apple sandbox TTL stop failed for %s: %v", id, err)
 		c.scheduleDeadline(id, deadline, 30*time.Second)
 	}

@@ -17,6 +17,8 @@ type CreateOptions struct {
 	Env       []string
 }
 type RunOptions struct {
+	Ephemeral bool
+	ImageRef  string
 	Security  SecurityPolicy
 	ID        SandboxID
 	Image     PreparedImage
@@ -32,6 +34,7 @@ type Created struct {
 	URL   string
 }
 type Summary struct {
+	ImageRef      string
 	ID            SandboxID
 	Name          string
 	Image         ImageID

@@ -92,11 +92,12 @@ requests. See [security](security.md) for the exact REST/MCP fields and limitati
 
 ## Command-line reference
 
-The six shortcuts share handlers with their grouped forms:
+The shortcuts share handlers with their grouped forms:
 
 | Shortcut | Grouped form |
 | --- | --- |
 | `create IMAGE` | `sandbox create IMAGE` |
+| `run IMAGE -- PROGRAM ARGS...` | `sandbox run IMAGE -- PROGRAM ARGS...` |
 | `ls` | `sandbox list` |
 | `inspect TARGET` | `sandbox inspect TARGET` |
 | `exec TARGET -- PROGRAM ARGS...` | `command exec TARGET -- PROGRAM ARGS...` |
@@ -113,15 +114,88 @@ Use `opensbx --help`, `opensbx sandbox --help`, `opensbx exec --help` or
 The command tree, flag parser, help and completion are provided by Cobra. Commands
 are constructed fresh per invocation; shortcuts and group leaves share operation
 handlers, not separate implementations. Use `--long-option` or its documented
-single-letter shorthand (`-p`, `-e`, `-q`, `-d`, `-f`, `-h`). Repeatable ports/env
+single-letter shorthand (`-p`, `-e`, `-q`, `-d`, `-f`, `-i`, `-t`, `-h`). Repeatable ports/env
 use string arrays: commas in a value such as `--env VALUES=a,b` remain literal.
 Flags may precede or follow resource positionals until a literal `--`. Global
 management flags also work before the command (`opensbx --addr 127.0.0.1:18090 ls`).
-Exec requires `--`: everything after it belongs to the guest, including `--help`,
+Exec and run require `--`: everything after it belongs to the guest, including `--help`,
 leading dashes and empty arguments. Shell quoting remains your responsibility.
 Value-taking flags must have a value before the separator; a missing value is
 rejected before any HTTP request. Use `--option=--` for a literal separator value
 (for example, `--cwd=--`), or an explicitly quoted empty value when appropriate.
+
+### Diagnostics and terminal output
+
+`opensbx doctor --runtime docker` (or `--runtime container`) checks the host,
+local runtime, data directory, disk, catalog and legacy database location without
+creating files, pulling images or starting services. Use `--data-dir` and
+`--legacy-db` for non-default paths. Offline checks still run when the server
+is down. When reachable, doctor checks health and calls `GET /v1/capabilities`
+with the configured credentials to compare runtimes and report supported limits.
+`--json` returns `version`, `runtime`, `platform` and ordered `checks`, each
+with `name`, `status` (`pass`, `warning`, `fail`, `skipped`), `message` and
+optional `fix`. A failed check sets exit status 1; warnings alone do not.
+
+On a terminal, `ls`, `command list`, `sandbox stats`, `image list` and
+`image inspect` use tables. Set `NO_COLOR=1` to disable styling. Redirected
+output retains the existing formats, including tab-separated `ls` and image
+JSON. `--json` selects structured output even in a terminal. `ls -q` prints IDs.
+Only interactive `ls` requests original image references with `?display=true`;
+the `image` field continues to identify the resolved image.
+
+### Templates and one-off runs
+
+```sh
+opensbx template init                     # writes opensbx.yaml exclusively
+opensbx template validate opensbx.yaml    # offline
+opensbx image pull node:22-alpine
+opensbx run --template opensbx.yaml -- node --version
+opensbx run node:22-alpine --ttl 2m -- sh -c 'echo hello; exit 7'
+opensbx create --template opensbx.yaml --memory 512MiB -e NODE_ENV=test
+```
+
+Use one local YAML or JSON document (up to 1 MiB). Only `version: 1` and
+`image` are required. For example:
+
+```yaml
+version: 1
+image: node:22-alpine
+resources: {cpus: 2, memory: 1GiB}
+ttl: 30m
+env: {NODE_ENV: development}
+security: {network: none, read_only: true}
+```
+
+`resources` also accepts `pids` and `storage`; `security` also accepts
+`profile`, `drop_all_capabilities` and `no_new_privileges`. For networked
+workloads omit `network: none` and set e.g. `ports: ["3000/tcp"]`.
+The template is data: no shell evaluation, host variable substitution, or
+implicit image download. Use either a positional image or `--template PATH`.
+Explicit flags override template settings; `-e` merges by key and `-p` replaces
+the complete port list. The daemon always enforces its minimum profile and
+runtime capabilities.
+
+`run` streams stdout and stderr, then returns the guest exit status after
+removal. `--json` returns one `{exit_code, stdout, stderr}` object (UTF-8,
+8 MiB total). The daemon owns cleanup on errors, disconnect, TTL expiry and
+shutdown. After a crash it resumes verified removal at startup. A lost final
+response does not confirm success. A normal `create` sandbox instead stops on
+expiry. `run` does not support detached execution or retained command history.
+
+### Interactive sessions
+
+```sh
+opensbx exec -it "$SANDBOX_ID" -- sh
+opensbx run -it node:22-alpine -- sh
+printf 'hello\n' | opensbx exec -i "$SANDBOX_ID" -- cat
+```
+
+`-i` connects stdin; `-t` requests a pseudo-terminal with merged stdout/stderr
+and terminal resizing (80×24 if no local terminal). Use `-i` alone for binary
+pipes. These flags exclude `--json`, `--quiet` and `--detach`. With `-it`,
+Ctrl+C travels through the terminal to the guest. This direct session has no
+retained command ID, log replay or separate signal helper. Disconnecting from
+`exec` closes the attachment; it does not guarantee the guest process stopped.
 
 ### Sandbox lifecycle
 
@@ -264,8 +338,8 @@ and fails with the command ID and inspect instructions, without signaling the
 guest, emitting partial JSON or pretending Ctrl+C occurred. Use raw streaming for
 larger output, and attach early enough to avoid overrunning the runtime retention.
 The client independently bounds each **encoded NDJSON record to 1 MiB** for both
-logs and wait streams. Oversized/malformed records are observation errors. This is
-text output, not a binary terminal/PTY or interactive stdin transport.
+logs and wait streams. Oversized/malformed records are observation errors.
+For binary streams and PTYs see [interactive sessions](#interactive-sessions).
 
 Human metadata and diagnostics escape terminal controls (including ESC/OSC and
 invisible formatting), so hostile names/argv/URLs cannot execute terminal effects.
@@ -290,9 +364,27 @@ explicit `--input PATH`. Interactive terminal stdin is rejected with an actionab
 example rather than waiting indefinitely. Read returns exact unadorned text without
 adding a newline. Directory listings preserve newline/tab layout but visibly escape
 ESC/OSC and other harmful controls; `--json` retains the wrapper and original text
-for both read and list. This is not arbitrary binary transfer or recursive copying.
+for both read and list. Use [push and pull](#binary-files-and-directories) for
+binary data or recursive copying.
 Remove uses backend deletion semantics (directories may be removed recursively);
 review the guest path first.
+
+### Binary files and directories
+
+```sh
+opensbx file push "$SANDBOX_ID" ./project /tmp/project
+opensbx file pull "$SANDBOX_ID" /tmp/project ./project-copy
+```
+
+Use a clean absolute guest path and a **new** destination. A directory copies
+its contents to that exact destination. The local destination parent must
+exist. A guest needs `/bin/sh`, `tar` and ordinary Unix file utilities.
+The CLI reports progress on terminal stderr; `--json` returns a completion
+record. Only regular files and directories are supported. Links, path
+traversal, special files and conflicting entries fail. Transfers are bounded
+to 1 GiB (including tar overhead), 10,000 archive entries and 30 minutes.
+Allow temporary disk space for staging. The daemon shares 1 GiB of staging
+space across up to four simultaneous uploads.
 
 ### Completion
 
@@ -326,8 +418,8 @@ shell directive records and are an internal protocol, not stable CLI data output
 ## Images
 
 The `opensbx image` commands manage OpenSBX's shared local OCI catalog and need
-neither a running server nor a runtime. Existing list/inspect JSON remains
-unchanged; pull/import/export/remove retain their standalone syntax:
+neither a running server nor a runtime. Use `--json` or redirect list/inspect
+to retain the original JSON; pull/import/export/remove retain their standalone syntax:
 
 ```sh
 opensbx image pull node:22
@@ -382,7 +474,31 @@ runtime connections, SQLite locks, recovery and TTL management.
 The MCP server also exposes `opensbx://docs/quickstart` and
 `opensbx://docs/how-it-works` resources to connected clients.
 
-REST and MCP management request bodies are limited to **1 MiB** and must finish
+`POST /v1/runs` accepts `{"sandbox":{"image":"node:22"},"exec":{"command":"node","args":["--version"]}}`.
+It streams NDJSON records with `type: stdout|stderr` and base64 `data`, ending
+with `type: exit` and `exit_code` after cleanup, or `type: error` and `error`.
+MCP `sandbox_run` takes `image`, `command` and optional `args`, `cwd`, `env`,
+`ports`, `timeout`, `security` and `resources`, returning the bounded JSON result.
+
+Upgrade `GET /v1/sandboxes/{id}/terminal` or `GET /v1/runs/terminal` to WebSocket
+using the same Bearer header. Within 10 seconds send one text message such as
+`{"type":"start","interactive":true,"width":80,"height":24,"exec":{"command":"sh"}}`
+(1 MiB maximum). Include `sandbox` only for runs. Omit both dimensions for
+non-PTY. Send binary stdin in chunks up to 32 KiB, `{"type":"eof"}` to close
+input and `{"type":"resize","width":100,"height":30}` for size changes.
+Binary output starts with byte 1 (stdout) or 2 (stderr); the final text message
+uses the same exit/error format as runs.
+
+`PUT /v1/sandboxes/{id}/files/transfer?path=...` accepts `application/octet-stream`
+(optional `executable=true`) or `application/x-tar` under the separate binary
+limits above, with a 30-second idle read timeout. `GET` returns untrusted tar;
+require the `X-OpenSBX-Transfer-Status: complete` trailer and validate before
+publishing. MCP `file_push` takes `sandbox_id`, `path`, `format` (`binary`
+or `tar`) and `data_base64`. `file_pull` takes `sandbox_id`, `path` and returns
+base64 tar. MCP transfers have a 4 MiB decoded ceiling; the encoded request
+limit below further restricts uploads.
+
+REST and MCP JSON management request bodies are limited to **1 MiB** and must finish
 reading within **10 seconds** before dispatch. The limit includes JSON escaping
 and envelope fields, so `file write` may accept less than 1 MiB of text.
 Oversized bodies return HTTP 413; read

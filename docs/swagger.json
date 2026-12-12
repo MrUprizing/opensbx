@@ -9,6 +9,40 @@
     "host": "localhost:18089",
     "basePath": "/v1",
     "paths": {
+        "/capabilities": {
+            "get": {
+                "security": [
+                    {
+                        "ApiKeyAuth": []
+                    }
+                ],
+                "description": "Returns runtime, platform, security and availability details for diagnostics.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "system"
+                ],
+                "summary": "Runtime capabilities",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/models.CapabilitiesResponse"
+                        }
+                    },
+                    "503": {
+                        "description": "Service Unavailable",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    }
+                }
+            }
+        },
         "/health": {
             "get": {
                 "description": "Returns the health status of the API and its selected local runtime.",
@@ -214,6 +248,91 @@
                 }
             }
         },
+        "/runs": {
+            "post": {
+                "security": [
+                    {
+                        "ApiKeyAuth": []
+                    }
+                ],
+                "description": "Streams NDJSON stdout/stderr (base64 data), followed by exit after cleanup or error.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/x-ndjson"
+                ],
+                "tags": [
+                    "commands"
+                ],
+                "summary": "Run one command and remove its ephemeral sandbox",
+                "parameters": [
+                    {
+                        "description": "Sandbox creation options and guest command",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/models.RunRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/models.RunEvent"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.ErrorResponse"
+                        }
+                    },
+                    "408": {
+                        "description": "Request Timeout",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.ErrorResponse"
+                        }
+                    },
+                    "413": {
+                        "description": "Request Entity Too Large",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.ErrorResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.ErrorResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/runs/terminal": {
+            "get": {
+                "security": [
+                    {
+                        "ApiKeyAuth": []
+                    }
+                ],
+                "description": "Same terminal protocol, with a sandbox creation object in the first text message. Cleanup precedes exit.",
+                "tags": [
+                    "commands"
+                ],
+                "summary": "Open an ephemeral run over WebSocket",
+                "responses": {
+                    "101": {
+                        "description": "Switching Protocols",
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                }
+            }
+        },
         "/sandboxes": {
             "get": {
                 "security": [
@@ -229,6 +348,14 @@
                     "sandboxes"
                 ],
                 "summary": "List sandboxes",
+                "parameters": [
+                    {
+                        "type": "boolean",
+                        "description": "Include original image references",
+                        "name": "display",
+                        "in": "query"
+                    }
+                ],
                 "responses": {
                     "200": {
                         "description": "List of sandboxes",
@@ -1004,6 +1131,164 @@
                 }
             }
         },
+        "/sandboxes/{id}/files/transfer": {
+            "get": {
+                "security": [
+                    {
+                        "ApiKeyAuth": []
+                    }
+                ],
+                "description": "Require X-OpenSBX-Transfer-Status: complete trailer and validate untrusted archive entries before extraction.",
+                "produces": [
+                    "application/x-tar"
+                ],
+                "tags": [
+                    "files"
+                ],
+                "summary": "Download a guest file or directory as tar",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Sandbox ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Absolute guest source",
+                        "name": "path",
+                        "in": "query",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "file"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.ErrorResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.ErrorResponse"
+                        }
+                    },
+                    "408": {
+                        "description": "Request Timeout",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.ErrorResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.ErrorResponse"
+                        }
+                    }
+                }
+            },
+            "put": {
+                "security": [
+                    {
+                        "ApiKeyAuth": []
+                    }
+                ],
+                "consumes": [
+                    "application/octet-stream",
+                    "application/x-tar"
+                ],
+                "tags": [
+                    "files"
+                ],
+                "summary": "Upload a binary file or a directory archive to a new path",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Sandbox ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Absolute guest destination",
+                        "name": "path",
+                        "in": "query",
+                        "required": true
+                    },
+                    {
+                        "type": "boolean",
+                        "description": "Mark a raw file executable",
+                        "name": "executable",
+                        "in": "query"
+                    },
+                    {
+                        "description": "Raw bytes or tar (1 GiB maximum)",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                ],
+                "responses": {
+                    "204": {
+                        "description": "No Content"
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.ErrorResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.ErrorResponse"
+                        }
+                    },
+                    "408": {
+                        "description": "Request Timeout",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.ErrorResponse"
+                        }
+                    },
+                    "413": {
+                        "description": "Request Entity Too Large",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.ErrorResponse"
+                        }
+                    },
+                    "415": {
+                        "description": "Unsupported Media Type",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.ErrorResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.ErrorResponse"
+                        }
+                    },
+                    "503": {
+                        "description": "Service Unavailable",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.ErrorResponse"
+                        }
+                    }
+                }
+            }
+        },
         "/sandboxes/{id}/network": {
             "get": {
                 "security": [
@@ -1398,6 +1683,37 @@
                     }
                 }
             }
+        },
+        "/sandboxes/{id}/terminal": {
+            "get": {
+                "security": [
+                    {
+                        "ApiKeyAuth": []
+                    }
+                ],
+                "description": "First text message: TerminalRequest. Binary stdin; binary output prefixed with 1 (stdout) or 2 (stderr). Text resize, eof and final exit/error controls.",
+                "tags": [
+                    "commands"
+                ],
+                "summary": "Open a foreground session over WebSocket",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Sandbox ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "101": {
+                        "description": "Switching Protocols",
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                }
+            }
         }
     },
     "definitions": {
@@ -1411,6 +1727,80 @@
                 "message": {
                     "type": "string",
                     "example": "image is required"
+                }
+            }
+        },
+        "models.CapabilitiesResponse": {
+            "type": "object",
+            "properties": {
+                "availability": {
+                    "$ref": "#/definitions/models.CapabilityAvailability"
+                },
+                "platform": {
+                    "$ref": "#/definitions/models.CapabilityPlatform"
+                },
+                "profile": {
+                    "type": "string"
+                },
+                "runtime": {
+                    "type": "string"
+                },
+                "security": {
+                    "$ref": "#/definitions/models.CapabilitySecurity"
+                },
+                "version": {
+                    "type": "string"
+                }
+            }
+        },
+        "models.CapabilityAvailability": {
+            "type": "object",
+            "properties": {
+                "fractional_cpu": {
+                    "type": "boolean"
+                },
+                "pause": {
+                    "type": "boolean"
+                }
+            }
+        },
+        "models.CapabilityPlatform": {
+            "type": "object",
+            "properties": {
+                "architecture": {
+                    "type": "string"
+                },
+                "os": {
+                    "type": "string"
+                },
+                "variant": {
+                    "type": "string"
+                }
+            }
+        },
+        "models.CapabilitySecurity": {
+            "type": "object",
+            "properties": {
+                "bounded_tmp": {
+                    "type": "boolean"
+                },
+                "drop_all_capabilities": {
+                    "type": "boolean"
+                },
+                "network_none": {
+                    "type": "boolean"
+                },
+                "no_new_privileges": {
+                    "type": "boolean"
+                },
+                "pids": {
+                    "type": "boolean"
+                },
+                "read_only": {
+                    "type": "boolean"
+                },
+                "storage": {
+                    "type": "boolean"
                 }
             }
         },
@@ -1775,6 +2165,37 @@
                 },
                 "status": {
                     "type": "string"
+                }
+            }
+        },
+        "models.RunEvent": {
+            "type": "object",
+            "properties": {
+                "data": {
+                    "type": "array",
+                    "items": {
+                        "type": "integer"
+                    }
+                },
+                "error": {
+                    "type": "string"
+                },
+                "exit_code": {
+                    "type": "integer"
+                },
+                "type": {
+                    "type": "string"
+                }
+            }
+        },
+        "models.RunRequest": {
+            "type": "object",
+            "properties": {
+                "exec": {
+                    "$ref": "#/definitions/models.ExecCommandRequest"
+                },
+                "sandbox": {
+                    "$ref": "#/definitions/models.CreateSandboxRequest"
                 }
             }
         },

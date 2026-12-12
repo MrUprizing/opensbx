@@ -120,19 +120,37 @@ func newRoot(io streams, hooks ServerHooks, afterSeparator bool) *cobra.Command 
 	image := images.NewCommand(config.DefaultDataDir())
 	image.GroupID = "resources"
 	root.AddCommand(image)
+	templates := newTemplateCommand(io)
+	templates.GroupID = "resources"
+	root.AddCommand(templates, newDoctorCommand(io))
 	root.AddCommand(newDaemonCommand("start", hooks.Start, io), newDaemonCommand("stop", hooks.Stop, io), newCompletionCommand(root))
 	return root
 }
 
 func newLeaf(spec commandSpec, name string, io streams, afterSeparator bool) *cobra.Command {
+	creates := spec.name == "create" || spec.name == "run"
+	executes := spec.name == "exec" || spec.name == "run"
 	cmd := &cobra.Command{
 		Use: strings.TrimSpace(name + " " + spec.usage), Short: spec.description,
 		Annotations: map[string]string{"management": "true"},
 		Example:     leafExample(spec, name),
 		Args: func(cmd *cobra.Command, args []string) error {
-			if spec.name == "exec" {
-				if cmd.ArgsLenAtDash() != 1 || len(args) < 2 || args[1] == "" {
-					return errors.New("exec requires TARGET [options] -- PROGRAM ARGS...; flags need values before the separator")
+			if creates || executes {
+				n := len(args)
+				if executes {
+					n = cmd.ArgsLenAtDash()
+					if n < 0 || len(args) <= n || args[n] == "" {
+						return fmt.Errorf("%s requires %s; flags need values before the separator", name, spec.usage)
+					}
+				}
+				if creates && cmd.Flags().Changed("template") {
+					if n != 0 {
+						return errors.New("use either IMAGE or --template PATH, not both")
+					}
+					return nil
+				}
+				if n != 1 {
+					return fmt.Errorf("%s requires %s", name, spec.usage)
 				}
 				return nil
 			}
@@ -143,13 +161,29 @@ func newLeaf(spec commandSpec, name string, io streams, afterSeparator bool) *co
 	if spec.name == "create" {
 		cmd.Long = spec.description + " Defaults: 1 CPU, 1 GiB memory, 15-minute TTL. Limits: 4 CPUs and 8 GiB. Image pulls are explicit; no runtime/server is started by create."
 	}
-	if spec.name == "exec" {
+	if executes {
 		cmd.DisableFlagsInUseLine = true
-		cmd.Long = spec.description + " Foreground streams stdout/stderr and returns the confirmed guest exit code. --json captures at most 8 MiB total; --quiet requires --detach. Everything after literal -- is guest argv, not CLI flags."
+		cmd.Long = spec.description + " Foreground streams stdout/stderr and returns the confirmed guest exit code. --json captures at most 8 MiB total. Everything after literal -- is guest argv, not CLI flags."
+		if spec.name == "exec" {
+			cmd.Long += " --quiet requires --detach."
+		}
 	}
 	cmd.ValidArgsFunction = resourceCompletions(spec, afterSeparator)
 	cmd.RunE = func(cmd *cobra.Command, args []string) error {
-		if spec.name == "create" {
+		var program []string
+		if executes {
+			dash := cmd.ArgsLenAtDash()
+			program = args[dash:]
+			args = args[:dash]
+		}
+		if creates {
+			if cmd.Flags().Changed("template") {
+				image, err := applyTemplate(cmd, o.template, o)
+				if err != nil {
+					return err
+				}
+				args = []string{image}
+			}
 			if err := o.isolationFlags(cmd); err != nil {
 				return err
 			}
@@ -157,12 +191,6 @@ func newLeaf(spec commandSpec, name string, io streams, afterSeparator bool) *co
 		o.addr, _ = cmd.Flags().GetString("addr")
 		o.json, _ = cmd.Flags().GetBool("json")
 		o.quiet, _ = cmd.Flags().GetBool("quiet")
-		var program []string
-		if spec.name == "exec" {
-			dash := cmd.ArgsLenAtDash()
-			program = args[dash:]
-			args = args[:dash]
-		}
 		return runOperation(cmd.Context(), spec, args, program, o, io.in, io.out, io.stderr)
 	}
 	return cmd
@@ -174,7 +202,13 @@ func leafExample(spec commandSpec, name string) string {
 	case "create":
 		return "  opensbx " + path + " node:22 --port 3000 --ttl 15m --memory 1GiB --cpus 2"
 	case "exec":
-		return "  opensbx " + path + " TARGET -- node --version\n  opensbx " + path + " TARGET --detach --quiet -- node server.js"
+		return "  opensbx " + path + " TARGET -- node --version\n  opensbx " + path + " TARGET --detach --quiet -- node server.js\n  opensbx " + path + " -it TARGET -- sh"
+	case "run":
+		return "  opensbx " + path + " node:22-alpine -- node --version\n  opensbx " + path + " -it --template opensbx.yaml -- sh"
+	case "push":
+		return "  opensbx file push TARGET ./project /workspace"
+	case "pull":
+		return "  opensbx file pull TARGET /workspace/dist ./dist"
 	case "logs":
 		return "  opensbx " + path + " TARGET COMMAND_ID --follow"
 	case "renew":

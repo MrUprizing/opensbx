@@ -120,5 +120,9 @@ Use `opensbx inspect ID --json`, `GET /v1/sandboxes/{id}` or `sandbox_get`.
 older sandbox has no recorded policy. The policy is immutable across starts,
 restarts, renewals and daemon recovery. Create a new sandbox to change it.
 
-Management request bodies are limited to 1 MiB of encoded data and 10 seconds
-of reading. See [HTTP errors and streaming](usage.md#api-and-mcp).
+JSON management bodies are limited to 1 MiB of encoded data and 10 seconds
+of reading. Binary uploads have a separate authenticated endpoint, bounded
+staging and an idle read deadline. Treat raw tar responses as untrusted:
+the CLI rejects links and special entries, validates paths and stages downloads
+before publication. Raw PTY output can contain terminal controls. See
+[HTTP errors and streaming](usage.md#api-and-mcp).

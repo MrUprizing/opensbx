@@ -33,7 +33,7 @@ Standalone image CLI -> internal/images (no server/runtime required)
 - `internal/cli` constructs a fresh Cobra command tree per invocation, with native
   command groups, persistent/local pflag bindings, contextual help and completion
   generators/providers. Separate shortcut/group nodes share operation handlers.
-  Exec splits argv with ArgsLenAtDash and preserves every guest value after `--`.
+  Exec and run split argv with ArgsLenAtDash and preserve every guest value after `--`.
   It resolves names/unique ID prefixes
   once, renders human/JSON/quiet output and coordinates cancellable observations.
 - `internal/client` performs local HTTP operations without importing service,
@@ -45,9 +45,13 @@ Standalone image CLI -> internal/images (no server/runtime required)
   cannot implicitly retry a mutation on a stale reused connection. Lost mutation
   responses retain a sanitized underlying cause and report uncertain outcome
   rather than implying no work ran.
-- The daemon remains the sole owner of runtime connections, SQLite locks, recovery
-  and TTL. Management never starts a server or pulls an image implicitly. Root
+- The daemon owns runtime mutations, SQLite locks, recovery and TTL. `doctor`
+  can independently probe local runtime status with a bounded read-only check.
+  Management never starts a server or pulls an image implicitly. Root
   start/stop remain daemon operations; sandbox start/stop are HTTP resource operations.
+- `internal/template` parses versioned YAML or JSON locally. The CLI applies
+  explicit flag overrides before submitting the ordinary creation options.
+  The daemon enforces isolation and resource limits regardless of their source.
 - `internal/clicompat` only retains explicitly named legacy single-dash long flags
   using the Cobra tree's flag arity, never rewrites values/guest argv, and records
   output errors native help printers cannot return. A structural guard rejects a
@@ -66,6 +70,16 @@ Standalone image CLI -> internal/images (no server/runtime required)
   changing raw guest streams, file reads or JSON values. Directory layout retains
   newline/tab but cannot introduce terminal escape effects.
 - `internal/service` owns application policy and sandbox creation compensation.
+- `Service.Run` marks ownership ephemeral before native adoption. Completion,
+  stream cancellation, expiry and shutdown converge on the same verified
+  deletion path. Startup turns interrupted runs into durable delete intents
+  before admission; ordinary owners retain stop-only expiration. An exit event
+  follows successful cleanup, never just stream EOF.
+- Direct sessions carry binary streams and optional window changes. They bypass
+  retained text logs and never infer a guest PID. The API tracks upgraded
+  sockets separately from HTTP shutdown. Transfers use guest processes with
+  fixed positional arguments; `internal/transfer` repacks directory uploads
+  and extracts downloads under a private `os.Root` before publication.
 - `internal/sandbox` defines the interfaces implemented by the runtime adapters.
 - `internal/runtimeio` translates public IDs into native references and keeps
   adapter-specific persistence details out of the service.

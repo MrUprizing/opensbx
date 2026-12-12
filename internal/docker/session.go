@@ -1,0 +1,150 @@
+package docker
+
+import (
+	"context"
+	"errors"
+	"io"
+	"maps"
+	"slices"
+	"time"
+
+	"github.com/moby/moby/api/pkg/stdcopy"
+	moby "github.com/moby/moby/client"
+	"opensbx/internal/sandbox"
+)
+
+// Bind the exec to a verified owner while holding its lifecycle lock, but
+// don't hold the lock while the guest or a slow reader is running.
+func (c *Client) attachSession(ctx context.Context, id string, opts moby.ExecCreateOptions) (string, moby.ExecAttachResult, error) {
+	var empty moby.ExecAttachResult
+	unlock, err := c.lifecycle.Lock(ctx, id)
+	if err != nil {
+		return "", empty, err
+	}
+	defer unlock()
+	repo := c.repo.WithContext(ctx)
+	if err := repo.RequireIdle("docker", id); err != nil {
+		return "", empty, err
+	}
+	row, err := repo.FindByNativeID(id)
+	if err != nil {
+		return "", empty, err
+	}
+	info, err := c.cli.ContainerInspect(ctx, id, moby.ContainerInspectOptions{})
+	if err != nil {
+		return "", empty, wrapNotFound(err)
+	}
+	native := info.Container
+	if row == nil || native.ID != id || row.AttemptToken != "" && (native.Config == nil || native.Config.Labels[ownerLabel] != row.AttemptToken) {
+		return "", empty, sandbox.ErrNotFound
+	}
+	if native.State == nil || !native.State.Running || native.State.Paused {
+		return "", empty, sandbox.ErrNotRunning
+	}
+	if err := verifyOwnerSecurity(row, native); err != nil {
+		return "", empty, err
+	}
+	exec, err := c.cli.ExecCreate(ctx, id, opts)
+	if err != nil {
+		return "", empty, wrapNotFound(err)
+	}
+	attached, err := c.cli.ExecAttach(ctx, exec.ID, moby.ExecAttachOptions{TTY: opts.TTY, ConsoleSize: opts.ConsoleSize})
+	return exec.ID, attached, err
+}
+
+func (c *Client) Session(ctx context.Context, id string, req sandbox.ProcessRequest, session sandbox.Session) (int, error) {
+	in := session.Input
+	opts := moby.ExecCreateOptions{
+		AttachStdin: in != nil, AttachStdout: true, AttachStderr: true,
+		TTY:         session.Window.Width != 0,
+		ConsoleSize: moby.ConsoleSize{Height: uint(session.Window.Height), Width: uint(session.Window.Width)},
+		Cmd:         append([]string{req.Command}, req.Args...), WorkingDir: req.Cwd,
+	}
+	for _, k := range slices.Sorted(maps.Keys(req.Env)) {
+		opts.Env = append(opts.Env, k+"="+req.Env[k])
+	}
+	open, finish := context.WithTimeout(ctx, 30*time.Second)
+	execID, conn, err := c.attachSession(open, id, opts)
+	finish()
+	if err != nil {
+		return 0, err
+	}
+	defer conn.Close()
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	stop := context.AfterFunc(ctx, conn.Close)
+	defer stop()
+	if session.Resize != nil {
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case size, ok := <-session.Resize:
+					if !ok {
+						return
+					}
+					if _, err := c.cli.ExecResize(ctx, execID, moby.ExecResizeOptions{Width: uint(size.Width), Height: uint(size.Height)}); err != nil {
+						cancel(err)
+						return
+					}
+				}
+			}
+		}()
+		defer func() { cancel(nil); <-done }()
+	}
+	if in != nil {
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			if _, err := io.Copy(conn.Conn, in); err != nil {
+				return
+			}
+			if opts.TTY {
+				// A PTY has no half-close. Closing the attachment here also
+				// drops pending output; send canonical terminal EOF instead.
+				_, _ = conn.Conn.Write([]byte{4})
+			} else {
+				_ = conn.CloseWrite()
+			}
+		}()
+		defer func() {
+			_ = conn.Conn.Close()
+			_ = in.Close()
+			<-done
+		}()
+	}
+	if opts.TTY {
+		_, err = io.Copy(session.Out, conn.Reader)
+	} else {
+		_, err = stdcopy.StdCopy(session.Out, session.Err, conn.Reader)
+	}
+	if ctx.Err() != nil {
+		return 0, context.Cause(ctx)
+	}
+	if err != nil {
+		return 0, err
+	}
+	// The attach socket can close just before the engine publishes exit.
+	wait, end := context.WithTimeout(ctx, 5*time.Second)
+	defer end()
+	for {
+		status, err := c.cli.ExecInspect(wait, execID, moby.ExecInspectOptions{})
+		if err != nil {
+			return 0, err
+		}
+		if status.ID != execID || status.ContainerID != id {
+			return 0, errors.New("runtime: Docker returned a different exec identity")
+		}
+		if !status.Running {
+			return status.ExitCode, nil
+		}
+		select {
+		case <-wait.Done():
+			return 0, wait.Err()
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
+}

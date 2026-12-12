@@ -12,6 +12,7 @@ import (
 
 // listSandboxes handles GET /v1/sandboxes.
 // @Summary      List sandboxes
+// @Param        display query bool false "Include original image references"
 // @Description  List all sandboxes (running and stopped).
 // @Tags         sandboxes
 // @Produce      json
@@ -20,7 +21,7 @@ import (
 // @Security     ApiKeyAuth
 // @Router       /sandboxes [get]
 func (h *Handler) listSandboxes(c *gin.Context) {
-	items, err := h.app.List(c.Request.Context())
+	items, err := h.app.list(c.Request.Context(), c.Query("display") == "true")
 	if err != nil {
 		internalError(c, err)
 		return

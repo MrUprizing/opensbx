@@ -73,6 +73,9 @@ func (h *harness) mcpWorkflow(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, rejected.IsError)
 	var sb models.CreateSandboxResponse
+	var run models.RunResult
+	call("sandbox_run", map[string]any{"image": importedImage, "command": "sh", "args": []string{"-c", "printf demo; exit 3"}}, &run)
+	require.Equal(t, models.RunResult{ExitCode: 3, Stdout: "demo"}, run)
 	call("sandbox_create", map[string]any{"image": importedImage, "timeout": 300, "security": map[string]string{"network": "none"}}, &sb)
 	require.NoError(t, h.captureOwnership())
 	require.Contains(t, h.owned, sb.ID)
@@ -92,6 +95,11 @@ func (h *harness) mcpWorkflow(t *testing.T) {
 	var read models.FileReadResponse
 	call("file_read", map[string]any{"sandbox_id": sb.ID, "path": "/tmp/mcp.txt"}, &read)
 	require.Equal(t, sb.ID, read.Content)
+	call("file_push", map[string]any{"sandbox_id": sb.ID, "path": "/tmp/bin", "format": "binary", "data_base64": "AP8="}, nil)
+	var archive map[string]string
+	call("file_pull", map[string]any{"sandbox_id": sb.ID, "path": "/tmp/bin"}, &archive)
+	require.Equal(t, "tar", archive["format"])
+	require.NotEmpty(t, archive["data_base64"])
 	call("sandbox_delete", map[string]any{"id": sb.ID}, nil)
 	h.api(t, "GET", "/v1/sandboxes/"+sb.ID, nil, 404, nil)
 	states, err := h.inventory()

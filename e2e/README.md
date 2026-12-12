@@ -85,11 +85,12 @@ throughput. Run it separately from other native suites; see
 | ImagesPullExportImport | Missing image rejected, explicit pull/list/inspect, CLI export/remove/import/inspect, selected OCI manifest preserved |
 | IsolationPolicy | Constrained CLI creation, inspection, guest network, capabilities and mounts across restart; Docker also checks no-new-privileges, PID and tmpfs limits and daemon minimum after reopening SQLite |
 | CLITransportWorkflow | Real binary CLI authentication/create/exec/file operations, empty and large Unicode text, guest exit status, detached kill/wait, a >10-second silent `logs --follow`, API/MCP visibility of the CLI-owned resource, and two identical-argv commands where CLI signaling must terminate only the selected command |
+| DeveloperWorkflow | Authenticated doctor, offline template validation and overrides, ephemeral cleanup after nonzero exit and TTL, PTY, direct binary stdin, terminal size, and 1.5 MB file and directory round-trips including an empty directory and executable bits |
 | SandboxCommandsFilesDomainAndLifecycle | Actual running resource and public/native identities, inventory/network/stats, stdout/stderr/exit code, log streaming, kill, file CRUD, app URL, stop/start/restart and file persistence; Docker pause/resume or Apple unsupported response |
 | ExpirationRenewal | Sandbox survives the superseded deadline, then really stops after the renewed deadline; native state confirms the stop |
 | ConcurrentSandboxOperations | Three real sandboxes receive overlapping renew-expiration and exec requests, then each must stay running and return its own successful command result |
-| MCPOverHTTP | SDK initialization and tool discovery, sandbox creation, command execution/logs, file write/read, deletion through authenticated streamable HTTP |
-| AbruptProcessRecovery | SIGKILL the OpenSBX process while a sandbox and command are live, restart against the same DB, verify native identity, files and command history, then stop and delete it through the recovered API |
+| MCPOverHTTP | SDK initialization and tool discovery, sandbox creation, disposable runs, command execution/logs, text and base64 file transfers, deletion through authenticated streamable HTTP |
+| AbruptProcessRecovery | Disconnect from a live run and verify removal. SIGKILL the daemon during another run, restart against the same DB, verify ephemeral cleanup and persistent sandbox identity, files and command history, then stop and delete the persistent sandbox |
 | AbruptExpirationRecovery | SIGKILL the process while a short-TTL sandbox is live, wait past its persisted deadline, restart, then verify the listener remains available while same-process background recovery stops the exact owned resource and clears its deadline |
 | ShutdownAndPersistence | SIGTERM exits within budget and stops the native sandbox, restart using the same DB preserves identity/history/files, API deletion clears state |
 

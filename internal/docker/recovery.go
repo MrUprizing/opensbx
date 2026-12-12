@@ -249,6 +249,9 @@ func (c *Client) stopForShutdown(ctx context.Context, id string) error {
 	if err != nil || row == nil {
 		return err
 	}
+	if row.Ephemeral {
+		return c.removeLocked(ctx, id)
+	}
 	err = c.stopLocked(ctx, id)
 	if errors.Is(err, sandbox.ErrAlreadyStopped) || errors.Is(err, sandbox.ErrNotFound) {
 		return nil

@@ -9,6 +9,8 @@ type Output struct {
 	Err    error
 }
 
+func (o *Output) Unwrap() io.Writer { return o.Writer }
+
 func (w *Output) Write(p []byte) (int, error) {
 	if w.Err != nil {
 		return 0, w.Err

@@ -34,6 +34,7 @@ func TestEndToEnd(t *testing.T) {
 		{"ImagesPullExportImport", h.images},
 		{"IsolationPolicy", h.isolationPolicy},
 		{"CLITransportWorkflow", h.cliWorkflow},
+		{"DeveloperWorkflow", h.developerWorkflow},
 		{"SandboxCommandsFilesDomainAndLifecycle", h.sandboxWorkflow},
 		{"ExpirationRenewal", h.expiration},
 		{"ConcurrentSandboxOperations", h.concurrentOperations},
@@ -548,6 +549,14 @@ func (h *harness) abruptRecovery(t *testing.T) {
 	h.api(t, "PUT", file, models.FileWriteRequest{Content: sb.ID}, 200, nil)
 	command := h.command(t, sb.ID, "sleep", "300")
 	require.NotEmpty(t, command.ID)
+	disconnected, stream := h.openRun(t, 300)
+	require.NoError(t, stream.Body.Close())
+	require.Eventually(t, func() bool {
+		states, err := h.inventory()
+		_, present := states[disconnected]
+		return err == nil && !present
+	}, 30*time.Second, 250*time.Millisecond, "disconnect must remove an ephemeral sandbox")
+	interrupted, _ := h.openRun(t, 300)
 	require.NoError(t, h.crash(), "simulate an ungraceful server process failure")
 
 	// The native backend survives an OpenSBX process crash. A fresh process must
@@ -556,6 +565,7 @@ func (h *harness) abruptRecovery(t *testing.T) {
 	states, err := h.inventory()
 	require.NoError(t, err)
 	require.Equal(t, "running", states[h.owned[sb.ID]], "crash recovery must keep the existing sandbox identity manageable")
+	require.NotContains(t, states, interrupted, "crash recovery must delete the interrupted run")
 	detail := h.inspect(t, sb.ID)
 	require.True(t, detail.Running)
 	var read models.FileReadResponse

@@ -1,0 +1,32 @@
+package models
+
+// CapabilitiesResponse is the public, non-secret runtime diagnostics contract.
+type CapabilitiesResponse struct {
+	Runtime      string                 `json:"runtime"`
+	Version      string                 `json:"version"`
+	Platform     CapabilityPlatform     `json:"platform"`
+	Profile      string                 `json:"profile"`
+	Security     CapabilitySecurity     `json:"security"`
+	Availability CapabilityAvailability `json:"availability"`
+}
+
+type CapabilityPlatform struct {
+	OS           string `json:"os"`
+	Architecture string `json:"architecture"`
+	Variant      string `json:"variant,omitempty"`
+}
+
+type CapabilitySecurity struct {
+	NetworkNone         bool `json:"network_none"`
+	ReadOnly            bool `json:"read_only"`
+	DropAllCapabilities bool `json:"drop_all_capabilities"`
+	NoNewPrivileges     bool `json:"no_new_privileges"`
+	PIDs                bool `json:"pids"`
+	Storage             bool `json:"storage"`
+	BoundedTmp          bool `json:"bounded_tmp"`
+}
+
+type CapabilityAvailability struct {
+	Pause         bool `json:"pause"`
+	FractionalCPU bool `json:"fractional_cpu"`
+}

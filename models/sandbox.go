@@ -57,6 +57,7 @@ type CreateSandboxResponse struct {
 
 // SandboxSummary is a concise view of a sandbox for list endpoints.
 type SandboxSummary struct {
+	ImageRef  string     `json:"image_ref,omitempty"`
 	ID        string     `json:"id"`
 	Name      string     `json:"name"`
 	Image     string     `json:"image"`

@@ -186,6 +186,10 @@ func (c *Client) Remove(ctx context.Context, id string) error {
 		return lockErr
 	}
 	defer unlock()
+	return c.removeLocked(ctx, id)
+}
+
+func (c *Client) removeLocked(ctx context.Context, id string) error {
 	op, err := c.repo.BeginOperation("docker", id, "delete", nil)
 	if err != nil {
 		return err

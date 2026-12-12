@@ -40,6 +40,9 @@ func command(ctx context.Context, c *client.Client, action, id string, pos, prog
 		if err := c.Request(ctx, "GET", base, nil, &value); err != nil {
 			return err
 		}
+		if !o.json && terminaltext.IsTTY(out) {
+			return commandTable(out, value.Commands)
+		}
 		return output(out, value, o.json)
 	}
 	commandID := pos[1]

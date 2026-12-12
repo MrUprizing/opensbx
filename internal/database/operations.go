@@ -151,6 +151,9 @@ func (r *Repository) BeginOperation(runtime, native, kind string, deadline *time
 		if row.RuntimeKind != "" && row.RuntimeKind != runtime {
 			return fmt.Errorf("sandbox runtime mismatch")
 		}
+		if row.Ephemeral && kind != "delete" {
+			return fmt.Errorf("%w: cannot change the lifecycle of an ephemeral run", sandbox.ErrInvalidInput)
+		}
 		pending, err := repo.Pending(runtime, native)
 		if err != nil {
 			return err
@@ -280,6 +283,9 @@ func (r *Repository) SetDeadline(id, runtime string, deadline *time.Time) error 
 		}
 		if row.RuntimeKind != "" && row.RuntimeKind != runtime {
 			return fmt.Errorf("sandbox runtime mismatch")
+		}
+		if row.Ephemeral {
+			return fmt.Errorf("%w: cannot renew an ephemeral run", sandbox.ErrInvalidInput)
 		}
 		op, err := repo.Pending(runtime, id)
 		if err != nil {

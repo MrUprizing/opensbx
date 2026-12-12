@@ -9,6 +9,54 @@ definitions:
         example: image is required
         type: string
     type: object
+  models.CapabilitiesResponse:
+    properties:
+      availability:
+        $ref: '#/definitions/models.CapabilityAvailability'
+      platform:
+        $ref: '#/definitions/models.CapabilityPlatform'
+      profile:
+        type: string
+      runtime:
+        type: string
+      security:
+        $ref: '#/definitions/models.CapabilitySecurity'
+      version:
+        type: string
+    type: object
+  models.CapabilityAvailability:
+    properties:
+      fractional_cpu:
+        type: boolean
+      pause:
+        type: boolean
+    type: object
+  models.CapabilityPlatform:
+    properties:
+      architecture:
+        type: string
+      os:
+        type: string
+      variant:
+        type: string
+    type: object
+  models.CapabilitySecurity:
+    properties:
+      bounded_tmp:
+        type: boolean
+      drop_all_capabilities:
+        type: boolean
+      network_none:
+        type: boolean
+      no_new_privileges:
+        type: boolean
+      pids:
+        type: boolean
+      read_only:
+        type: boolean
+      storage:
+        type: boolean
+    type: object
   models.CommandDetail:
     properties:
       args:
@@ -261,6 +309,26 @@ definitions:
       status:
         type: string
     type: object
+  models.RunEvent:
+    properties:
+      data:
+        items:
+          type: integer
+        type: array
+      error:
+        type: string
+      exit_code:
+        type: integer
+      type:
+        type: string
+    type: object
+  models.RunRequest:
+    properties:
+      exec:
+        $ref: '#/definitions/models.ExecCommandRequest'
+      sandbox:
+        $ref: '#/definitions/models.CreateSandboxRequest'
+    type: object
   models.SandboxDetail:
     properties:
       expires_at:
@@ -357,6 +425,28 @@ info:
   title: Opensbx API
   version: "1.0"
 paths:
+  /capabilities:
+    get:
+      description: Returns runtime, platform, security and availability details for
+        diagnostics.
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/models.CapabilitiesResponse'
+        "503":
+          description: Service Unavailable
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+      security:
+      - ApiKeyAuth: []
+      summary: Runtime capabilities
+      tags:
+      - system
   /health:
     get:
       description: Returns the health status of the API and its selected local runtime.
@@ -491,9 +581,69 @@ paths:
       summary: Pull an OCI image
       tags:
       - images
+  /runs:
+    post:
+      consumes:
+      - application/json
+      description: Streams NDJSON stdout/stderr (base64 data), followed by exit after
+        cleanup or error.
+      parameters:
+      - description: Sandbox creation options and guest command
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/models.RunRequest'
+      produces:
+      - application/x-ndjson
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/models.RunEvent'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/internal_api.ErrorResponse'
+        "408":
+          description: Request Timeout
+          schema:
+            $ref: '#/definitions/internal_api.ErrorResponse'
+        "413":
+          description: Request Entity Too Large
+          schema:
+            $ref: '#/definitions/internal_api.ErrorResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/internal_api.ErrorResponse'
+      security:
+      - ApiKeyAuth: []
+      summary: Run one command and remove its ephemeral sandbox
+      tags:
+      - commands
+  /runs/terminal:
+    get:
+      description: Same terminal protocol, with a sandbox creation object in the first
+        text message. Cleanup precedes exit.
+      responses:
+        "101":
+          description: Switching Protocols
+          schema:
+            type: string
+      security:
+      - ApiKeyAuth: []
+      summary: Open an ephemeral run over WebSocket
+      tags:
+      - commands
   /sandboxes:
     get:
       description: List all sandboxes (running and stopped).
+      parameters:
+      - description: Include original image references
+        in: query
+        name: display
+        type: boolean
       produces:
       - application/json
       responses:
@@ -965,6 +1115,110 @@ paths:
       summary: List a directory
       tags:
       - files
+  /sandboxes/{id}/files/transfer:
+    get:
+      description: 'Require X-OpenSBX-Transfer-Status: complete trailer and validate
+        untrusted archive entries before extraction.'
+      parameters:
+      - description: Sandbox ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: Absolute guest source
+        in: query
+        name: path
+        required: true
+        type: string
+      produces:
+      - application/x-tar
+      responses:
+        "200":
+          description: OK
+          schema:
+            type: file
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/internal_api.ErrorResponse'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/internal_api.ErrorResponse'
+        "408":
+          description: Request Timeout
+          schema:
+            $ref: '#/definitions/internal_api.ErrorResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/internal_api.ErrorResponse'
+      security:
+      - ApiKeyAuth: []
+      summary: Download a guest file or directory as tar
+      tags:
+      - files
+    put:
+      consumes:
+      - application/octet-stream
+      - application/x-tar
+      parameters:
+      - description: Sandbox ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: Absolute guest destination
+        in: query
+        name: path
+        required: true
+        type: string
+      - description: Mark a raw file executable
+        in: query
+        name: executable
+        type: boolean
+      - description: Raw bytes or tar (1 GiB maximum)
+        in: body
+        name: body
+        required: true
+        schema:
+          type: string
+      responses:
+        "204":
+          description: No Content
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/internal_api.ErrorResponse'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/internal_api.ErrorResponse'
+        "408":
+          description: Request Timeout
+          schema:
+            $ref: '#/definitions/internal_api.ErrorResponse'
+        "413":
+          description: Request Entity Too Large
+          schema:
+            $ref: '#/definitions/internal_api.ErrorResponse'
+        "415":
+          description: Unsupported Media Type
+          schema:
+            $ref: '#/definitions/internal_api.ErrorResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/internal_api.ErrorResponse'
+        "503":
+          description: Service Unavailable
+          schema:
+            $ref: '#/definitions/internal_api.ErrorResponse'
+      security:
+      - ApiKeyAuth: []
+      summary: Upload a binary file or a directory archive to a new path
+      tags:
+      - files
   /sandboxes/{id}/network:
     get:
       description: Returns the selected main proxy port and current container-to-host
@@ -1218,6 +1472,27 @@ paths:
       summary: Stop a sandbox
       tags:
       - sandboxes
+  /sandboxes/{id}/terminal:
+    get:
+      description: 'First text message: TerminalRequest. Binary stdin; binary output
+        prefixed with 1 (stdout) or 2 (stderr). Text resize, eof and final exit/error
+        controls.'
+      parameters:
+      - description: Sandbox ID
+        in: path
+        name: id
+        required: true
+        type: string
+      responses:
+        "101":
+          description: Switching Protocols
+          schema:
+            type: string
+      security:
+      - ApiKeyAuth: []
+      summary: Open a foreground session over WebSocket
+      tags:
+      - commands
   /sandboxes/secure:
     post:
       consumes:

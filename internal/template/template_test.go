@@ -1,0 +1,95 @@
+package template
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+)
+
+func TestParseMinimalYAMLAndJSON(t *testing.T) {
+	yaml := []byte("version: 1\nimage: node:22-alpine\n")
+	value, err := Parse(yaml)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if value.Version != 1 || value.Image != "node:22-alpine" || value.Resources != nil || value.Security != nil || value.Ports != nil || value.Env != nil || value.TTL != nil {
+		t.Fatalf("unexpected minimal parse: %+v", value)
+	}
+	jsonData := []byte(`{"version":1,"image":"node:22-alpine"}`)
+	if _, err := Parse(jsonData); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestDefaultIsSafeAndValid(t *testing.T) {
+	data, err := MarshalDefault()
+	if err != nil {
+		t.Fatal(err)
+	}
+	value, err := Parse(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if value.Version != 1 || value.Image != "node:22-alpine" {
+		t.Fatalf("unexpected starter: %+v", value)
+	}
+	if value.Resources == nil || value.Resources.CPUs == nil || *value.Resources.CPUs != 2 || value.Resources.Memory == nil || *value.Resources.Memory != "1GiB" {
+		t.Fatalf("starter resources differ: %+v", value.Resources)
+	}
+	if value.TTL == nil || *value.TTL != "30m" || value.Env["NODE_ENV"] != "development" {
+		t.Fatalf("starter config differs: %+v", value)
+	}
+	if value.Ports != nil || value.Security != nil || value.Resources.PIDs != nil || value.Resources.Storage != nil {
+		t.Fatalf("starter contains unsafe or implicit settings: %+v", value)
+	}
+}
+
+func TestParseRejectsInvalidFields(t *testing.T) {
+	cases := map[string]string{
+		"legacy version field": `schema_version: 1` + "\nimage: node:22-alpine\n",
+		"unsupported version":  `version: 2` + "\nimage: node:22-alpine\n",
+		"fractional version":   "version: 1.5\nimage: local\n",
+		"fractional pids":      "version: 1\nimage: local\nresources: {pids: 23.1}\n",
+		"alias":                "version: 1\nimage: &ref local\nenv: {VAR: *ref}\n",
+		"missing version":      "image: node:22-alpine\n",
+		"missing image":        "version: 1\n",
+		"unknown field":        "version: 1\nimage: node:22-alpine\nunknown: true\n",
+		"duplicate field":      "version: 1\nimage: node:22-alpine\nimage: other\n",
+		"multiple documents":   "version: 1\nimage: node:22-alpine\n---\nversion: 1\nimage: x\n",
+		"invalid cpu":          "version: 1\nimage: node:22-alpine\nresources:\n  cpus: 5\n",
+		"invalid env key":      "version: 1\nimage: node:22-alpine\nenv:\n  'BAD KEY': value\n",
+		"null resources":       "version: 1\nimage: node:22-alpine\nresources: null\n",
+	}
+	for name, input := range cases {
+		t.Run(name, func(t *testing.T) {
+			if _, err := Parse([]byte(input)); err == nil {
+				t.Fatal("expected invalid template error")
+			}
+		})
+	}
+}
+
+func TestParseRejectsDuplicateJSONKeys(t *testing.T) {
+	input := `{"version":1,"image":"node:22-alpine","image":"other"}`
+	if _, err := Parse([]byte(input)); err == nil {
+		t.Fatal("expected duplicate key error")
+	}
+}
+
+func TestParseEnforcesSizeLimit(t *testing.T) {
+	input := "version: 1\nimage: node:22-alpine\n# " + strings.Repeat("x", MaxBytes)
+	if _, err := Parse([]byte(input)); err == nil {
+		t.Fatal("expected size limit error")
+	}
+}
+
+func TestJSONMarshallingUsesVersionField(t *testing.T) {
+	value := Template{Version: 1, Image: "node:22-alpine"}
+	data, err := json.Marshal(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(data) != `{"version":1,"image":"node:22-alpine"}` {
+		t.Fatalf("unexpected JSON: %s", data)
+	}
+}

@@ -43,6 +43,8 @@ func addMCPTools(server *mcp.Server, d *facade) {
 	addMCPSandboxTools(server, d)
 	addMCPCommandTools(server, d)
 	addMCPFileTools(server, d)
+	addMCPRunTool(server, d)
+	addMCPTransferTools(server, d)
 	addMCPImageTools(server, d)
 }
 

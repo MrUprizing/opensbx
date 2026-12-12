@@ -156,6 +156,7 @@ func (c *Client) Create(ctx context.Context, req runtimeio.CreateSandboxRequest)
 			row.Port = ports[0]
 		}
 		row.Security = &req.Security
+		row.Ephemeral, row.ImageRef = req.Ephemeral, req.ImageRef
 		if err := c.repo.CommitCreation(op, row, runtimeio.AwaitAdoption(ctx)); err != nil {
 			rollbackErr := c.rollback(id)
 			if rollbackErr == nil {

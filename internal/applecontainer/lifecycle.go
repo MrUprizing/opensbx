@@ -142,6 +142,10 @@ func (c *Client) Remove(ctx context.Context, id string) error {
 		return lockErr
 	}
 	defer unlock()
+	return c.removeLocked(ctx, id)
+}
+
+func (c *Client) removeLocked(ctx context.Context, id string) error {
 	if _, err := c.owned(id); err != nil {
 		return err
 	}

@@ -152,6 +152,7 @@ func (c *Client) Create(ctx context.Context, req runtimeio.CreateSandboxRequest)
 
 	// A successful create must have durable ownership metadata.
 	if err := c.repo.CommitCreation(op, database.Sandbox{
+		Ephemeral: req.Ephemeral, ImageRef: req.ImageRef,
 		Security:    &req.Security,
 		ID:          sandbox.CreationID(ctx, result.ID),
 		NativeID:    result.ID,

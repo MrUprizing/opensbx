@@ -46,13 +46,22 @@ func duration(seconds int) (time.Duration, error) {
 	return time.Duration(seconds) * time.Second, nil
 }
 func (f *facade) Create(ctx context.Context, req models.CreateSandboxRequest) (models.CreateSandboxResponse, error) {
+	opts, err := creationOptions(req)
+	if err != nil {
+		return models.CreateSandboxResponse{}, err
+	}
+	x, err := f.app.Create(ctx, opts)
+	return models.CreateSandboxResponse{ID: string(x.ID), Name: x.Name, Ports: sandbox.PortStrings(x.Ports), URL: x.URL}, err
+}
+
+func creationOptions(req models.CreateSandboxRequest) (sandbox.CreateOptions, error) {
 	ports, err := sandbox.ParsePorts(req.Ports)
 	if err != nil {
-		return models.CreateSandboxResponse{}, fmt.Errorf("%w: %v", sandbox.ErrInvalidInput, err)
+		return sandbox.CreateOptions{}, fmt.Errorf("%w: %v", sandbox.ErrInvalidInput, err)
 	}
 	timeout, err := duration(req.Timeout)
 	if err != nil {
-		return models.CreateSandboxResponse{}, err
+		return sandbox.CreateOptions{}, err
 	}
 	resources := sandbox.ResourceLimits{}
 	var security sandbox.SecurityOptions
@@ -63,20 +72,26 @@ func (f *facade) Create(ctx context.Context, req models.CreateSandboxRequest) (m
 		resources = sandbox.ResourceLimits{MemoryMB: req.Resources.Memory, CPUs: req.Resources.CPUs}
 		security.PIDs, security.StorageMiB = req.Resources.PIDs, req.Resources.StorageMiB
 	}
-	x, err := f.app.Create(ctx, sandbox.CreateOptions{Security: security, Image: req.Image, Ports: ports, Timeout: timeout, Resources: resources, Env: req.Env})
-	return models.CreateSandboxResponse{ID: string(x.ID), Name: x.Name, Ports: sandbox.PortStrings(x.Ports), URL: x.URL}, err
+	return sandbox.CreateOptions{Security: security, Image: req.Image, Ports: ports, Timeout: timeout, Resources: resources, Env: req.Env}, nil
 }
 func summary(x sandbox.Summary) models.SandboxSummary {
 	return models.SandboxSummary{ID: string(x.ID), Name: x.Name, Image: string(x.Image), Status: x.Status, State: x.State, Ports: sandbox.PortStrings(x.Ports), ExpiresAt: x.ExpiresAt, URL: x.URL}
 }
 func (f *facade) List(ctx context.Context) ([]models.SandboxSummary, error) {
+	return f.list(ctx, false)
+}
+func (f *facade) list(ctx context.Context, display bool) ([]models.SandboxSummary, error) {
 	items, err := f.app.List(ctx)
 	if err != nil {
 		return nil, err
 	}
 	out := make([]models.SandboxSummary, 0, len(items))
 	for _, item := range items {
-		out = append(out, summary(item))
+		row := summary(item)
+		if display {
+			row.ImageRef = item.ImageRef
+		}
+		out = append(out, row)
 	}
 	return out, nil
 }

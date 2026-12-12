@@ -131,7 +131,11 @@ func (c *Client) expireLocked(ctx context.Context, id string, entry *timerEntry)
 		c.scheduleDeadline(id, *row.ExpiresAt, time.Until(*row.ExpiresAt))
 		return
 	}
-	if err := c.stopLocked(ctx, id); err != nil && !errors.Is(err, sandbox.ErrAlreadyStopped) && !errors.Is(err, sandbox.ErrNotFound) {
+	expire := c.stopLocked
+	if row.Ephemeral {
+		expire = c.removeLocked
+	}
+	if err := expire(ctx, id); err != nil && !errors.Is(err, sandbox.ErrAlreadyStopped) && !errors.Is(err, sandbox.ErrNotFound) {
 		log.Printf("docker sandbox TTL stop failed for %s: %v", id, err)
 		c.scheduleDeadline(id, entry.expiresAt, 30*time.Second)
 		return

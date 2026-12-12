@@ -47,8 +47,11 @@ opensbx stop
 ```
 
 Image pulls are explicit; images already cached by the runtime are not imported
-automatically. The six everyday commands are `create`, `ls`, `inspect`, `exec`,
-`logs` and `rm`; `sandbox`, `command`, `file` and `image` expose the full groups.
+automatically. Use `opensbx doctor` to check local prerequisites and server access.
+For a one-off command, `opensbx run node:22 -- node --version` removes its sandbox
+after execution. Use `opensbx run -it node:22 -- sh` for an interactive shell.
+See [templates and one-off runs](docs/usage.md#templates-and-one-off-runs) and
+[binary files and directories](docs/usage.md#binary-files-and-directories).
 Use `opensbx help exec` for options. Management never auto-starts the server.
 `opensbx stop` stops the daemon; `opensbx sandbox stop TARGET` stops one sandbox.
 The CLI uses Cobra for command discovery, contextual help, interspersed flags and

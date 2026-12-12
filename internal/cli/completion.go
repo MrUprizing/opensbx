@@ -68,7 +68,10 @@ func fixedCompletions(values ...string) func(*cobra.Command, []string, string) (
 func resourceCompletions(spec commandSpec, afterSeparator bool) func(*cobra.Command, []string, string) ([]string, cobra.ShellCompDirective) {
 	return func(cmd *cobra.Command, args []string, prefix string) ([]string, cobra.ShellCompDirective) {
 		directive := cobra.ShellCompDirectiveNoFileComp
-		if afterSeparator || len(args) != 0 || spec.min == 0 || spec.name == "create" {
+		if !afterSeparator && (spec.name == "push" && len(args) == 1 || spec.name == "pull" && len(args) == 2) {
+			return nil, cobra.ShellCompDirectiveDefault
+		}
+		if afterSeparator || len(args) != 0 || spec.min == 0 || spec.name == "create" || spec.name == "run" {
 			return nil, directive
 		}
 		addr, _ := cmd.Flags().GetString("addr")

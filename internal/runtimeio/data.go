@@ -13,6 +13,8 @@ type ResourceLimits struct {
 	CPUs   float64
 }
 type CreateSandboxRequest struct {
+	Ephemeral bool
+	ImageRef  string
 	Security  sandbox.SecurityPolicy
 	Image     string
 	Ports     []string

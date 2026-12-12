@@ -68,7 +68,11 @@ func (a *Adapter) Create(ctx context.Context, opts sandbox.RunOptions) (sandbox.
 	}
 	ctx = sandbox.WithCreationImage(sandbox.WithCreationID(ctx, opts.ID), image.identity.Root)
 	ctx = context.WithValue(ctx, adoptionKey{}, true)
-	result, err := a.engine.Create(ctx, CreateSandboxRequest{Security: opts.Security, Image: image.ref, Ports: sandbox.PortStrings(opts.Ports), Timeout: int(opts.Timeout / time.Second), Resources: &ResourceLimits{Memory: opts.Resources.MemoryMB, CPUs: opts.Resources.CPUs}, Env: opts.Env})
+	result, err := a.engine.Create(ctx, CreateSandboxRequest{
+		Ephemeral: opts.Ephemeral, ImageRef: opts.ImageRef,
+		Security: opts.Security, Image: image.ref, Ports: sandbox.PortStrings(opts.Ports),
+		Timeout: int(opts.Timeout / time.Second), Resources: &ResourceLimits{Memory: opts.Resources.MemoryMB, CPUs: opts.Resources.CPUs}, Env: opts.Env,
+	})
 	if err != nil {
 		return nil, err
 	}

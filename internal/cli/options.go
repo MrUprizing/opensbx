@@ -13,6 +13,8 @@ import (
 )
 
 type options struct {
+	template                                    string
+	interactive, tty                            bool
 	addr, ttl, memory, cpus, cwd, input, signal string
 	json, quiet, detach, follow                 bool
 	ports, env                                  []string
@@ -23,10 +25,13 @@ type options struct {
 func bindOptions(cmd *cobra.Command, spec commandSpec) *options {
 	o := &options{}
 	fs := cmd.Flags()
-	if spec.name == "create" || spec.name == "renew" {
+	creates := spec.name == "create" || spec.name == "run"
+	if creates || spec.name == "renew" {
 		fs.StringVar(&o.ttl, "ttl", "", "TTL duration in whole seconds, e.g. 15m")
 	}
-	if spec.name == "create" {
+	if creates {
+		fs.StringVar(&o.template, "template", "", "Create from a local version 1 YAML or JSON template instead of IMAGE")
+		_ = cmd.MarkFlagFilename("template", "yaml", "yml", "json")
 		fs.StringVar(&o.security.Profile, "profile", "", "Isolation: compatible or restricted (defaults to server minimum)")
 		fs.StringVar(&o.security.Network, "network", "", "Networking: default or none (no published ports)")
 		fs.Bool("read-only", false, "Mount the root filesystem read-only")
@@ -40,11 +45,15 @@ func bindOptions(cmd *cobra.Command, spec commandSpec) *options {
 		fs.StringVar(&o.memory, "memory", "", "Memory with explicit units: MiB/GiB or MB/GB; whole MiB required")
 		fs.StringVar(&o.cpus, "cpus", "", "Fractional CPU limit (0 through 4; 0 uses backend default)")
 	}
-	if spec.name == "create" || spec.name == "exec" {
+	if creates || spec.name == "exec" {
 		fs.StringArrayVarP(&o.env, "env", "e", nil, "Environment KEY=VALUE, repeatable (commas are literal)")
 	}
 	if spec.name == "exec" {
 		fs.BoolVarP(&o.detach, "detach", "d", false, "Return command ID immediately")
+	}
+	if spec.name == "exec" || spec.name == "run" {
+		fs.BoolVarP(&o.interactive, "interactive", "i", false, "Connect stdin to the guest")
+		fs.BoolVarP(&o.tty, "tty", "t", false, "Allocate a pseudo-terminal (merges stderr into stdout)")
 		fs.StringVar(&o.cwd, "cwd", "", "Guest working directory")
 	}
 	if spec.name == "logs" {
@@ -68,9 +77,6 @@ func (o *options) isolationFlags(cmd *cobra.Command) error {
 	}
 	if fs.Changed("network") && o.security.Network != "default" && o.security.Network != "none" {
 		return errors.New("--network must be default or none")
-	}
-	if len(o.ports) != 0 && (o.security.Network == "none" || o.security.Profile == "restricted") {
-		return errors.New("isolated networking cannot be combined with --port")
 	}
 	for flag, field := range map[string]**bool{
 		"read-only":             &o.security.ReadOnly,
@@ -96,6 +102,22 @@ func (o *options) isolationFlags(cmd *cobra.Command) error {
 			return errors.New("--storage requires explicit units and a positive whole MiB size, e.g. 2GiB")
 		}
 		o.storage = &n
+	}
+	return o.validateIsolation()
+}
+
+func (o *options) validateIsolation() error {
+	s := o.security
+	restricted := s.Profile == "restricted"
+	if len(o.ports) != 0 && (s.Network == "none" || restricted) {
+		return errors.New("isolated networking cannot be combined with --port")
+	}
+	if o.storage != nil && (restricted || s.ReadOnly != nil && *s.ReadOnly) {
+		return errors.New("read-only filesystem cannot be combined with storage")
+	}
+	disabled := func(v *bool) bool { return v != nil && !*v }
+	if restricted && (s.Network == "default" || disabled(s.ReadOnly) || disabled(s.DropAllCapabilities) || disabled(s.NoNewPrivileges) || o.pids != nil && *o.pids > 128) {
+		return errors.New("cannot relax the restricted profile")
 	}
 	return nil
 }

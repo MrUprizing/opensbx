@@ -50,9 +50,11 @@ func mcpHowItWorksDoc() string {
 Opensbx exposes tools to manage isolated local sandboxes.
 
 ## Core mental model
+- ` + "`sandbox_run`" + ` runs one command in a disposable sandbox and returns its exit code and bounded UTF-8 output after cleanup.
 - ` + "`sandbox_create`" + ` provisions a container. Use security.profile=restricted for offline, read-only execution with bounded /tmp, fewer privileges and a process limit. Use sandbox_get to inspect security and resources.
 - ` + "`command_exec`" + ` runs processes inside that container.
 - ` + "`file_read`" + ` / ` + "`file_write`" + ` edits files in the container filesystem.
+- ` + "`file_push`" + ` writes base64 binary or tar to a new guest path. ` + "`file_pull`" + ` returns base64 tar. Use CLI transfers for larger payloads.
 - ` + "`sandbox_delete`" + ` destroys the environment.
 
 ## Typical workflow

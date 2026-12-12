@@ -9,8 +9,13 @@ func (h *Handler) RegisterHealthCheck(r *gin.Engine) {
 
 // RegisterRoutes attaches all sandbox routes to the given router group.
 func (h *Handler) RegisterRoutes(v1 *gin.RouterGroup) {
+	h.registerTransfers(v1)
 	v1 = v1.Group("", limitRequestBody)
+	v1.GET("/capabilities", h.capabilities)
+	v1.POST("/runs", h.run)
+	v1.GET("/runs/terminal", h.runTerminal)
 	sb := v1.Group("/sandboxes")
+	sb.GET("/:id/terminal", h.terminal)
 	sb.GET("", h.listSandboxes)
 	sb.POST("", h.createSandbox)
 	// An old daemon ignores unknown JSON fields. A distinct route guarantees

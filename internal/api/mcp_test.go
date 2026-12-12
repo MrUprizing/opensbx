@@ -136,8 +136,8 @@ func TestMCPToolsExposeAndExecutePublicOperations(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListTools() error: %v", err)
 	}
-	if len(tools.Tools) != 26 {
-		t.Fatalf("ListTools() returned %d tools, want 26", len(tools.Tools))
+	if len(tools.Tools) != 29 {
+		t.Fatalf("ListTools() returned %d tools, want 29", len(tools.Tools))
 	}
 
 	cases := []struct {

@@ -27,6 +27,7 @@ type commandSpec struct {
 }
 
 var commands = []commandSpec{
+	{"sandbox", "run", "run", "IMAGE [options] -- PROGRAM ARGS...", "Run once in an ephemeral sandbox and remove it on exit.", 1, 1},
 	{"sandbox", "create", "create", "IMAGE", "Create from an explicitly prepared local image.", 1, 1},
 	{"sandbox", "list", "ls", "", "List owned sandboxes.", 0, 0},
 	{"sandbox", "inspect", "inspect", "TARGET", "Inspect by exact name, full ID or unique ID prefix.", 1, 1},
@@ -46,6 +47,8 @@ var commands = []commandSpec{
 	{"command", "wait", "", "TARGET COMMAND_ID", "Wait for a confirmed exit code; interruption only detaches.", 2, 2},
 	{"command", "kill", "", "TARGET COMMAND_ID [--signal TERM]", "Signal only the selected, verified guest process.", 2, 2},
 	{"file", "read", "", "TARGET PATH", "Read UTF-8 text without adding a newline.", 2, 2},
+	{"file", "push", "", "TARGET LOCAL GUEST", "Copy a file or directory into a sandbox.", 3, 3},
+	{"file", "pull", "", "TARGET GUEST LOCAL", "Copy a file or directory out of a sandbox.", 3, 3},
 	{"file", "write", "", "TARGET PATH [--input LOCAL_PATH]", "Write exact UTF-8 text from redirected stdin or a local file.", 2, 2},
 	{"file", "list", "", "TARGET [PATH]", "List a guest directory (default /).", 1, 2},
 	{"file", "remove", "", "TARGET PATH", "Remove a guest file or directory using backend semantics.", 2, 2},
@@ -68,6 +71,9 @@ func runOperation(ctx context.Context, spec commandSpec, pos, program []string, 
 	}
 	if o.follow && o.json {
 		return errors.New("--json and --follow are incompatible; use a JSON snapshot or follow raw text")
+	}
+	if (o.tty || o.interactive) && (o.json || o.detach || o.quiet) {
+		return errors.New("interactive sessions cannot use --json, --detach or --quiet")
 	}
 	if spec.name == "exec" && (len(program) == 0 || program[0] == "") {
 		return errors.New("exec requires -- PROGRAM ARGS... (everything after -- is passed unchanged)")
@@ -133,11 +139,18 @@ func runOperation(ctx context.Context, spec commandSpec, pos, program []string, 
 		}
 		return output(out, value, o.json)
 	}
-	if spec.group == "sandbox" && spec.name == "create" {
+	if spec.group == "sandbox" && (spec.name == "create" || spec.name == "run") {
 		var value models.CreateSandboxResponse
 		req := models.CreateSandboxRequest{Image: pos[0], Ports: o.ports, Timeout: ttl, Resources: resources, Env: o.env}
 		if o.security != (models.SecurityOptions{}) {
 			req.Security = &o.security
+		}
+		if spec.name == "run" {
+			exec := models.ExecCommandRequest{Command: program[0], Args: program[1:], Cwd: o.cwd}
+			if o.interactive || o.tty {
+				return terminal(ctx, c, "", &req, exec, o, in, out, stderr)
+			}
+			return runOnce(ctx, c, models.RunRequest{Sandbox: req, Exec: exec}, o.json, out, stderr)
 		}
 		path := client.Path("sandboxes")
 		if req.HasSecurityOptions() {
@@ -160,8 +173,16 @@ func runOperation(ctx context.Context, spec commandSpec, pos, program []string, 
 		var value struct {
 			Sandboxes []models.SandboxSummary `json:"sandboxes"`
 		}
-		if err := c.Request(ctx, "GET", client.Path("sandboxes"), nil, &value); err != nil {
+		path := client.Path("sandboxes")
+		display := !o.json && !o.quiet && terminaltext.IsTTY(out)
+		if display {
+			path += "?display=true"
+		}
+		if err := c.Request(ctx, "GET", path, nil, &value); err != nil {
 			return err
+		}
+		if display {
+			return sandboxTable(out, value.Sandboxes)
 		}
 		if o.json {
 			return output(out, value, true)
@@ -184,6 +205,13 @@ func runOperation(ctx context.Context, spec commandSpec, pos, program []string, 
 		return err
 	}
 	base := client.Path("sandboxes", id)
+	if o.interactive || o.tty {
+		req := models.ExecCommandRequest{Command: program[0], Args: program[1:], Cwd: o.cwd, Env: env}
+		return terminal(ctx, c, id, nil, req, o, in, out, stderr)
+	}
+	if spec.group == "file" && (spec.name == "push" || spec.name == "pull") {
+		return transferFiles(ctx, c, spec.name, id, pos, o.json, out, stderr)
+	}
 	if spec.group == "command" {
 		return command(ctx, c, spec.name, id, pos, program, env, sig, o, out, stderr)
 	}
@@ -227,6 +255,16 @@ func runOperation(ctx context.Context, spec commandSpec, pos, program []string, 
 		}
 	}
 	var result any
+	if spec.name == "stats" && !o.json && terminaltext.IsTTY(out) {
+		var stats models.SandboxStats
+		if err := c.Request(ctx, method, path, body, &stats); err != nil {
+			return err
+		}
+		return terminaltext.Table(out, []string{"CPU", "MEMORY / LIMIT", "MEMORY", "PIDS"}, [][]string{{
+			fmt.Sprintf("%.1f%%", stats.CPU), terminaltext.Bytes(stats.Memory.Usage) + " / " + terminaltext.Bytes(stats.Memory.Limit),
+			fmt.Sprintf("%.1f%%", stats.Memory.Percent), fmt.Sprint(stats.PIDs),
+		}})
+	}
 	if err := c.Request(ctx, method, path, body, &result); err != nil {
 		return err
 	}

@@ -39,6 +39,8 @@ func (j *JSONMap) Scan(src any) error {
 
 // Sandbox persists the container ID, metadata, and its assigned host ports.
 type Sandbox struct {
+	Ephemeral     bool                    // Owned by one run; restart must remove it, even before its TTL.
+	ImageRef      string                  // Display only; never used to resolve or restore an image.
 	Security      *sandbox.SecurityPolicy `gorm:"serializer:json;type:text"`
 	ID            string                  `gorm:"primaryKey"` // Stable public ID; legacy IDs are retained.
 	NativeID      string                  // Private backend reference; empty on legacy rows means ID.

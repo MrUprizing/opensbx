@@ -7,8 +7,10 @@ import (
 	"fmt"
 	"io"
 	"runtime"
+	"strings"
 
 	"opensbx/internal/clicompat"
+	"opensbx/internal/terminaltext"
 
 	v1 "github.com/google/go-containerregistry/pkg/v1"
 	"github.com/spf13/cobra"
@@ -28,7 +30,7 @@ type cliImageDetail struct {
 
 type imageOptions struct {
 	dir, platform, reference, output string
-	all, force                       bool
+	all, force, json                 bool
 }
 
 // NewCommand owns the offline image subtree. No store is opened during command
@@ -37,7 +39,7 @@ func NewCommand(dataDir string) *cobra.Command {
 	o := &imageOptions{}
 	cmd := &cobra.Command{
 		Use: "image", Short: "Manage the standalone local OCI image catalog",
-		Long:         "Manage the local OCI image catalog offline; no runtime is contacted. Pulls are explicit. Existing list/inspect output is JSON.",
+		Long:         "Manage the local OCI image catalog offline; no runtime is contacted. Pulls are explicit. Redirected list/inspect output is JSON.",
 		SilenceUsage: true, SilenceErrors: true,
 		Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error { return cmd.Help() },
 	}
@@ -64,8 +66,15 @@ func NewCommand(dataDir string) *cobra.Command {
 			Use: use, Short: "OCI catalog " + action, Args: args,
 			Example: "  opensbx image " + use,
 			RunE: func(cmd *cobra.Command, args []string) error {
+				if quiet, _ := cmd.Flags().GetBool("quiet"); quiet {
+					return errors.New("--quiet is not supported for images")
+				}
+				o.json, _ = cmd.Flags().GetBool("json")
 				return runImage(cmd.Context(), action, args, o, cmd.OutOrStdout())
 			},
+		}
+		if action == "list" || action == "inspect" {
+			leaf.Annotations = map[string]string{"management": "true"}
 		}
 		switch action {
 		case "list":
@@ -141,6 +150,13 @@ func runImage(ctx context.Context, action string, args []string, o *imageOptions
 		if err != nil {
 			return err
 		}
+		if !o.json && terminaltext.IsTTY(out) {
+			rows := make([][]string, 0, len(items))
+			for _, item := range items {
+				rows = append(rows, []string{strings.Join(item.Tags, ", "), string(item.ID), terminaltext.Bytes(uint64(item.Size))})
+			}
+			return terminaltext.Table(out, []string{"REFERENCES", "ID", "SIZE"}, rows)
+		}
 		result := make([]cliImageSummary, 0, len(items))
 		for _, item := range items {
 			result = append(result, cliImageSummary{string(item.ID), item.Tags, item.Size})
@@ -150,6 +166,11 @@ func runImage(ctx context.Context, action string, args []string, o *imageOptions
 		item, err := s.Inspect(ctx, arg, *p)
 		if err != nil {
 			return err
+		}
+		if !o.json && terminaltext.IsTTY(out) {
+			return terminaltext.Table(out, []string{"ID", "REFERENCES", "PLATFORM", "SIZE", "CREATED"}, [][]string{{
+				string(item.ID), strings.Join(item.Tags, ", "), item.OS + "/" + item.Architecture, terminaltext.Bytes(uint64(item.Size)), item.Created,
+			}})
 		}
 		return json.NewEncoder(out).Encode(cliImageDetail{cliImageSummary: cliImageSummary{string(item.ID), item.Tags, item.Size}, Created: item.Created, Architecture: item.Architecture, OS: item.OS})
 	case "pull":

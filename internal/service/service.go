@@ -43,6 +43,10 @@ func (s *Service) platform() v1.Platform {
 	return v1.Platform{OS: s.caps.Platform.OS, Architecture: s.caps.Platform.Architecture, Variant: s.caps.Platform.Variant}
 }
 func (s *Service) Create(ctx context.Context, opts sandbox.CreateOptions) (sandbox.Created, error) {
+	return s.create(ctx, opts, false)
+}
+
+func (s *Service) create(ctx context.Context, opts sandbox.CreateOptions, ephemeral bool) (sandbox.Created, error) {
 	policy, err := resolveSecurity(opts.Security, s.minimum, len(opts.Ports), s.caps.Security)
 	if err != nil {
 		return sandbox.Created{}, err
@@ -89,7 +93,11 @@ func (s *Service) Create(ctx context.Context, opts sandbox.CreateOptions) (sandb
 	if err != nil {
 		return sandbox.Created{}, err
 	}
-	created, err := s.Runtime.Create(ctx, sandbox.RunOptions{Security: policy, ID: id, Image: prepared, Ports: opts.Ports, Timeout: opts.Timeout, Resources: opts.Resources, Env: opts.Env})
+	created, err := s.Runtime.Create(ctx, sandbox.RunOptions{
+		Ephemeral: ephemeral, ImageRef: opts.Image,
+		Security: policy, ID: id, Image: prepared, Ports: opts.Ports,
+		Timeout: opts.Timeout, Resources: opts.Resources, Env: opts.Env,
+	})
 	if err != nil {
 		return sandbox.Created{}, err
 	}
@@ -219,6 +227,7 @@ func (s *Service) List(ctx context.Context) ([]sandbox.Summary, error) {
 			return nil, sandbox.ErrNotFound
 		}
 		items[i].URL = s.url(row)
+		items[i].ImageRef = row.ImageRef
 	}
 	return items, nil
 }

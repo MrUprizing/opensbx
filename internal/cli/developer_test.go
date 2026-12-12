@@ -1,0 +1,54 @@
+package cli
+
+import (
+	"bytes"
+	"encoding/json"
+	"io"
+	"net/http"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+	"opensbx/models"
+)
+
+func TestRunPreservesGuestArgumentsAndRequiresFinalStatus(t *testing.T) {
+	for _, prefix := range [][]string{{"run"}, {"sandbox", "run"}} {
+		request := make(chan models.RunRequest, 1)
+		_, addr := cliFixture(t, func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != "POST" || r.URL.Path != "/v1/runs" {
+				t.Errorf("unexpected request %s %s", r.Method, r.URL)
+			}
+			var req models.RunRequest
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				t.Error(err)
+			}
+			request <- req
+			w.Header().Set("Content-Type", "application/x-ndjson")
+			_, _ = io.WriteString(w, "{\"type\":\"stdout\",\"data\":\"AP8=\"}\n")
+		})
+		args := append(prefix, "local", "--addr", addr, "--network", "none", "--", "sh", "--json", "", "--", "-h")
+		var out bytes.Buffer
+		err := Run(t.Context(), args, strings.NewReader(""), &out, io.Discard)
+		require.ErrorContains(t, err, "before confirmed exit")
+		require.Equal(t, []byte{0, 255}, out.Bytes())
+		req := <-request
+		require.Equal(t, []string{"--json", "", "--", "-h"}, req.Exec.Args)
+		require.Equal(t, "none", req.Sandbox.Security.Network)
+	}
+}
+
+func TestInvalidRunAndInteractiveFlagsFailBeforeDispatch(t *testing.T) {
+	path := writeTemplate(t, "version: 1\nimage: local\nsecurity: {read_only: true}\n")
+	for _, args := range [][]string{
+		{"run", "local", "command"}, {"run", "--", "cmd"}, {"run", "local", "--template", path, "--", "cmd"},
+		{"run", "--template", path, "--storage", "1GiB", "--", "cmd"},
+		{"exec", "-itd", "id", "--", "sh"}, {"run", "-it", "local", "--json", "--", "sh"},
+		{"run", "--quiet", "local", "--", "sh"},
+	} {
+		t.Setenv("ADDR", "not-a-loopback-endpoint")
+		err := Run(t.Context(), args, strings.NewReader(""), io.Discard, io.Discard)
+		require.Error(t, err, "%v", args)
+		require.NotContains(t, err.Error(), "loopback", "%v", args)
+	}
+}

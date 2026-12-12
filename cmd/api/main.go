@@ -229,8 +229,10 @@ func runServer(args []string) (result error) {
 
 	httpShutdownCtx, cancelHTTP := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancelHTTP()
+	h.ShutdownTerminals(httpShutdownCtx)
 
 	if err := srv.Shutdown(httpShutdownCtx); err != nil {
+		_ = srv.Close()
 		if errors.Is(err, context.DeadlineExceeded) {
 			log.Printf("api shutdown: timeout reached")
 		} else {
