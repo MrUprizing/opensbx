@@ -44,3 +44,25 @@ jobs:
           args: release --clean
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  quickstart:
+    name: Verify published CLI on a clean Docker host
+    needs: goreleaser
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Install the exact published tag and run the README workflow
+        env:
+          OPENSBX_REPO: ${{ github.repository }}
+          OPENSBX_VERSION: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          export OPENSBX_INSTALL_DIR="$RUNNER_TEMP/opensbx-bin"
+          bash scripts/install.sh
+          export PATH="$OPENSBX_INSTALL_DIR:$PATH"
+          timeout 30s docker info >/dev/null
+          bash scripts/test-quickstart.sh

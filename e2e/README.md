@@ -5,14 +5,14 @@ process, and drives its public REST and MCP interfaces over a real loopback
 listener. Runtime operations use actual Docker containers or Apple containers.
 The `e2e` build tag keeps these tests out of `go test ./...`.
 
-CI packages the release archive with GoReleaser, extracts the native artifact,
+CI packages the release archive with GoReleaser, verifies and installs the native artifact,
 and runs this suite against that exact executable with a race-instrumented
 harness. The packaged daemon uses `CGO_ENABLED=0`: `go test -race` does **not**
 instrument that child. CI then builds a complementary daemon with
 `CGO_ENABLED=1 go build -race` and runs the suite again using `OPENSBX_E2E_BINARY`,
 sequentially after packaged-run cleanup. Both Docker and Apple Container jobs
-are required; the Apple job provisions its ephemeral
-[GitHub-hosted macOS 26 arm64 runner](https://github.com/actions/runner-images)
+are required; the Apple job provisions an ephemeral
+[virtualization-capable macOS runner](../CONTRIBUTING.md#real-process-end-to-end-tests)
 with the pinned signed runtime and kernel prerequisites.
 When `OPENSBX_E2E_BINARY` is unset, local runs build `cmd/api` directly.
 
@@ -44,6 +44,14 @@ The suite never silently skips a missing prerequisite. Use the same local Docker
 endpoint for the CLI and server (`DOCKER_HOST` when needed); remote daemons are
 unsupported. Run the whole suite: the named subtests deliberately share the
 prepared image, and later phases depend on earlier phases succeeding.
+
+CI sets `OPENSBX_E2E_LOCAL_REGISTRY=1` for both binaries. The harness fetches
+the pinned native Node manifest anonymously, seeds a temporary loopback registry
+and checks the digest after the daemon pulls through its real REST endpoint.
+This still needs network access for fixture setup. The separate mandatory
+Docker integration suite and default local E2E runs pull directly from Docker Hub
+through OpenSBX. To refresh the pins, update both native digests in
+`registry_test.go` from the same verified `node:25-alpine` index.
 
 Use a dedicated runtime environment and do not run this suite concurrently with
 another test or tool changing its resources. Existing native cache references are

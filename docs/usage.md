@@ -2,13 +2,29 @@
 
 ## Install and start
 
-Install the latest release on Linux or macOS:
+The CLI requires a release newer than **v0.9.2**. If the latest release is
+still v0.9.2, follow the [source quick start](../README.md#quick-start).
+That legacy server has different commands and network defaults.
+
+Install the latest CLI release on Linux or macOS:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/MrUprizing/opensbx/main/scripts/install.sh | bash
 ```
 
-On Windows, download the matching binary from [GitHub Releases](https://github.com/MrUprizing/opensbx/releases).
+The installer downloads the platform archive and `checksums.txt` from the same
+release. It requires `sha256sum` or `shasum` and verifies SHA-256 before extracting
+the binary. It does not install, start or require Docker. Select the runtime
+when starting the server. To install from a checkout without sudo, run
+`OPENSBX_INSTALL_DIR="$HOME/.local/bin" bash scripts/install.sh` and ensure that
+directory is on `PATH`. Set `OPENSBX_VERSION` to pin an exact release tag.
+
+Upgrading replaces the old shell wrapper. Run `opensbx start` for background
+mode or `opensbx` for foreground mode. Use `LOG_FILE` instead of the wrapper's
+`OPENSBX_LOG_FILE`.
+
+On Windows, download the matching CLI archive from [GitHub Releases](https://github.com/MrUprizing/opensbx/releases)
+and compare `Get-FileHash -Algorithm SHA256` with the published `checksums.txt`.
 
 Start with the default configuration. On Linux, Docker is selected by default;
 on supported Apple Silicon Macs, OpenSBX lets you select Docker or Apple

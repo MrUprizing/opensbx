@@ -65,9 +65,10 @@ func (h *harness) authentication(t *testing.T) {
 
 func (h *harness) images(t *testing.T) {
 	h.api(t, "POST", "/v1/sandboxes", map[string]any{"image": "e2e-missing:local"}, 400, nil)
-	h.api(t, "POST", "/v1/images/pull", map[string]any{"image": workload}, 200, nil)
+	source, lookup := h.imageSource(t)
+	h.api(t, "POST", "/v1/images/pull", map[string]any{"image": source}, 200, nil)
 	var image models.ImageDetail
-	h.api(t, "GET", "/v1/images/"+workload, nil, 200, &image)
+	h.api(t, "GET", "/v1/images/"+lookup, nil, 200, &image)
 	require.Equal(t, "linux", image.OS)
 	require.Positive(t, image.Size)
 	require.NotEmpty(t, image.ID)
@@ -81,9 +82,10 @@ func (h *harness) images(t *testing.T) {
 	platform, err := v1.ParsePlatform(h.platform)
 	require.NoError(t, err)
 	resolveCtx, cancelResolve := context.WithTimeout(context.Background(), 30*time.Second)
-	artifact, err := store.Resolve(resolveCtx, workload, *platform)
+	artifact, err := store.Resolve(resolveCtx, source, *platform)
 	cancelResolve()
 	require.NoError(t, err)
+	require.Equal(t, image.ID, artifact.Root.Digest.String())
 	h.cache = "localhost/opensbx-cache:" + strings.TrimPrefix(artifact.Manifest.Digest.String(), "sha256:")
 	if h.runtime == "container" {
 		h.cache, err = applecontainer.CacheReference(artifact.Manifest.Digest.String())
@@ -98,9 +100,9 @@ func (h *harness) images(t *testing.T) {
 		require.Contains(t, string(b), "No such image", "must establish absence, not treat a runtime failure as absence")
 	}
 	archive := filepath.Join(h.root, "workload.tar")
-	h.cli(t, "export", "--output", archive, workload)
-	h.cli(t, "remove", workload)
-	h.api(t, "GET", "/v1/images/"+workload, nil, 404, nil)
+	h.cli(t, "export", "--output", archive, source)
+	h.cli(t, "remove", source)
+	h.api(t, "GET", "/v1/images/"+lookup, nil, 404, nil)
 	h.cli(t, "import", "--reference", importedImage, archive)
 	h.cli(t, "inspect", importedImage)
 	h.api(t, "GET", "/v1/images/"+importedImage, nil, 200, &image)

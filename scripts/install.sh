@@ -4,8 +4,11 @@ set -euo pipefail
 BINARY_NAME="opensbx"
 REPO="${OPENSBX_REPO:-MrUprizing/opensbx}"
 INSTALL_DIR="${OPENSBX_INSTALL_DIR:-/usr/local/bin}"
-LIB_DIR="${OPENSBX_LIB_DIR:-/usr/local/lib/opensbx}"
-AUTO_INSTALL_DOCKER="${OPENSBX_AUTO_INSTALL_DOCKER:-1}"
+
+die() {
+  echo "opensbx: $*" >&2
+  exit 1
+}
 
 detect_os() {
   case "$(uname -s)" in
@@ -37,198 +40,79 @@ detect_arch() {
   esac
 }
 
-fetch_latest_version() {
-  local api_url version
-  api_url="https://api.github.com/repos/${REPO}/releases/latest"
-
-  if command -v curl >/dev/null 2>&1; then
-    version="$( (curl -fsSL "$api_url" || true) | grep -m1 '"tag_name":' | sed -E 's/.*"([^"]+)".*/\1/' )"
-  elif command -v wget >/dev/null 2>&1; then
-    version="$( (wget -qO- "$api_url" || true) | grep -m1 '"tag_name":' | sed -E 's/.*"([^"]+)".*/\1/' )"
-  else
-    echo "Neither curl nor wget is available" >&2
-    exit 1
-  fi
-
-  if [[ -z "$version" ]]; then
-    echo "Unable to resolve latest version from GitHub Releases" >&2
-    exit 1
-  fi
-
-  echo "$version"
-}
-
 download() {
   local url="$1"
   local output="$2"
   if command -v curl >/dev/null 2>&1; then
-    curl -fL "$url" -o "$output"
+    curl -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 300 "$url" -o "$output"
     return
   fi
   if command -v wget >/dev/null 2>&1; then
-    wget -O "$output" "$url"
+    wget --https-only --timeout=30 --tries=2 -O "$output" "$url"
     return
   fi
   echo "Neither curl nor wget is available" >&2
   exit 1
 }
 
-run_as_root() {
-  if [[ "${EUID}" -eq 0 ]]; then
-    "$@"
-    return
-  fi
-
-  if command -v sudo >/dev/null 2>&1; then
-    sudo "$@"
-    return
-  fi
-
-  echo "This operation requires root privileges but sudo is not available" >&2
-  exit 1
-}
-
-install_docker_linux() {
-  if command -v apt-get >/dev/null 2>&1; then
-    echo "Installing Docker via apt-get"
-    run_as_root apt-get update
-    run_as_root apt-get install -y docker.io
+verify_archive() {
+  local archive="$1" expected actual
+  # Match a single literal filename. Never let the manifest select files to read.
+  expected="$(awk -v name="$archive" '$2 == name { count++; hash=$1; if (NF != 2) exit 1 }
+    END { if (count != 1) exit 1; print hash }' "$tmpdir/checksums.txt")" ||
+    die "Missing or ambiguous checksum for $archive"
+  [[ "$expected" =~ ^[0-9a-f]{64}$ ]] || die "Invalid SHA-256 for $archive"
+  if command -v sha256sum >/dev/null 2>&1; then
+    actual="$(sha256sum < "$tmpdir/$archive")"
+  elif command -v shasum >/dev/null 2>&1; then
+    actual="$(shasum -a 256 < "$tmpdir/$archive")"
   else
-    echo "Automatic Docker installation is only supported on apt-based Linux distributions" >&2
-    echo "Install Docker manually and rerun this installer" >&2
-    exit 1
+    die "Install sha256sum or shasum to verify the release"
   fi
-
-  if command -v systemctl >/dev/null 2>&1; then
-    run_as_root systemctl enable --now docker
-    return
-  fi
-
-  if command -v service >/dev/null 2>&1; then
-    run_as_root service docker start
-    return
-  fi
-
-  echo "Docker installed but could not start daemon automatically. Start it manually and rerun." >&2
-  exit 1
-}
-
-ensure_docker() {
-  if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
-    return
-  fi
-
-  if [[ "${AUTO_INSTALL_DOCKER}" != "1" ]]; then
-    echo "Docker is required but not ready. Install and start Docker, then rerun." >&2
-    exit 1
-  fi
-
-  if ! command -v docker >/dev/null 2>&1; then
-    if [[ "$(uname -s)" != "Linux" ]]; then
-      echo "Docker is required. Install Docker manually on this OS, then rerun." >&2
-      exit 1
-    fi
-    install_docker_linux
-  elif command -v systemctl >/dev/null 2>&1; then
-    echo "Docker CLI detected but daemon is not running. Starting docker service"
-    run_as_root systemctl enable --now docker
-  elif command -v service >/dev/null 2>&1; then
-    echo "Docker CLI detected but daemon is not running. Starting docker service"
-    run_as_root service docker start
-  else
-    echo "Docker CLI detected but daemon is not running. Start Docker and rerun." >&2
-    exit 1
-  fi
-
-  if ! command -v docker >/dev/null 2>&1 || ! docker info >/dev/null 2>&1; then
-    echo "Docker is still not available after setup. Verify docker daemon and permissions, then rerun." >&2
-    exit 1
-  fi
+  [[ "${actual%% *}" == "$expected" ]] || die "SHA-256 mismatch for $archive"
 }
 
 main() {
-  local os arch release_tag version archive url tmpdir extracted binary_target wrapper
+  local os arch release_tag version archive url extracted target
 
   os="$(detect_os)"
   arch="$(detect_arch)"
-  ensure_docker
+  tmpdir="$(mktemp -d)"
+  trap 'rm -rf "$tmpdir"' EXIT
 
   release_tag="${OPENSBX_VERSION:-}"
   if [[ -z "$release_tag" ]]; then
-    release_tag="$(fetch_latest_version)"
-  fi
-  if [[ "$release_tag" != v* ]]; then
-    release_tag="v${release_tag}"
+    download "https://api.github.com/repos/${REPO}/releases/latest" "$tmpdir/release.json"
+    release_tag="$(sed -nE 's/.*"tag_name"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p' "$tmpdir/release.json")"
+    [[ -n "$release_tag" ]] || die "Could not resolve the latest release"
+    if [[ "$release_tag" == v0.9.2 ]]; then
+      die "The latest release (v0.9.2) predates the CLI. Build from source as described in the README or set OPENSBX_VERSION=v0.9.2 for the legacy server."
+    fi
   fi
   version="${release_tag#v}"
+  [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+([-+][A-Za-z0-9.+-]+)?$ ]] || die "Invalid release version"
 
   archive="${BINARY_NAME}_${version}_${os}_${arch}.tar.gz"
-  url="https://github.com/${REPO}/releases/download/${release_tag}/${archive}"
+  url="https://github.com/${REPO}/releases/download/v${version}"
+  echo "Downloading $archive"
+  download "$url/checksums.txt" "$tmpdir/checksums.txt"
+  download "$url/$archive" "$tmpdir/$archive"
+  verify_archive "$archive"
 
-  tmpdir="$(mktemp -d)"
-  trap '[[ -n "${tmpdir:-}" ]] && rm -rf "${tmpdir}"' EXIT
-
-  echo "Downloading ${url}"
-  download "$url" "$tmpdir/$archive"
-
-  tar -xzf "$tmpdir/$archive" -C "$tmpdir"
+  tar -xzf "$tmpdir/$archive" -C "$tmpdir" "$BINARY_NAME"
   extracted="$tmpdir/$BINARY_NAME"
-  if [[ ! -f "$extracted" ]]; then
-    echo "Binary not found inside archive: $archive" >&2
-    exit 1
+  [[ -f "$extracted" && ! -L "$extracted" && -x "$extracted" ]] || die "Invalid binary in $archive"
+  target="$INSTALL_DIR/$BINARY_NAME"
+  [[ ! -d "$target" ]] || die "$target is a directory"
+  if ! mkdir -p "$INSTALL_DIR" 2>/dev/null || [[ ! -w "$INSTALL_DIR" ]]; then
+    command -v sudo >/dev/null 2>&1 || die "Choose a writable OPENSBX_INSTALL_DIR or install sudo"
+    sudo mkdir -p "$INSTALL_DIR"
+    sudo install -m 0755 "$extracted" "$target"
+  else
+    install -m 0755 "$extracted" "$target"
   fi
 
-  binary_target="$LIB_DIR/$BINARY_NAME"
-  wrapper="$tmpdir/$BINARY_NAME-wrapper"
-  cat >"$wrapper" <<EOF
-#!/usr/bin/env bash
-set -euo pipefail
-
-BIN_PATH="$binary_target"
-
-if [[ "\${OPENSBX_FOREGROUND:-0}" == "1" ]]; then
-  exec "\$BIN_PATH" "\$@"
-fi
-
-if [[ -n "\${OPENSBX_LOG_FILE:-}" && -z "\${LOG_FILE:-}" ]]; then
-  export LOG_FILE="\$OPENSBX_LOG_FILE"
-fi
-
-case "\${1:-}" in
-  start|stop|image|help|-h|-help|--h|--help)
-    exec "\$BIN_PATH" "\$@"
-    ;;
-  -* )
-    for arg in "\$@"; do
-      case "\$arg" in
-        -h|-help|--h|--help)
-          exec "\$BIN_PATH" "\$@"
-          ;;
-      esac
-    done
-    exec "\$BIN_PATH" start "\$@"
-    ;;
-  "")
-    exec "\$BIN_PATH" start
-    ;;
-  *)
-    exec "\$BIN_PATH" "\$@"
-    ;;
-esac
-EOF
-
-  if ! mkdir -p "$LIB_DIR" 2>/dev/null || ! install -m 0755 "$extracted" "$binary_target" 2>/dev/null || ! install -m 0755 "$wrapper" "$INSTALL_DIR/$BINARY_NAME" 2>/dev/null; then
-    echo "Installing to $INSTALL_DIR and $LIB_DIR requires sudo"
-    run_as_root mkdir -p "$LIB_DIR"
-    run_as_root install -m 0755 "$extracted" "$binary_target"
-    run_as_root install -m 0755 "$wrapper" "$INSTALL_DIR/$BINARY_NAME"
-  fi
-
-  echo "Installed command: $INSTALL_DIR/$BINARY_NAME"
-  echo "Installed binary: $binary_target"
-  echo "Start in background: $BINARY_NAME start"
-  echo "Stop gracefully: $BINARY_NAME stop"
-  echo "Run in foreground: OPENSBX_FOREGROUND=1 $BINARY_NAME"
+  echo "Installed OpenSBX v$version at $target"
 }
 
 main "$@"

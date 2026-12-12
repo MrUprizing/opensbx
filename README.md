@@ -9,21 +9,29 @@ manage files, and expose app ports on your local machine.
 
 ## Quick start
 
-Requirements: Go **1.25.13+** only when building from source, and a running local
-[Docker runtime or supported Apple container runtime](docs/runtimes.md).
+Start a local [Docker or Apple Container runtime](docs/runtimes.md).
+The CLI below was added after **v0.9.2**. If that is still the latest release,
+build from a checkout of `main` with **Go 1.26.12+**:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/MrUprizing/opensbx/main/scripts/install.sh | bash
-opensbx start
+go build -o ./bin/opensbx ./cmd/api
+export PATH="$PWD/bin:$PATH"
 ```
 
-In another terminal, prepare an image, create a sandbox, run a command and delete
-it when finished. No HTTP snippets or JSON tooling are needed:
+For a [newer published CLI release](https://github.com/MrUprizing/opensbx/releases/latest),
+use the [installer](docs/usage.md#install-and-start) instead. It verifies the
+archive against the release's SHA-256 checksums and installs the binary directly.
+
+In the same terminal, start OpenSBX, prepare an image, run a command and delete
+the sandbox. On Apple Container, replace `--runtime docker` with `--runtime container`.
+If your working directory contains a legacy `sandbox.db` or `sandbox-container.db`,
+follow the [migration instructions](docs/usage.md#existing-installations) first.
 
 ```sh
-opensbx image pull node:22
+opensbx start --runtime docker
+opensbx image pull node:22-alpine
 
-SANDBOX_ID=$(opensbx create node:22 --ttl 15m --quiet)
+SANDBOX_ID=$(opensbx create node:22-alpine --ttl 15m --quiet)
 opensbx ls
 opensbx exec "$SANDBOX_ID" -- node --version
 opensbx rm "$SANDBOX_ID"
