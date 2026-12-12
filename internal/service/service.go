@@ -20,12 +20,13 @@ import (
 
 type Service struct {
 	sandbox.Runtime
-	cache  sandbox.Cache
-	images *images.Store
-	repo   *database.Repository
-	caps   sandbox.Capabilities
-	port   string
-	routes singleflight.Group
+	cache   sandbox.Cache
+	images  *images.Store
+	repo    *database.Repository
+	caps    sandbox.Capabilities
+	minimum string
+	port    string
+	routes  singleflight.Group
 }
 
 func New(ctx context.Context, r sandbox.Runtime, cache sandbox.Cache, store *images.Store, repo *database.Repository) (*Service, error) {
@@ -42,6 +43,10 @@ func (s *Service) platform() v1.Platform {
 	return v1.Platform{OS: s.caps.Platform.OS, Architecture: s.caps.Platform.Architecture, Variant: s.caps.Platform.Variant}
 }
 func (s *Service) Create(ctx context.Context, opts sandbox.CreateOptions) (sandbox.Created, error) {
+	policy, err := resolveSecurity(opts.Security, s.minimum, len(opts.Ports), s.caps.Security)
+	if err != nil {
+		return sandbox.Created{}, err
+	}
 	if math.IsNaN(opts.Resources.CPUs) || math.IsInf(opts.Resources.CPUs, 0) || opts.Resources.CPUs < 0 || opts.Resources.CPUs > 4 || opts.Resources.MemoryMB < 0 || opts.Resources.MemoryMB > 8192 || opts.Timeout < 0 {
 		return sandbox.Created{}, fmt.Errorf("%w: invalid sandbox limits", sandbox.ErrInvalidInput)
 	}
@@ -60,6 +65,15 @@ func (s *Service) Create(ctx context.Context, opts sandbox.CreateOptions) (sandb
 	if err != nil {
 		return sandbox.Created{}, err
 	}
+	if policy.ReadOnly || policy.StorageMiB > 0 {
+		cfg, err := image.Content.ConfigFile()
+		if err != nil {
+			return sandbox.Created{}, err
+		}
+		if len(cfg.Config.Volumes) > 0 {
+			return sandbox.Created{}, fmt.Errorf("%w: image volumes conflict with root filesystem policy", sandbox.ErrInvalidInput)
+		}
+	}
 	prepared, err := s.cache.Materialize(ctx, image)
 	if err != nil {
 		return sandbox.Created{}, err
@@ -75,7 +89,7 @@ func (s *Service) Create(ctx context.Context, opts sandbox.CreateOptions) (sandb
 	if err != nil {
 		return sandbox.Created{}, err
 	}
-	created, err := s.Runtime.Create(ctx, sandbox.RunOptions{ID: id, Image: prepared, Ports: opts.Ports, Timeout: opts.Timeout, Resources: opts.Resources, Env: opts.Env})
+	created, err := s.Runtime.Create(ctx, sandbox.RunOptions{Security: policy, ID: id, Image: prepared, Ports: opts.Ports, Timeout: opts.Timeout, Resources: opts.Resources, Env: opts.Env})
 	if err != nil {
 		return sandbox.Created{}, err
 	}
@@ -221,6 +235,7 @@ func (s *Service) Inspect(ctx context.Context, id sandbox.SandboxID) (sandbox.De
 		return sandbox.Detail{}, sandbox.ErrNotFound
 	}
 	item.URL = s.url(*row)
+	item.Security = row.Security
 	return item, nil
 }
 func (s *Service) Pause(ctx context.Context, id sandbox.SandboxID) error {

@@ -42,8 +42,11 @@ OpenSBX does not download either runtime prerequisite during sandbox creation.
 
 - Apple requires managed `linux/arm64` images and supports whole CPUs from 1 to 4;
   fractional CPU limits and pause/resume are not available there.
-- Docker supports the resource limits accepted by OpenSBX's API, including
-  fractional CPUs.
+- Docker supports fractional CPUs. The `restricted` profile requires Docker
+  with PID limits. Writable-layer quotas require `overlay2` on XFS with project
+  quotas. Apple Container can combine `--network none`, `--read-only` and
+  `--drop-all-capabilities` but rejects the full `restricted` profile.
+  See the [security matrix](security.md#runtime-support).
 - Apple guest images need `/bin/sh`, Linux `/proc`, `sleep`, and basic file
   utilities for command and filesystem operations.
 - App ports are published on loopback. Sandbox URLs route app traffic; they do not

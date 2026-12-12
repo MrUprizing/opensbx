@@ -10,12 +10,16 @@ import (
 	"github.com/spf13/cobra"
 )
 
-type serverOptions struct{ runtime, dataDir, logFile, legacyDB string }
+type serverOptions struct{ runtime, dataDir, logFile, legacyDB, minimum string }
 
 func bindServerOptions(cmd *cobra.Command) *serverOptions {
 	o := &serverOptions{}
 	fs := cmd.Flags()
 	fs.StringVar(&o.runtime, "runtime", "", "Runtime: docker or container (Apple)")
+	if cmd.Name() != "stop" {
+		fs.StringVar(&o.minimum, "minimum-profile", "compatible", "Minimum sandbox isolation: compatible or restricted")
+		_ = cmd.RegisterFlagCompletionFunc("minimum-profile", fixedCompletions("compatible", "restricted"))
+	}
 	fs.StringVar(&o.dataDir, "data-dir", config.DefaultDataDir(), "Local image catalog and server state")
 	logFile := os.Getenv("LOG_FILE")
 	if logFile == "" {
@@ -32,7 +36,11 @@ func bindServerOptions(cmd *cobra.Command) *serverOptions {
 
 func (o *serverOptions) arguments(cmd *cobra.Command) []string {
 	addr, _ := cmd.Flags().GetString("addr")
-	return []string{"--addr", addr, "--runtime", o.runtime, "--data-dir", o.dataDir, "--log-file", o.logFile, "--legacy-db", o.legacyDB}
+	args := []string{"--addr", addr, "--runtime", o.runtime, "--data-dir", o.dataDir, "--log-file", o.logFile, "--legacy-db", o.legacyDB}
+	if cmd.Name() != "stop" {
+		args = append(args, "--minimum-profile", o.minimum)
+	}
+	return args
 }
 
 func newDaemonCommand(name string, hook func([]string, io.Writer) error, streams streams) *cobra.Command {

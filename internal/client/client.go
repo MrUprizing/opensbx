@@ -115,6 +115,9 @@ func (c *Client) open(ctx context.Context, transport *http.Client, method, path 
 		if err != nil {
 			return nil, err
 		}
+		if len(b) > models.MaxRequestBytes {
+			return nil, errors.New("encoded management request exceeds 1 MiB")
+		}
 		data = bytes.NewReader(b)
 	}
 	req, err := http.NewRequestWithContext(ctx, method, "http://"+c.addr+path, data)

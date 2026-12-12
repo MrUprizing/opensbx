@@ -1,0 +1,69 @@
+package api
+
+import (
+	"bytes"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/gin-gonic/gin"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/stretchr/testify/require"
+	"opensbx/models"
+)
+
+func TestRESTAndMCPPreserveExplicitControls(t *testing.T) {
+	app := &mcpDockerStub{}
+	r := gin.New()
+	New(app).RegisterRoutes(r.Group("/v1"))
+	body := `{"image":"alpine","security":{"profile":"compatible","network":"none","read_only":false,"drop_all_capabilities":true,"no_new_privileges":true},"resources":{"pids":64,"storage_mib":2048}}`
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest("POST", "/v1/sandboxes/secure", strings.NewReader(body)))
+	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
+	want := app.createRequest.Security
+	require.Equal(t, "none", want.Network)
+	require.False(t, *want.ReadOnly)
+	require.True(t, *want.DropAllCapabilities && *want.NoNewPrivileges)
+	require.Equal(t, int64(64), *want.PIDs)
+	require.Equal(t, int64(2048), *want.StorageMiB)
+	app.createRequest.Security.Network = ""
+	session := newMCPTestSession(t, app)
+	res, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "sandbox_create", Arguments: json.RawMessage(body)})
+	require.NoError(t, err)
+	require.False(t, res.IsError, "%v", res.Content)
+	require.Equal(t, want, app.createRequest.Security)
+}
+
+func TestRESTRejectsInvalidOrOversizedBodiesBeforeDispatch(t *testing.T) {
+	app := &mcpDockerStub{}
+	r := gin.New()
+	New(app).RegisterRoutes(r.Group("/v1"))
+	valid := `{"image":"alpine","security":{"network":"none"}}`
+	atLimit := valid + strings.Repeat(" ", models.MaxRequestBytes-len(valid))
+	for _, tc := range []struct {
+		body   string
+		status int
+	}{
+		{`{"image":"alpine"}`, 400},
+		{`{"image":"alpine","security":{"read_ony":true}}`, 400},
+		{valid + `{}`, 400},
+		{atLimit + " ", 413},
+		{atLimit, 201},
+	} {
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest("POST", "/v1/sandboxes/secure", bytes.NewBufferString(tc.body))
+		req.ContentLength = -1
+		r.ServeHTTP(w, req)
+		require.Equal(t, tc.status, w.Code)
+		if tc.status != 201 {
+			require.Empty(t, app.createRequest.Image)
+		}
+	}
+	req := httptest.NewRequest("PUT", "/v1/sandboxes/id/files?path=/tmp/test", strings.NewReader(atLimit+" "))
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	require.Equal(t, http.StatusRequestEntityTooLarge, w.Code)
+	require.Empty(t, app.writePath)
+}

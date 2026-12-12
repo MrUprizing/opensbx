@@ -98,6 +98,9 @@ func (c *Client) Inspect(ctx context.Context, id string) (runtimeio.SandboxDetai
 	}
 
 	info := result.Container
+	if err := c.verifyStoredSecurity(ctx, id, info); err != nil {
+		return runtimeio.SandboxDetail{}, err
+	}
 	detail := runtimeio.SandboxDetail{
 		ID:      info.ID,
 		Name:    strings.TrimPrefix(info.Name, "/"),

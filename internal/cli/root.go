@@ -149,6 +149,11 @@ func newLeaf(spec commandSpec, name string, io streams, afterSeparator bool) *co
 	}
 	cmd.ValidArgsFunction = resourceCompletions(spec, afterSeparator)
 	cmd.RunE = func(cmd *cobra.Command, args []string) error {
+		if spec.name == "create" {
+			if err := o.isolationFlags(cmd); err != nil {
+				return err
+			}
+		}
 		o.addr, _ = cmd.Flags().GetString("addr")
 		o.json, _ = cmd.Flags().GetBool("json")
 		o.quiet, _ = cmd.Flags().GetBool("quiet")

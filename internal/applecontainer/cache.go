@@ -39,7 +39,8 @@ func (c *Client) Capabilities(ctx context.Context) (sandbox.Capabilities, error)
 	if err := c.Ping(ctx); err != nil {
 		return sandbox.Capabilities{}, err
 	}
-	return sandbox.Capabilities{Runtime: "container", Version: "1.4.1/oci-load-v1", Platform: sandbox.Platform{OS: "linux", Architecture: "arm64"}}, nil
+	return sandbox.Capabilities{Runtime: "container", Version: "1.4.1/oci-load-v1", Platform: sandbox.Platform{OS: "linux", Architecture: "arm64"},
+		Security: sandbox.SecurityCapabilities{NetworkNone: true, ReadOnly: true, DropAllCapabilities: true, BoundedTmp: true}}, nil
 }
 func (c *Client) Materialize(ctx context.Context, image sandbox.Image) (string, error) {
 	c.mu.Lock()

@@ -69,6 +69,27 @@ opensbx rm "$SANDBOX_ID"
 Sandboxes default to 1 CPU, 1 GiB memory and a 15-minute timeout. Limits are 4
 CPUs and 8 GiB memory.
 
+### Choose an isolation policy
+
+With a prepared image, choose the controls at creation. Inspect the policy with
+`opensbx inspect "$SANDBOX_ID" --json`. Changing it requires a new sandbox.
+
+```sh
+# No external network or published ports; keep the usual writable root.
+opensbx create node:22 --network none
+
+# Docker with task limits: all restricted controls, tightened to 64 tasks.
+opensbx create node:22 --profile restricted --pids-limit 64
+
+# Individual controls supported by Docker and Apple Container.
+opensbx create node:22 --network none --read-only --drop-all-capabilities
+```
+
+Docker also accepts `--no-new-privileges` and, on supported XFS installations,
+`--storage 2GiB` for a writable layer. Use `--profile compatible` for the ordinary
+defaults. The daemon rejects weaker settings than its minimum and unsupported
+requests. See [security](security.md) for the exact REST/MCP fields and limitations.
+
 ## Command-line reference
 
 The six shortcuts share handlers with their grouped forms:
@@ -337,6 +358,7 @@ blobs. Pull is always explicit; create never downloads or starts a runtime.
 | `LOG_FILE` / `-log-file` | `opensbx.log` | Server log file |
 | `API_KEY` | unset | Optional Bearer token for API requests |
 | `-runtime` | Docker | `docker` or `container` (Apple) |
+| `--minimum-profile` | `compatible` | `restricted` requires every existing and new sandbox to meet that profile |
 
 Use `127.0.0.1:<port>` or `[::1]:<port>`; wildcard addresses are rejected. If
 `API_KEY` is set, send `Authorization: Bearer <key>`. Keep the data directory
@@ -360,8 +382,10 @@ runtime connections, SQLite locks, recovery and TTL management.
 The MCP server also exposes `opensbx://docs/quickstart` and
 `opensbx://docs/how-it-works` resources to connected clients.
 
-MCP request bodies are limited to **1 MiB** and must finish reading within
-**10 seconds** before SDK handling. Oversized bodies return HTTP 413; read
+REST and MCP management request bodies are limited to **1 MiB** and must finish
+reading within **10 seconds** before dispatch. The limit includes JSON escaping
+and envelope fields, so `file write` may accept less than 1 MiB of text.
+Oversized bodies return HTTP 413; read
 timeouts return 408 and other body-read errors return 400. Accepted bytes and
 request context are preserved. This read deadline is cleared after body reading;
 it does not limit response streaming or sandbox reverse-proxy requests. MCP

@@ -17,6 +17,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/gin-gonic/gin"
+	"opensbx/models"
 )
 
 func TestMCPMetadataLoggerPreservesRequestBody(t *testing.T) {
@@ -56,8 +57,8 @@ func TestMCPMetadataLoggerAcceptsExactBodyLimitAndRejectsOneByteMore(t *testing.
 		wantStatus     int
 		wantDownstream bool
 	}{
-		{name: "exactly 1 MiB", bodyLength: mcpMaxBodyBytes, wantStatus: http.StatusOK, wantDownstream: true},
-		{name: "one byte over", bodyLength: mcpMaxBodyBytes + 1, wantStatus: http.StatusRequestEntityTooLarge},
+		{name: "exactly 1 MiB", bodyLength: models.MaxRequestBytes, wantStatus: http.StatusOK, wantDownstream: true},
+		{name: "one byte over", bodyLength: models.MaxRequestBytes + 1, wantStatus: http.StatusRequestEntityTooLarge},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			body := append(append([]byte(nil), validJSON...), bytes.Repeat([]byte(" "), tt.bodyLength-len(validJSON))...)
@@ -141,12 +142,17 @@ func TestMCPMetadataLoggerRejectsBodyReadErrorInsteadOfForwardingEmptyBody(t *te
 	}
 }
 
-func TestMCPMetadataLoggerHonorsShorterServerReadTimeoutWithoutTimingOutResponseStream(t *testing.T) {
+func TestManagementBodyTimeoutPreservesResponseStreaming(t *testing.T) {
+	t.Run("REST", func(t *testing.T) { checkBodyTimeout(t, limitRequestBody) })
+	t.Run("MCP", func(t *testing.T) { checkBodyTimeout(t, MCPMetadataLogger()) })
+}
+
+func checkBodyTimeout(t *testing.T, middleware gin.HandlerFunc) {
 	gin.SetMode(gin.TestMode)
 	const readTimeout = 100 * time.Millisecond
 	var downstreamCalls int
 	r := gin.New()
-	r.Use(MCPMetadataLogger())
+	r.Use(middleware)
 	r.POST("/v1/mcp", func(c *gin.Context) {
 		downstreamCalls++
 		_, _ = io.Copy(io.Discard, c.Request.Body)
@@ -310,7 +316,7 @@ func TestMCPMetadataLoggerClearsDeadlineForKeepaliveAfterItWouldHaveExpired(t *t
 
 	// The deadline set while reading the first request would now be expired if
 	// middleware failed to clear it before returning the accepted response.
-	time.Sleep(mcpBodyReadTimeout + 250*time.Millisecond)
+	time.Sleep(bodyReadTimeout + 250*time.Millisecond)
 	if _, err := fmt.Fprintf(connection, "GET /v1/mcp/stream HTTP/1.1\r\nHost: %s\r\n\r\n", server.Listener.Addr()); err != nil {
 		t.Fatalf("write keepalive request after deadline expiry: %v", err)
 	}

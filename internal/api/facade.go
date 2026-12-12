@@ -32,10 +32,15 @@ func (f *facade) Create(ctx context.Context, req models.CreateSandboxRequest) (m
 		return models.CreateSandboxResponse{}, err
 	}
 	resources := sandbox.ResourceLimits{}
+	var security sandbox.SecurityOptions
+	if v := req.Security; v != nil {
+		security = sandbox.SecurityOptions{Profile: v.Profile, Network: v.Network, ReadOnly: v.ReadOnly, DropAllCapabilities: v.DropAllCapabilities, NoNewPrivileges: v.NoNewPrivileges}
+	}
 	if req.Resources != nil {
 		resources = sandbox.ResourceLimits{MemoryMB: req.Resources.Memory, CPUs: req.Resources.CPUs}
+		security.PIDs, security.StorageMiB = req.Resources.PIDs, req.Resources.StorageMiB
 	}
-	x, err := f.app.Create(ctx, sandbox.CreateOptions{Image: req.Image, Ports: ports, Timeout: timeout, Resources: resources, Env: req.Env})
+	x, err := f.app.Create(ctx, sandbox.CreateOptions{Security: security, Image: req.Image, Ports: ports, Timeout: timeout, Resources: resources, Env: req.Env})
 	return models.CreateSandboxResponse{ID: string(x.ID), Name: x.Name, Ports: sandbox.PortStrings(x.Ports), URL: x.URL}, err
 }
 func summary(x sandbox.Summary) models.SandboxSummary {
@@ -54,7 +59,17 @@ func (f *facade) List(ctx context.Context) ([]models.SandboxSummary, error) {
 }
 func (f *facade) Inspect(ctx context.Context, id string) (models.SandboxDetail, error) {
 	x, err := f.app.Inspect(ctx, sandbox.SandboxID(id))
-	return models.SandboxDetail{ID: string(x.ID), Name: x.Name, Image: string(x.Image), Status: x.Status, Running: x.Running, Ports: sandbox.PortStrings(x.Ports), Resources: models.ResourceLimits{Memory: x.Resources.MemoryMB, CPUs: x.Resources.CPUs}, StartedAt: x.StartedAt, FinishedAt: x.FinishedAt, ExpiresAt: x.ExpiresAt, URL: x.URL}, err
+	detail := models.SandboxDetail{ID: string(x.ID), Name: x.Name, Image: string(x.Image), Status: x.Status, Running: x.Running, Ports: sandbox.PortStrings(x.Ports), Resources: models.ResourceLimits{Memory: x.Resources.MemoryMB, CPUs: x.Resources.CPUs}, StartedAt: x.StartedAt, FinishedAt: x.FinishedAt, ExpiresAt: x.ExpiresAt, URL: x.URL}
+	if p := x.Security; p != nil {
+		detail.Security = &models.SecurityPolicy{Version: p.Version, Profile: p.Profile, Network: p.Network, ReadOnly: p.ReadOnly, DropAllCapabilities: p.DropAllCapabilities, NoNewPrivileges: p.NoNewPrivileges, TmpMiB: p.TmpMiB}
+		if p.PIDs > 0 {
+			detail.Resources.PIDs = &p.PIDs
+		}
+		if p.StorageMiB > 0 {
+			detail.Resources.StorageMiB = &p.StorageMiB
+		}
+	}
+	return detail, err
 }
 func restart(x sandbox.Started, err error) (models.RestartResponse, error) {
 	return models.RestartResponse{Status: x.Status, Ports: sandbox.PortStrings(x.Ports), ExpiresAt: x.ExpiresAt}, err

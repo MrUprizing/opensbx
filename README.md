@@ -57,6 +57,12 @@ For configuration, image import/export, completion, MCP and migration, see
 [Usage](docs/usage.md). The API reference is available at
 `http://localhost:18089/swagger/index.html` while the server is running.
 
+For offline work, use `opensbx create node:22 --network none` without published
+ports. On Docker with PID limits, `--profile restricted` also makes the root
+read-only, bounds `/tmp` and process count, drops all capabilities and prevents
+privilege gains on exec. See [isolation profiles and runtime limits](docs/security.md)
+before running untrusted code.
+
 Command signals use verified guest PID/start-time identity, never argv matching
 or guessed host PIDs. Docker prepares identity when shell/proc support is available;
 shell-free images still execute directly, with signals unavailable for those commands.

@@ -69,20 +69,29 @@ func (h *Handler) listSandboxes(c *gin.Context) {
 
 // createSandbox handles POST /v1/sandboxes.
 // @Summary      Create a sandbox
-// @Description  Create an owned sandbox from a prepared local OCI image. Returns its ID and assigned host ports.
+// @Description  Create from a prepared local OCI image. Use /sandboxes/secure with an explicit policy to reject older servers without security support.
 // @Tags         sandboxes
 // @Accept       json
 // @Produce      json
 // @Param        body  body      models.CreateSandboxRequest  true  "Sandbox configuration"
 // @Success      201   {object}  models.CreateSandboxResponse
 // @Failure      400   {object}  ErrorResponse
+// @Failure      408   {object}  ErrorResponse
+// @Failure      413   {object}  ErrorResponse
 // @Failure      500   {object}  ErrorResponse
 // @Security     ApiKeyAuth
 // @Router       /sandboxes [post]
+// @Router       /sandboxes/secure [post]
 func (h *Handler) createSandbox(c *gin.Context) {
 	var req models.CreateSandboxRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		badRequest(c, err.Error())
+	decoder := json.NewDecoder(c.Request.Body)
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&req); err != nil || req.Image == "" || decoder.Decode(new(any)) != io.EOF {
+		badRequest(c, "expected one sandbox request with an image and recognized fields")
+		return
+	}
+	if c.FullPath() == "/v1/sandboxes/secure" && !req.HasSecurityOptions() {
+		badRequest(c, "explicit security options or resource limits required")
 		return
 	}
 

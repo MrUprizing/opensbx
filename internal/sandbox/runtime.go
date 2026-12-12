@@ -9,6 +9,7 @@ import (
 type CommandID string
 type ImageID string
 type CreateOptions struct {
+	Security  SecurityOptions
 	Image     string
 	Ports     []Port
 	Timeout   time.Duration
@@ -16,6 +17,7 @@ type CreateOptions struct {
 	Env       []string
 }
 type RunOptions struct {
+	Security  SecurityPolicy
 	ID        SandboxID
 	Image     PreparedImage
 	Ports     []Port
@@ -40,6 +42,7 @@ type Summary struct {
 }
 type Detail struct {
 	Summary
+	Security              *SecurityPolicy
 	Running               bool
 	Resources             ResourceLimits
 	StartedAt, FinishedAt string

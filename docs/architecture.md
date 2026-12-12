@@ -79,6 +79,14 @@ the relevant adapter, and OCI image operations in `internal/images`.
 ## Invariants
 
 - The public REST/MCP contract is independent of Docker and Apple identifiers.
+- `internal/service` resolves the daemon minimum, requested profile, overrides
+  and runtime capabilities before materialization. Runtime adapters translate
+  the resulting value, check the native configuration and persist the versioned
+  policy with ownership in SQLite. Lifecycle operations reuse that policy, never
+  current defaults. A missing policy denotes a legacy row. See [security](security.md).
+- REST and MCP share one bounded request reader, after optional authentication.
+  Its deadline applies only to reading the management body. The app reverse
+  proxy is selected outside the management router.
 - Runtime operations require recorded ownership; listing native resources does
   not adopt them.
 - Sandbox creation retains a bounded compensation/recovery path if adoption fails.

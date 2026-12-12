@@ -14,12 +14,13 @@ import (
 const DefaultAddr = "127.0.0.1:18089"
 
 type Config struct {
-	Runtime  string
-	Addr     string
-	APIKey   string
-	LogFile  string
-	DataDir  string
-	LegacyDB string
+	MinimumProfile string
+	Runtime        string
+	Addr           string
+	APIKey         string
+	LogFile        string
+	DataDir        string
+	LegacyDB       string
 }
 
 func DefaultDataDir() string {
@@ -59,6 +60,7 @@ func Parse(args []string) (*Config, error) {
 	addr := fs.String("addr", envOrDefault("ADDR", DefaultAddr), "Loopback HTTP address for API, MCP and sandbox URLs")
 	logFile := fs.String("log-file", envOrDefault("LOG_FILE", "opensbx.log"), "Path to log file")
 	runtime := fs.String("runtime", "", "Sandbox runtime: docker or container")
+	minimum := fs.String("minimum-profile", "compatible", "Minimum sandbox isolation profile")
 	dataDir := fs.String("data-dir", DefaultDataDir(), "OpenSBX local data directory")
 	legacyDB := fs.String("legacy-db", "", "Explicit legacy execution database path; back it up first and select its original runtime")
 	if err := fs.Parse(args); err != nil {
@@ -70,7 +72,10 @@ func Parse(args []string) (*Config, error) {
 	if err := ValidateAddr(*addr); err != nil {
 		return nil, err
 	}
-	return &Config{Runtime: *runtime, Addr: *addr, APIKey: os.Getenv("API_KEY"), LogFile: normalizeLogFile(*logFile), DataDir: *dataDir, LegacyDB: *legacyDB}, nil
+	if *minimum != "compatible" && *minimum != "restricted" {
+		return nil, fmt.Errorf("--minimum-profile must be compatible or restricted")
+	}
+	return &Config{MinimumProfile: *minimum, Runtime: *runtime, Addr: *addr, APIKey: os.Getenv("API_KEY"), LogFile: normalizeLogFile(*logFile), DataDir: *dataDir, LegacyDB: *legacyDB}, nil
 }
 
 func ValidateAddr(addr string) error {

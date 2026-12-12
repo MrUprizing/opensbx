@@ -95,7 +95,7 @@ func (c *Client) Capabilities(ctx context.Context) (sandbox.Capabilities, error)
 	case "x86_64":
 		arch = "amd64"
 	}
-	return sandbox.Capabilities{Runtime: "docker", Version: info.Info.ServerVersion + "/docker-archive-v2", Platform: sandbox.Platform{OS: info.Info.OSType, Architecture: arch}, Pause: true, FractionalCPU: true}, nil
+	return sandbox.Capabilities{Runtime: "docker", Version: info.Info.ServerVersion + "/docker-archive-v2", Platform: sandbox.Platform{OS: info.Info.OSType, Architecture: arch}, Pause: true, FractionalCPU: true, Security: securityCapabilities(info.Info)}, nil
 }
 
 // wrapNotFound converts Docker "not found" errors to ErrNotFound.

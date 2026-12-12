@@ -7,6 +7,8 @@ import (
 	"io"
 	"strings"
 
+	moby "github.com/moby/moby/client"
+	"opensbx/internal/sandbox"
 	"opensbx/internal/terminaltext"
 )
 
@@ -14,6 +16,23 @@ import (
 func (c *Client) file(ctx context.Context, id, path, script string, stdin io.Reader) (string, error) {
 	if path == "" || strings.ContainsRune(path, 0) {
 		return "", errors.New("guest path must be nonempty and contain no NUL")
+	}
+	// File operations launch their own guest exec, outside ExecCommand.
+	row, err := c.repo.WithContext(ctx).FindByNativeID(id)
+	if err != nil {
+		return "", err
+	}
+	if row == nil {
+		return "", sandbox.ErrNotFound
+	}
+	if row.Security != nil && row.Security.Constrained() {
+		info, err := c.cli.ContainerInspect(ctx, id, moby.ContainerInspectOptions{})
+		if err != nil {
+			return "", wrapNotFound(err)
+		}
+		if err := verifyOwnerSecurity(row, info.Container); err != nil {
+			return "", err
+		}
 	}
 	cmd := []string{"/bin/sh", "-c", `case "$1" in /*) ;; *) set -- "./$1";; esac; ` + script, "opensbx-file", path}
 	result, err := c.execWithStdin(ctx, id, cmd, stdin)

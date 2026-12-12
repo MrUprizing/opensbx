@@ -67,10 +67,20 @@ func (h *harness) mcpWorkflow(t *testing.T) {
 		require.NotContains(t, states, h.owned[h.cliSandboxID], "MCP must delete the same CLI-owned native resource")
 		h.cliSandboxID = ""
 	}
+	rejected, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "sandbox_create", Arguments: map[string]any{
+		"image": importedImage, "security": map[string]string{"network": "none"}, "ports": []string{"8080"},
+	}})
+	require.NoError(t, err)
+	require.True(t, rejected.IsError)
 	var sb models.CreateSandboxResponse
-	call("sandbox_create", map[string]any{"image": importedImage, "timeout": 300}, &sb)
+	call("sandbox_create", map[string]any{"image": importedImage, "timeout": 300, "security": map[string]string{"network": "none"}}, &sb)
 	require.NoError(t, h.captureOwnership())
 	require.Contains(t, h.owned, sb.ID)
+	var detail models.SandboxDetail
+	call("sandbox_get", map[string]any{"id": sb.ID}, &detail)
+	require.NotNil(t, detail.Security)
+	require.Equal(t, "none", detail.Security.Network)
+	require.Equal(t, detail.Security, h.inspect(t, sb.ID).Security)
 	var command models.CommandResponse
 	call("command_exec", map[string]any{"sandbox_id": sb.ID, "command": "echo", "args": []string{sb.ID}, "wait": true}, &command)
 	require.NotNil(t, command.Command.ExitCode)

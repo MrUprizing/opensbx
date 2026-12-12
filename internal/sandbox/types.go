@@ -16,6 +16,7 @@ type ResourceLimits struct {
 	CPUs     float64
 }
 type Capabilities struct {
+	Security             SecurityCapabilities
 	Runtime, Version     string
 	Platform             Platform
 	Pause, FractionalCPU bool

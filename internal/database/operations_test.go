@@ -48,7 +48,7 @@ func TestLegacySandboxRowsMigrateWithoutAdoptionOrMetadataLoss(t *testing.T) {
 	if row.ID != "legacy-id" || row.NativeID != "" || row.Name != "legacy-name" || row.Image != "node:20" || row.Ports["3000/tcp"] != "32768" {
 		t.Fatalf("migration changed legacy metadata: %+v", row)
 	}
-	if row.RuntimeKind != "" || row.AttemptToken != "" || row.ExpiresAt != nil {
+	if row.RuntimeKind != "" || row.AttemptToken != "" || row.ExpiresAt != nil || row.Security != nil {
 		t.Fatalf("migration implicitly adopted legacy ownership: %+v", row)
 	}
 	ops, err := NewRepository(migrated).Operations("docker")

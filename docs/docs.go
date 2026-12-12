@@ -257,7 +257,7 @@ const docTemplate = `{
                         "ApiKeyAuth": []
                     }
                 ],
-                "description": "Create an owned sandbox from a prepared local OCI image. Returns its ID and assigned host ports.",
+                "description": "Create from a prepared local OCI image. Use /sandboxes/secure with an explicit policy to reject older servers without security support.",
                 "consumes": [
                     "application/json"
                 ],
@@ -288,6 +288,81 @@ const docTemplate = `{
                     },
                     "400": {
                         "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.ErrorResponse"
+                        }
+                    },
+                    "408": {
+                        "description": "Request Timeout",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.ErrorResponse"
+                        }
+                    },
+                    "413": {
+                        "description": "Request Entity Too Large",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.ErrorResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.ErrorResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/sandboxes/secure": {
+            "post": {
+                "security": [
+                    {
+                        "ApiKeyAuth": []
+                    }
+                ],
+                "description": "Create from a prepared local OCI image. Use /sandboxes/secure with an explicit policy to reject older servers without security support.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "sandboxes"
+                ],
+                "summary": "Create a sandbox",
+                "parameters": [
+                    {
+                        "description": "Sandbox configuration",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/models.CreateSandboxRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "201": {
+                        "description": "Created",
+                        "schema": {
+                            "$ref": "#/definitions/models.CreateSandboxResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.ErrorResponse"
+                        }
+                    },
+                    "408": {
+                        "description": "Request Timeout",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.ErrorResponse"
+                        }
+                    },
+                    "413": {
+                        "description": "Request Entity Too Large",
                         "schema": {
                             "$ref": "#/definitions/internal_api.ErrorResponse"
                         }
@@ -1450,12 +1525,15 @@ const docTemplate = `{
                     ]
                 },
                 "resources": {
-                    "description": "CPU/memory limits, nil = defaults (1GB RAM, 1 vCPU)",
+                    "description": "Defaults: 1 GiB RAM, 1 vCPU and profile-specific limits.",
                     "allOf": [
                         {
                             "$ref": "#/definitions/models.ResourceLimits"
                         }
                     ]
+                },
+                "security": {
+                    "$ref": "#/definitions/models.SecurityOptions"
                 },
                 "timeout": {
                     "description": "seconds until auto-stop, 0 = default (900s)",
@@ -1673,9 +1751,19 @@ const docTemplate = `{
                     "example": 1
                 },
                 "memory": {
-                    "description": "memory limit in MB (e.g. 512 = 512MB). Default: 1024 (1GB), Max: 8192 (8GB)",
+                    "description": "memory limit in MiB. Default: 1024, Max: 8192",
                     "type": "integer",
                     "example": 1024
+                },
+                "pids": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "example": 128
+                },
+                "storage_mib": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "example": 2048
                 }
             }
         },
@@ -1726,6 +1814,9 @@ const docTemplate = `{
                 "running": {
                     "type": "boolean"
                 },
+                "security": {
+                    "$ref": "#/definitions/models.SecurityPolicy"
+                },
                 "started_at": {
                     "type": "string"
                 },
@@ -1770,6 +1861,60 @@ const docTemplate = `{
                 },
                 "pids": {
                     "description": "number of running processes",
+                    "type": "integer"
+                }
+            }
+        },
+        "models.SecurityOptions": {
+            "type": "object",
+            "properties": {
+                "drop_all_capabilities": {
+                    "type": "boolean"
+                },
+                "network": {
+                    "type": "string",
+                    "enum": [
+                        "default",
+                        "none"
+                    ]
+                },
+                "no_new_privileges": {
+                    "type": "boolean"
+                },
+                "profile": {
+                    "type": "string",
+                    "enum": [
+                        "compatible",
+                        "restricted"
+                    ]
+                },
+                "read_only": {
+                    "type": "boolean"
+                }
+            }
+        },
+        "models.SecurityPolicy": {
+            "type": "object",
+            "properties": {
+                "drop_all_capabilities": {
+                    "type": "boolean"
+                },
+                "network": {
+                    "type": "string"
+                },
+                "no_new_privileges": {
+                    "type": "boolean"
+                },
+                "profile": {
+                    "type": "string"
+                },
+                "read_only": {
+                    "type": "boolean"
+                },
+                "tmp_mib": {
+                    "type": "integer"
+                },
+                "version": {
                     "type": "integer"
                 }
             }

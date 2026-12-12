@@ -9,12 +9,15 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"opensbx/models"
 )
 
 type options struct {
 	addr, ttl, memory, cpus, cwd, input, signal string
 	json, quiet, detach, follow                 bool
 	ports, env                                  []string
+	security                                    models.SecurityOptions
+	pids, storage                               *int64
 }
 
 func bindOptions(cmd *cobra.Command, spec commandSpec) *options {
@@ -24,6 +27,15 @@ func bindOptions(cmd *cobra.Command, spec commandSpec) *options {
 		fs.StringVar(&o.ttl, "ttl", "", "TTL duration in whole seconds, e.g. 15m")
 	}
 	if spec.name == "create" {
+		fs.StringVar(&o.security.Profile, "profile", "", "Isolation: compatible or restricted (defaults to server minimum)")
+		fs.StringVar(&o.security.Network, "network", "", "Networking: default or none (no published ports)")
+		fs.Bool("read-only", false, "Mount the root filesystem read-only")
+		fs.Bool("drop-all-capabilities", false, "Drop all Linux capabilities")
+		fs.Bool("no-new-privileges", false, "Prevent gaining privileges on exec")
+		fs.Int64("pids-limit", 0, "Maximum number of tasks, including threads")
+		fs.String("storage", "", "Writable-layer quota, e.g. 2GiB (requires runtime support)")
+		_ = cmd.RegisterFlagCompletionFunc("profile", fixedCompletions("compatible", "restricted"))
+		_ = cmd.RegisterFlagCompletionFunc("network", fixedCompletions("default", "none"))
 		fs.StringArrayVarP(&o.ports, "port", "p", nil, "Guest port, repeatable (e.g. 3000 or 3000/tcp)")
 		fs.StringVar(&o.memory, "memory", "", "Memory with explicit units: MiB/GiB or MB/GB; whole MiB required")
 		fs.StringVar(&o.cpus, "cpus", "", "Fractional CPU limit (0 through 4; 0 uses backend default)")
@@ -49,6 +61,45 @@ func bindOptions(cmd *cobra.Command, spec commandSpec) *options {
 	return o
 }
 
+func (o *options) isolationFlags(cmd *cobra.Command) error {
+	fs := cmd.Flags()
+	if fs.Changed("profile") && o.security.Profile != "compatible" && o.security.Profile != "restricted" {
+		return errors.New("--profile must be compatible or restricted")
+	}
+	if fs.Changed("network") && o.security.Network != "default" && o.security.Network != "none" {
+		return errors.New("--network must be default or none")
+	}
+	if len(o.ports) != 0 && (o.security.Network == "none" || o.security.Profile == "restricted") {
+		return errors.New("isolated networking cannot be combined with --port")
+	}
+	for flag, field := range map[string]**bool{
+		"read-only":             &o.security.ReadOnly,
+		"drop-all-capabilities": &o.security.DropAllCapabilities,
+		"no-new-privileges":     &o.security.NoNewPrivileges,
+	} {
+		if fs.Changed(flag) {
+			v, _ := fs.GetBool(flag)
+			*field = &v
+		}
+	}
+	if fs.Changed("pids-limit") {
+		n, err := fs.GetInt64("pids-limit")
+		if err != nil || n < 1 || n > 1<<31-1 {
+			return errors.New("--pids-limit must be between 1 and 2147483647")
+		}
+		o.pids = &n
+	}
+	if fs.Changed("storage") {
+		raw, _ := fs.GetString("storage")
+		n, ok := sizeMiB(raw)
+		if !ok || n < 1 || n > (1<<63-1)>>20 {
+			return errors.New("--storage requires explicit units and a positive whole MiB size, e.g. 2GiB")
+		}
+		o.storage = &n
+	}
+	return nil
+}
+
 func durationSeconds(value string, required bool) (int, error) {
 	if value == "" && !required {
 		return 0, nil
@@ -65,6 +116,13 @@ func durationSeconds(value string, required bool) (int, error) {
 }
 
 func memoryMiB(value string) (int64, error) {
+	if n, ok := sizeMiB(value); ok && n <= 8192 {
+		return n, nil
+	}
+	return 0, errors.New("--memory requires explicit units and an exact whole MiB from 0 to 8192 (e.g. 512MiB or 1GiB; MB/GB are decimal)")
+}
+
+func sizeMiB(value string) (int64, bool) {
 	units := []struct {
 		suffix string
 		bytes  int64
@@ -78,12 +136,12 @@ func memoryMiB(value string) (int64, error) {
 			break
 		}
 		number.Mul(number, big.NewRat(unit.bytes, 1<<20))
-		if !number.IsInt() || !number.Num().IsInt64() || number.Num().Int64() > 8192 {
+		if !number.IsInt() || !number.Num().IsInt64() {
 			break
 		}
-		return number.Num().Int64(), nil
+		return number.Num().Int64(), true
 	}
-	return 0, errors.New("--memory requires explicit units and an exact whole MiB from 0 to 8192 (e.g. 512MiB or 1GiB; MB/GB are decimal)")
+	return 0, false
 }
 
 func cpuLimit(value string) (float64, error) {

@@ -84,6 +84,9 @@ func (c *Client) ExecCommand(ctx context.Context, sandboxID string, req runtimei
 	if !info.Container.State.Running {
 		return runtimeio.CommandDetail{}, sandbox.ErrNotRunning
 	}
+	if err := c.verifyStoredSecurity(ctx, sandboxID, info.Container); err != nil {
+		return runtimeio.CommandDetail{}, err
+	}
 
 	cmdID := generateCmdID()
 	now := time.Now().UnixMilli()

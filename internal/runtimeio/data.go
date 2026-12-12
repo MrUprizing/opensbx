@@ -2,13 +2,18 @@
 // These records are not HTTP DTOs and are never returned by the application port.
 package runtimeio
 
-import "time"
+import (
+	"time"
+
+	"opensbx/internal/sandbox"
+)
 
 type ResourceLimits struct {
 	Memory int64
 	CPUs   float64
 }
 type CreateSandboxRequest struct {
+	Security  sandbox.SecurityPolicy
 	Image     string
 	Ports     []string
 	Timeout   int

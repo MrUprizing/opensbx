@@ -2,19 +2,49 @@ package models
 
 import "time"
 
-// ResourceLimits defines CPU and memory constraints for a sandbox.
+// MaxRequestBytes includes the entire encoded management request.
+const MaxRequestBytes = 1 << 20
+
+type SecurityOptions struct {
+	Profile             string `json:"profile,omitempty" enums:"compatible,restricted"`
+	Network             string `json:"network,omitempty" enums:"default,none"`
+	ReadOnly            *bool  `json:"read_only,omitempty"`
+	DropAllCapabilities *bool  `json:"drop_all_capabilities,omitempty"`
+	NoNewPrivileges     *bool  `json:"no_new_privileges,omitempty"`
+}
+
+// SecurityPolicy describes enforced creation settings, absent for legacy rows.
+type SecurityPolicy struct {
+	Version             int    `json:"version"`
+	Profile             string `json:"profile"`
+	Network             string `json:"network"`
+	ReadOnly            bool   `json:"read_only"`
+	DropAllCapabilities bool   `json:"drop_all_capabilities"`
+	NoNewPrivileges     bool   `json:"no_new_privileges"`
+	TmpMiB              int64  `json:"tmp_mib,omitempty"`
+}
+
+// ResourceLimits defines CPU, memory, task and writable-layer constraints.
 type ResourceLimits struct {
-	Memory int64   `json:"memory" example:"1024"` // memory limit in MB (e.g. 512 = 512MB). Default: 1024 (1GB), Max: 8192 (8GB)
-	CPUs   float64 `json:"cpus" example:"1.0"`    // fractional CPU limit (e.g. 1.5). Default: 1.0, Max: 4.0
+	PIDs       *int64  `json:"pids,omitempty" minimum:"1" example:"128"`
+	StorageMiB *int64  `json:"storage_mib,omitempty" minimum:"1" example:"2048"`
+	Memory     int64   `json:"memory,omitempty" example:"1024"` // memory limit in MiB. Default: 1024, Max: 8192
+	CPUs       float64 `json:"cpus,omitempty" example:"1.0"`    // fractional CPU limit (e.g. 1.5). Default: 1.0, Max: 4.0
 }
 
 // CreateSandboxRequest is the body for POST /v1/sandboxes
 type CreateSandboxRequest struct {
-	Image     string          `json:"image" binding:"required" example:"node:24"`
-	Ports     []string        `json:"ports" example:"3000,8080"` // container ports to expose, e.g. ["3000", "8080/tcp"]. First port is the default for proxy routing.
-	Timeout   int             `json:"timeout" example:"900"`     // seconds until auto-stop, 0 = default (900s)
-	Resources *ResourceLimits `json:"resources"`                 // CPU/memory limits, nil = defaults (1GB RAM, 1 vCPU)
-	Env       []string        `json:"env"`                       // extra environment variables (e.g. ["KEY=VALUE"])
+	Security  *SecurityOptions `json:"security,omitempty"`
+	Image     string           `json:"image" binding:"required" example:"node:24"`
+	Ports     []string         `json:"ports" example:"3000,8080"` // container ports to expose, e.g. ["3000", "8080/tcp"]. First port is the default for proxy routing.
+	Timeout   int              `json:"timeout" example:"900"`     // seconds until auto-stop, 0 = default (900s)
+	Resources *ResourceLimits  `json:"resources"`                 // Defaults: 1 GiB RAM, 1 vCPU and profile-specific limits.
+	Env       []string         `json:"env"`                       // extra environment variables (e.g. ["KEY=VALUE"])
+}
+
+func (r CreateSandboxRequest) HasSecurityOptions() bool {
+	return r.Security != nil && *r.Security != (SecurityOptions{}) ||
+		r.Resources != nil && (r.Resources.PIDs != nil || r.Resources.StorageMiB != nil)
 }
 
 // CreateSandboxResponse is the response for POST /v1/sandboxes
@@ -39,17 +69,18 @@ type SandboxSummary struct {
 
 // SandboxDetail is the full inspect response with only relevant fields.
 type SandboxDetail struct {
-	ID         string         `json:"id"`
-	Name       string         `json:"name"`
-	Image      string         `json:"image"`
-	Status     string         `json:"status"`
-	Running    bool           `json:"running"`
-	Ports      []string       `json:"ports"`
-	Resources  ResourceLimits `json:"resources"`
-	StartedAt  string         `json:"started_at"`
-	FinishedAt string         `json:"finished_at"`
-	ExpiresAt  *time.Time     `json:"expires_at,omitempty"`
-	URL        string         `json:"url,omitempty"`
+	Security   *SecurityPolicy `json:"security,omitempty"`
+	ID         string          `json:"id"`
+	Name       string          `json:"name"`
+	Image      string          `json:"image"`
+	Status     string          `json:"status"`
+	Running    bool            `json:"running"`
+	Ports      []string        `json:"ports"`
+	Resources  ResourceLimits  `json:"resources"`
+	StartedAt  string          `json:"started_at"`
+	FinishedAt string          `json:"finished_at"`
+	ExpiresAt  *time.Time      `json:"expires_at,omitempty"`
+	URL        string          `json:"url,omitempty"`
 }
 
 // RestartResponse is the response for POST /v1/sandboxes/:id/restart

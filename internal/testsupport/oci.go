@@ -20,7 +20,7 @@ func OCIArchive(t testing.TB) (string, v1.Platform) {
 }
 
 // OCIArchivePlatform creates a fully valid one-variant index for platform.
-func OCIArchivePlatform(t testing.TB, platform v1.Platform) (string, v1.Platform) {
+func OCIArchivePlatform(t testing.TB, platform v1.Platform, volumes ...string) (string, v1.Platform) {
 	t.Helper()
 	image, err := random.Image(256, 1)
 	if err != nil {
@@ -34,6 +34,12 @@ func OCIArchivePlatform(t testing.TB, platform v1.Platform) (string, v1.Platform
 		t.Fatal("OCI fixture platform must include OS and architecture")
 	}
 	config.OS, config.Architecture, config.Variant = platform.OS, platform.Architecture, platform.Variant
+	if len(volumes) != 0 {
+		config.Config.Volumes = make(map[string]struct{}, len(volumes))
+		for _, path := range volumes {
+			config.Config.Volumes[path] = struct{}{}
+		}
+	}
 	image, err = mutate.ConfigFile(image, config)
 	if err != nil {
 		t.Fatal(err)

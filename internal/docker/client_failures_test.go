@@ -106,6 +106,7 @@ func TestFileOperationsSurfaceExecTransportFailures(t *testing.T) {
 		for _, stage := range []string{"create", "attach", "inspect", "malformed stream"} {
 			t.Run(operation+"/"+stage, func(t *testing.T) {
 				dc, fixture := newDockerFixture(t)
+				seedDockerLifecycleOwner(t, dc, "container-1")
 				switch stage {
 				case "create":
 					fixture.fail["POST /containers/container-1/exec"] = http.StatusInternalServerError
@@ -161,6 +162,7 @@ func TestFileOperationsRejectNonzeroGuestExit(t *testing.T) {
 	for _, operation := range []string{"read", "write", "delete", "list"} {
 		t.Run(operation, func(t *testing.T) {
 			dc, fixture := newDockerFixture(t)
+			seedDockerLifecycleOwner(t, dc, "container-1")
 			if operation == "write" {
 				fixture.directExecExitCodes = []int{0, 23}
 			} else {
@@ -190,6 +192,7 @@ func TestFileOperationsRejectNonzeroGuestExit(t *testing.T) {
 
 func TestWriteFileStopsWhenGuestDirectoryCreationFails(t *testing.T) {
 	dc, fixture := newDockerFixture(t)
+	seedDockerLifecycleOwner(t, dc, "container-1")
 	fixture.directExecExitCode = 23
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
@@ -206,6 +209,7 @@ func TestWriteFileStopsWhenGuestDirectoryCreationFails(t *testing.T) {
 
 func TestFileOperationErrorEscapesAndBoundsGuestDiagnostics(t *testing.T) {
 	dc, fixture := newDockerFixture(t)
+	seedDockerLifecycleOwner(t, dc, "container-1")
 	fixture.directExecExitCode = 19
 	fixture.directExecStdout = []byte("private file content")
 	fixture.directExecStderr = []byte("\x1b[31m\r\n" + strings.Repeat("d", 300))
@@ -229,6 +233,7 @@ func TestWriteFileKeepsGuestPathOutOfShellSource(t *testing.T) {
 	} {
 		t.Run(path, func(t *testing.T) {
 			dc, fixture := newDockerFixture(t)
+			seedDockerLifecycleOwner(t, dc, "container-1")
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 			defer cancel()
 			if err := dc.WriteFile(ctx, "container-1", path, "safe content"); err != nil {
@@ -270,6 +275,7 @@ func TestFileOperationsProtectOptionLikeGuestPaths(t *testing.T) {
 	} {
 		t.Run(tc.operation, func(t *testing.T) {
 			dc, fixture := newDockerFixture(t)
+			seedDockerLifecycleOwner(t, dc, "container-1")
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 			defer cancel()
 			switch tc.operation {

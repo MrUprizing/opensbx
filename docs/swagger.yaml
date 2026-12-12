@@ -84,7 +84,9 @@ definitions:
       resources:
         allOf:
         - $ref: '#/definitions/models.ResourceLimits'
-        description: CPU/memory limits, nil = defaults (1GB RAM, 1 vCPU)
+        description: 'Defaults: 1 GiB RAM, 1 vCPU and profile-specific limits.'
+      security:
+        $ref: '#/definitions/models.SecurityOptions'
       timeout:
         description: seconds until auto-stop, 0 = default (900s)
         example: 900
@@ -236,9 +238,16 @@ definitions:
         example: 1
         type: number
       memory:
-        description: 'memory limit in MB (e.g. 512 = 512MB). Default: 1024 (1GB),
-          Max: 8192 (8GB)'
+        description: 'memory limit in MiB. Default: 1024, Max: 8192'
         example: 1024
+        type: integer
+      pids:
+        example: 128
+        minimum: 1
+        type: integer
+      storage_mib:
+        example: 2048
+        minimum: 1
         type: integer
     type: object
   models.RestartResponse:
@@ -272,6 +281,8 @@ definitions:
         $ref: '#/definitions/models.ResourceLimits'
       running:
         type: boolean
+      security:
+        $ref: '#/definitions/models.SecurityPolicy'
       started_at:
         type: string
       status:
@@ -301,6 +312,42 @@ definitions:
         description: memory usage and limit
       pids:
         description: number of running processes
+        type: integer
+    type: object
+  models.SecurityOptions:
+    properties:
+      drop_all_capabilities:
+        type: boolean
+      network:
+        enum:
+        - default
+        - none
+        type: string
+      no_new_privileges:
+        type: boolean
+      profile:
+        enum:
+        - compatible
+        - restricted
+        type: string
+      read_only:
+        type: boolean
+    type: object
+  models.SecurityPolicy:
+    properties:
+      drop_all_capabilities:
+        type: boolean
+      network:
+        type: string
+      no_new_privileges:
+        type: boolean
+      profile:
+        type: string
+      read_only:
+        type: boolean
+      tmp_mib:
+        type: integer
+      version:
         type: integer
     type: object
 host: localhost:18089
@@ -467,8 +514,8 @@ paths:
     post:
       consumes:
       - application/json
-      description: Create an owned sandbox from a prepared local OCI image. Returns
-        its ID and assigned host ports.
+      description: Create from a prepared local OCI image. Use /sandboxes/secure with
+        an explicit policy to reject older servers without security support.
       parameters:
       - description: Sandbox configuration
         in: body
@@ -485,6 +532,14 @@ paths:
             $ref: '#/definitions/models.CreateSandboxResponse'
         "400":
           description: Bad Request
+          schema:
+            $ref: '#/definitions/internal_api.ErrorResponse'
+        "408":
+          description: Request Timeout
+          schema:
+            $ref: '#/definitions/internal_api.ErrorResponse'
+        "413":
+          description: Request Entity Too Large
           schema:
             $ref: '#/definitions/internal_api.ErrorResponse'
         "500":
@@ -1161,6 +1216,47 @@ paths:
       security:
       - ApiKeyAuth: []
       summary: Stop a sandbox
+      tags:
+      - sandboxes
+  /sandboxes/secure:
+    post:
+      consumes:
+      - application/json
+      description: Create from a prepared local OCI image. Use /sandboxes/secure with
+        an explicit policy to reject older servers without security support.
+      parameters:
+      - description: Sandbox configuration
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/models.CreateSandboxRequest'
+      produces:
+      - application/json
+      responses:
+        "201":
+          description: Created
+          schema:
+            $ref: '#/definitions/models.CreateSandboxResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/internal_api.ErrorResponse'
+        "408":
+          description: Request Timeout
+          schema:
+            $ref: '#/definitions/internal_api.ErrorResponse'
+        "413":
+          description: Request Entity Too Large
+          schema:
+            $ref: '#/definitions/internal_api.ErrorResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/internal_api.ErrorResponse'
+      security:
+      - ApiKeyAuth: []
+      summary: Create a sandbox
       tags:
       - sandboxes
 securityDefinitions:

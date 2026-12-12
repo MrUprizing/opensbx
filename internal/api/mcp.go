@@ -34,11 +34,12 @@ func addMCPTools(server *mcp.Server, d *facade) {
 	}
 
 	type sandboxCreateArgs struct {
-		Image     string                 `json:"image" jsonschema:"managed OCI image (required), e.g. node:24"`
-		Ports     []string               `json:"ports,omitempty" jsonschema:"container ports, e.g. [3000,8080/tcp]"`
-		Timeout   int                    `json:"timeout,omitempty" jsonschema:"auto stop timeout in seconds (0 uses default)"`
-		Resources *models.ResourceLimits `json:"resources,omitempty" jsonschema:"resource limits"`
-		Env       []string               `json:"env,omitempty" jsonschema:"environment vars as KEY=VALUE"`
+		Security  *models.SecurityOptions `json:"security,omitempty" jsonschema:"Isolation profile and controls. Network none forbids published ports."`
+		Image     string                  `json:"image" jsonschema:"managed OCI image (required), e.g. node:24"`
+		Ports     []string                `json:"ports,omitempty" jsonschema:"container ports, e.g. [3000,8080/tcp]"`
+		Timeout   int                     `json:"timeout,omitempty" jsonschema:"auto stop timeout in seconds (0 uses default)"`
+		Resources *models.ResourceLimits  `json:"resources,omitempty" jsonschema:"resource limits"`
+		Env       []string                `json:"env,omitempty" jsonschema:"environment vars as KEY=VALUE"`
 	}
 
 	type sandboxRenewArgs struct {
@@ -118,7 +119,7 @@ func addMCPTools(server *mcp.Server, d *facade) {
 			return mcpJSON(map[string]any{"sandboxes": items})
 		})
 
-	mcp.AddTool(server, &mcp.Tool{Name: "sandbox_create", Description: "Create a sandbox"},
+	mcp.AddTool(server, &mcp.Tool{Name: "sandbox_create", Description: "Create a sandbox with optional compatible or restricted isolation, pids and storage_mib limits. Unsupported restrictions fail."},
 		func(ctx context.Context, _ *mcp.CallToolRequest, args sandboxCreateArgs) (*mcp.CallToolResult, any, error) {
 			if args.Image == "" {
 				return nil, nil, fmt.Errorf("image is required")
@@ -136,6 +137,7 @@ func addMCPTools(server *mcp.Server, d *facade) {
 			}
 
 			resp, err := d.Create(ctx, models.CreateSandboxRequest{
+				Security:  args.Security,
 				Image:     args.Image,
 				Ports:     args.Ports,
 				Timeout:   args.Timeout,
@@ -512,7 +514,7 @@ Goal: %s
 Sandbox ID: %s
 
 Workflow:
-1) If sandbox_id is missing, call sandbox_create with image/ports/timeout.
+1) If sandbox_id is missing, call sandbox_create with image/ports/timeout and requested security settings. Never relax a requested policy on failure.
 2) Verify with sandbox_get or sandbox_list.
 3) Run commands only inside the sandbox with command_exec.
 4) For long processes (e.g., dev servers), use command_exec with wait=false and then command_logs / command_get.
@@ -555,7 +557,7 @@ func mcpHowItWorksDoc() string {
 Opensbx exposes tools to manage isolated local sandboxes.
 
 ## Core mental model
-- ` + "`sandbox_create`" + ` provisions a container.
+- ` + "`sandbox_create`" + ` provisions a container. Use security.profile=restricted for offline, read-only execution with bounded /tmp, fewer privileges and a process limit. Use sandbox_get to inspect security and resources.
 - ` + "`command_exec`" + ` runs processes inside that container.
 - ` + "`file_read`" + ` / ` + "`file_write`" + ` edits files in the container filesystem.
 - ` + "`sandbox_delete`" + ` destroys the environment.

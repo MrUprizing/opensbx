@@ -269,6 +269,20 @@ func (c *Client) reconcile(ctx context.Context, op database.Operation) error {
 		} else {
 			if info.Status.State != "running" {
 				deadline = nil
+			} else {
+				row, err := repo.FindByNativeID(op.NativeID)
+				if err != nil {
+					return err
+				}
+				if row == nil {
+					return sandbox.ErrNotFound
+				}
+				if row.Security != nil && verifySecurity(info, *row.Security) != nil {
+					if _, err := c.run(ctx, nil, "stop", op.NativeID); err != nil {
+						return runtimeio.DeferRecovery(err)
+					}
+					deadline = nil
+				}
 			}
 			mapped, err := networkPorts(info)
 			if err != nil {

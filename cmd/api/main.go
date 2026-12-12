@@ -143,6 +143,10 @@ func runServer(args []string) error {
 	if err != nil {
 		return fmt.Errorf("sandbox recovery incomplete (durable intents retained; restore runtime/database access and restart): %w", err)
 	}
+	if err := app.RequireProfile(ctx, cfg.MinimumProfile); err != nil {
+		log.Printf("minimum isolation profile: %v", err)
+		return fmt.Errorf("minimum isolation profile: %w", err)
+	}
 	// Open one loopback listener only after runtime and store validation.
 	listener, err := net.Listen("tcp", cfg.Addr)
 	if err != nil {

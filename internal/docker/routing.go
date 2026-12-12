@@ -19,6 +19,9 @@ func (c *Client) Routing(ctx context.Context, id string) (runtimeio.RoutingState
 	if err != nil {
 		return runtimeio.RoutingState{}, wrapNotFound(err)
 	}
+	if err := verifyOwnerSecurity(row, info.Container); err != nil {
+		return runtimeio.RoutingState{}, err
+	}
 	ports := extractPorts(info.Container.NetworkSettings.Ports)
 	main := row.Port
 	if main == "" && len(ports) == 1 {
@@ -42,6 +45,9 @@ func (c *Client) GetNetwork(ctx context.Context, id string) (runtimeio.SandboxNe
 	info, err := c.cli.ContainerInspect(ctx, id, moby.ContainerInspectOptions{})
 	if err != nil {
 		return runtimeio.SandboxNetwork{}, wrapNotFound(err)
+	}
+	if err := verifyOwnerSecurity(sb, info.Container); err != nil {
+		return runtimeio.SandboxNetwork{}, err
 	}
 
 	ports := extractPorts(info.Container.NetworkSettings.Ports)

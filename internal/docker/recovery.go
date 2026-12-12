@@ -43,6 +43,9 @@ func (c *Client) checkOwnership(ctx context.Context, op database.Operation) erro
 	if info.Container.ID != op.NativeID || info.Container.Config == nil || info.Container.Config.Labels[ownerLabel] != op.Token {
 		return fmt.Errorf("native ownership mismatch for %s", op.NativeID)
 	}
+	if op.Kind == "start" || op.Kind == "restart" {
+		return c.verifyStoredSecurity(ctx, op.NativeID, info.Container)
+	}
 	return nil
 }
 
@@ -299,6 +302,14 @@ func (c *Client) reconcile(ctx context.Context, op database.Operation) error {
 			deadline = nil
 		} else {
 			if !info.Container.State.Running {
+				deadline = nil
+			} else if err := c.verifyStoredSecurity(ctx, op.NativeID, info.Container); err != nil {
+				if !errors.Is(err, sandbox.ErrUnsupported) {
+					return err
+				}
+				if _, err := c.cli.ContainerStop(ctx, op.NativeID, moby.ContainerStopOptions{}); err != nil {
+					return runtimeio.DeferRecovery(err)
+				}
 				deadline = nil
 			}
 			ports = database.JSONMap(extractPorts(info.Container.NetworkSettings.Ports))

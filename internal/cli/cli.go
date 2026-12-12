@@ -81,8 +81,8 @@ func runOperation(ctx context.Context, spec commandSpec, pos, program []string, 
 		return err
 	}
 	var resources *models.ResourceLimits
-	if o.memory != "" || o.cpus != "" {
-		resources = &models.ResourceLimits{}
+	if o.memory != "" || o.cpus != "" || o.pids != nil || o.storage != nil {
+		resources = &models.ResourceLimits{PIDs: o.pids, StorageMiB: o.storage}
 		if o.memory != "" {
 			resources.Memory, err = memoryMiB(o.memory)
 			if err != nil {
@@ -135,7 +135,15 @@ func runOperation(ctx context.Context, spec commandSpec, pos, program []string, 
 	}
 	if spec.group == "sandbox" && spec.name == "create" {
 		var value models.CreateSandboxResponse
-		err := c.Request(ctx, "POST", client.Path("sandboxes"), models.CreateSandboxRequest{Image: pos[0], Ports: o.ports, Timeout: ttl, Resources: resources, Env: o.env}, &value)
+		req := models.CreateSandboxRequest{Image: pos[0], Ports: o.ports, Timeout: ttl, Resources: resources, Env: o.env}
+		if o.security != (models.SecurityOptions{}) {
+			req.Security = &o.security
+		}
+		path := client.Path("sandboxes")
+		if req.HasSecurityOptions() {
+			path += "/secure"
+		}
+		err := c.Request(ctx, "POST", path, req, &value)
 		if err != nil {
 			return err
 		}
@@ -262,9 +270,12 @@ func readText(in io.Reader, input string) (string, error) {
 	} else if file, ok := in.(*os.File); ok && (isatty.IsTerminal(file.Fd()) || isatty.IsCygwinTerminal(file.Fd())) {
 		return "", errors.New("file write requires redirected UTF-8 stdin or --input PATH; example: printf 'hello' | opensbx file write TARGET /work/file")
 	}
-	data, err := io.ReadAll(in)
+	data, err := io.ReadAll(io.LimitReader(in, models.MaxRequestBytes+1))
 	if err != nil {
 		return "", err
+	}
+	if len(data) > models.MaxRequestBytes {
+		return "", errors.New("file write exceeds the 1 MiB management request limit")
 	}
 	if !utf8.Valid(data) {
 		return "", errors.New("file write accepts UTF-8 text only, not arbitrary binary data")

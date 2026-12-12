@@ -4,14 +4,18 @@ import "github.com/gin-gonic/gin"
 
 // RegisterHealthCheck attaches the /v1/health endpoint directly to the engine (no auth).
 func (h *Handler) RegisterHealthCheck(r *gin.Engine) {
-	r.GET("/v1/health", h.healthCheck)
+	r.GET("/v1/health", limitRequestBody, h.healthCheck)
 }
 
 // RegisterRoutes attaches all sandbox routes to the given router group.
 func (h *Handler) RegisterRoutes(v1 *gin.RouterGroup) {
+	v1 = v1.Group("", limitRequestBody)
 	sb := v1.Group("/sandboxes")
 	sb.GET("", h.listSandboxes)
 	sb.POST("", h.createSandbox)
+	// An old daemon ignores unknown JSON fields. A distinct route guarantees
+	// that constrained clients never create an unrestricted sandbox there.
+	sb.POST("/secure", h.createSandbox)
 	sb.GET("/:id", h.getSandbox)
 	sb.DELETE("/:id", h.deleteSandbox)
 	sb.POST("/:id/start", h.startSandbox)

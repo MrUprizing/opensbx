@@ -30,6 +30,11 @@ Docker (also mandatory in CI):
 go test -tags=e2e ./e2e -run '^TestEndToEnd$' -count=1 -v -timeout=12m
 ```
 
+On Docker with `overlay2` on XFS and project quotas enabled, set
+`OPENSBX_E2E_XFS_QUOTA=1` to require a successful 32 MiB writable-layer quota
+and verify a bounded 40 MiB write is refused. Non-`overlay2` engines exercise
+the rejection path by default. The Docker isolation scenario requires PID limits.
+
 Apple Silicon macOS with Apple container 1.4.1 already running, its configured
 kernel installed and trusted vminit image locally available:
 
@@ -74,6 +79,7 @@ latency thresholds or an automatic CI load job; ordinary E2E runs do not execute
 | --- | --- |
 | AuthenticationAndOrigins | Health/readiness, valid API key, missing/wrong keys rejected on REST and MCP, foreign Origin rejected |
 | ImagesPullExportImport | Missing image rejected, explicit pull/list/inspect, CLI export/remove/import/inspect, selected OCI manifest preserved |
+| IsolationPolicy | Constrained CLI creation, inspection, guest network, capabilities and mounts across restart; Docker also checks no-new-privileges, PID and tmpfs limits and daemon minimum after reopening SQLite |
 | CLITransportWorkflow | Real binary CLI authentication/create/exec/file operations, empty and large Unicode text, guest exit status, detached kill/wait, a >10-second silent `logs --follow`, API/MCP visibility of the CLI-owned resource, and two identical-argv commands where CLI signaling must terminate only the selected command |
 | SandboxCommandsFilesDomainAndLifecycle | Actual running resource and public/native identities, inventory/network/stats, stdout/stderr/exit code, log streaming, kill, file CRUD, app URL, stop/start/restart and file persistence; Docker pause/resume or Apple unsupported response |
 | ExpirationRenewal | Sandbox survives the superseded deadline, then really stops after the renewed deadline; native state confirms the stop |

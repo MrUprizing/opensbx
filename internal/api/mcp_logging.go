@@ -3,11 +3,7 @@ package api
 import (
 	"bytes"
 	"encoding/json"
-	"errors"
-	"io"
 	"log"
-	"net"
-	"net/http"
 	"strings"
 	"time"
 	"unicode"
@@ -15,11 +11,7 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-const (
-	mcpMaxBodyBytes    = 1 << 20
-	mcpBodyReadTimeout = 10 * time.Second
-	mcpMethodLogBytes  = 1024
-)
+const mcpMethodLogBytes = 1024
 
 // MCPMetadataLogger bounds request reading before the SDK and logs safe metadata.
 func MCPMetadataLogger() gin.HandlerFunc {
@@ -37,62 +29,16 @@ func MCPMetadataLogger() gin.HandlerFunc {
 			)
 		}()
 
-		if c.Request.Body != nil {
-			body, err := readMCPBody(c)
-			if err != nil {
-				status := http.StatusBadRequest
-				var tooLarge *http.MaxBytesError
-				var timeout net.Error
-				switch {
-				case errors.As(err, &tooLarge):
-					status = http.StatusRequestEntityTooLarge
-				case errors.As(err, &timeout) && timeout.Timeout():
-					status = http.StatusRequestTimeout
-				}
-				// Do not reuse an HTTP/1 connection with an unread/rejected body.
-				c.Header("Connection", "close")
-				c.AbortWithStatusJSON(status, gin.H{"error": "MCP request body could not be read within limits"})
-				return
-			}
-			c.Request.Body = io.NopCloser(bytes.NewReader(body))
-			if m := extractMCPMethods(body); m != "" {
-				method = m
-			}
+		body := prepareRequestBody(c)
+		if c.IsAborted() {
+			return
+		}
+		if m := extractMCPMethods(body); m != "" {
+			method = m
 		}
 
 		c.Next()
 	}
-}
-
-func readMCPBody(c *gin.Context) (body []byte, err error) {
-	controller := http.NewResponseController(c.Writer)
-	readTimeout := mcpBodyReadTimeout
-	// Respect a host server's shorter read policy rather than replacing it
-	// with our production default. The shared API/proxy server has none.
-	if server, ok := c.Request.Context().Value(http.ServerContextKey).(*http.Server); ok && server.ReadTimeout > 0 && server.ReadTimeout < readTimeout {
-		readTimeout = server.ReadTimeout
-	}
-	deadlineErr := controller.SetReadDeadline(time.Now().Add(readTimeout))
-	// Recorders and non-network writers may not support deadlines. Gin's
-	// production writer unwraps to net/http, which does support them.
-	if deadlineErr != nil && !errors.Is(deadlineErr, http.ErrNotSupported) {
-		_ = c.Request.Body.Close()
-		return nil, deadlineErr
-	}
-	limited := http.MaxBytesReader(c.Writer, c.Request.Body, mcpMaxBodyBytes)
-	defer func() {
-		if err != nil && deadlineErr == nil {
-			// Prevent Close from draining a slow, incomplete rejected body.
-			_ = controller.SetReadDeadline(time.Now())
-		}
-		_ = limited.Close()
-		if deadlineErr == nil {
-			if resetErr := controller.SetReadDeadline(time.Time{}); err == nil {
-				err = resetErr
-			}
-		}
-	}()
-	return io.ReadAll(limited)
 }
 
 // Keep metadata single-line, terminal-safe and UTF-8 valid, including when truncated.

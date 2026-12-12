@@ -81,6 +81,7 @@ func (c *Client) Create(ctx context.Context, req runtimeio.CreateSandboxRequest)
 		Memory:   memory * 1024 * 1024, // MB to bytes
 		NanoCPUs: int64(cpus * 1e9),
 	}
+	applySecurity(hostCfg, req.Security)
 
 	// Auto-generate a unique sandbox name.
 	name := generateUniqueName(func(n string) bool {
@@ -124,7 +125,7 @@ func (c *Client) Create(ctx context.Context, req runtimeio.CreateSandboxRequest)
 		defer cancel()
 		if _, err := c.cli.ContainerRemove(cleanupCtx, result.ID, moby.ContainerRemoveOptions{Force: true}); err != nil && !errdefs.IsNotFound(err) {
 			// Retain ownership if a newly created resource could not be rolled back.
-			saveErr := c.repo.CreateOwnership(database.Sandbox{ID: sandbox.CreationID(ctx, result.ID), NativeID: result.ID, Name: name, Image: sandbox.CreationImage(ctx, req.Image), Port: mainPort, RuntimeKind: "docker", AttemptToken: token, ExpiresAt: &deadline})
+			saveErr := c.repo.CreateOwnership(database.Sandbox{ID: sandbox.CreationID(ctx, result.ID), NativeID: result.ID, Name: name, Image: sandbox.CreationImage(ctx, req.Image), Port: mainPort, RuntimeKind: "docker", AttemptToken: token, ExpiresAt: &deadline, Security: &req.Security})
 			createErr = errors.Join(createErr, fmt.Errorf("rollback sandbox %s: %w", result.ID, err), saveErr)
 		} else {
 			createErr = errors.Join(createErr, c.repo.DeleteOperation(op))
@@ -132,6 +133,18 @@ func (c *Client) Create(ctx context.Context, req runtimeio.CreateSandboxRequest)
 	}()
 	if err := c.repo.BindCreation(&op, result.ID); err != nil {
 		return response, err
+	}
+	if req.Security.Constrained() {
+		if len(result.Warnings) != 0 {
+			return response, fmt.Errorf("%w: Docker returned a warning for a constrained sandbox", sandbox.ErrUnsupported)
+		}
+		created, err := c.cli.ContainerInspect(ctx, result.ID, moby.ContainerInspectOptions{})
+		if err != nil {
+			return response, err
+		}
+		if err := verifySecurity(created.Container, req.Security); err != nil {
+			return response, err
+		}
 	}
 
 	if _, err := c.cli.ContainerStart(ctx, result.ID, moby.ContainerStartOptions{}); err != nil {
@@ -144,10 +157,14 @@ func (c *Client) Create(ctx context.Context, req runtimeio.CreateSandboxRequest)
 		return runtimeio.CreateSandboxResponse{}, err
 	}
 
+	if err := verifySecurity(info.Container, req.Security); err != nil {
+		return response, err
+	}
 	assignedPorts := extractPorts(info.Container.NetworkSettings.Ports)
 
 	// A successful create must have durable ownership metadata.
 	if err := c.repo.CommitCreation(op, database.Sandbox{
+		Security:    &req.Security,
 		ID:          sandbox.CreationID(ctx, result.ID),
 		NativeID:    result.ID,
 		Name:        name,
@@ -216,6 +233,9 @@ func (c *Client) Start(ctx context.Context, id string) (runtimeio.RestartRespons
 	info, err := c.cli.ContainerInspect(ctx, id, moby.ContainerInspectOptions{})
 	if err != nil {
 		return runtimeio.RestartResponse{}, wrapNotFound(err)
+	}
+	if err := c.verifyStoredSecurity(ctx, id, info.Container); err != nil {
+		return runtimeio.RestartResponse{}, err
 	}
 
 	var expiresAt *time.Time
@@ -316,6 +336,9 @@ func (c *Client) Restart(ctx context.Context, id string) (runtimeio.RestartRespo
 	if err != nil {
 		return runtimeio.RestartResponse{}, wrapNotFound(err)
 	}
+	if err := c.verifyStoredSecurity(ctx, id, info.Container); err != nil {
+		return runtimeio.RestartResponse{}, err
+	}
 
 	var expiresAt *time.Time
 	if entry := c.getTimerEntry(id); entry != nil {
@@ -410,6 +433,9 @@ func (c *Client) Resume(ctx context.Context, id string) error {
 	}
 	if !info.Container.State.Paused {
 		return sandbox.ErrNotPaused
+	}
+	if err := c.verifyStoredSecurity(ctx, id, info.Container); err != nil {
+		return err
 	}
 
 	_, err = c.cli.ContainerUnpause(ctx, id, moby.ContainerUnpauseOptions{})

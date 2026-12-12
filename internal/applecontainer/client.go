@@ -86,10 +86,17 @@ func (c *Client) Ping(ctx context.Context) error {
 
 type containerInfo struct {
 	Configuration struct {
-		ID        string
-		Labels    map[string]string
-		Image     struct{ Reference string }
-		Resources struct {
+		ID       string
+		Labels   map[string]string
+		Networks []json.RawMessage
+		Mounts   []struct {
+			Source, Destination string
+			Options             []string
+		}
+		ReadOnly        bool
+		CapDrop, CapAdd []string
+		Image           struct{ Reference string }
+		Resources       struct {
 			CPUs          float64
 			MemoryInBytes int64
 		}
@@ -138,14 +145,23 @@ func randomID(prefix string) (string, error) {
 }
 
 func (c *Client) lookup(ctx context.Context, id string) (containerInfo, error) {
-	if _, err := c.owned(id); err != nil {
+	return c.lookupOwned(ctx, id, true)
+}
+
+func (c *Client) lookupOwned(ctx context.Context, id string, enforce bool) (containerInfo, error) {
+	row, err := c.owned(id)
+	if err != nil {
 		return containerInfo{}, err
 	}
 	inventory, err := c.inventory(ctx)
 	if err != nil {
 		return containerInfo{}, err
 	}
-	return ownedInventoryEntry(inventory, id)
+	info, err := ownedInventoryEntry(inventory, id)
+	if err == nil && enforce && row.Security != nil {
+		err = verifySecurity(info, *row.Security)
+	}
+	return info, err
 }
 
 func (c *Client) inventory(ctx context.Context) (map[string]containerInfo, error) {
@@ -393,6 +409,10 @@ func (c *Client) Create(ctx context.Context, req runtimeio.CreateSandboxRequest)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	var result runtimeio.CreateSandboxResponse
+	security, err := securityArgs(req.Security)
+	if err != nil {
+		return result, err
+	}
 	if c.closing {
 		return result, errors.New("backend is shutting down")
 	}
@@ -443,6 +463,7 @@ func (c *Client) Create(ctx context.Context, req runtimeio.CreateSandboxRequest)
 		// downloads before creating any registry request. This also applies to
 		// Apple's configured vminit image, which must already be prepared locally.
 		args := []string{"create", "--max-concurrent-downloads", "0", "--name", id, "--label", ownerLabel + "=" + id, "--cpus", strconv.Itoa(int(cpus)), "--memory", strconv.FormatInt(mem, 10) + "MiB", "--platform", "linux/arm64", "--entrypoint", "/bin/sh"}
+		args = append(args, security...)
 		args = append(args, env...)
 		for _, p := range ports {
 			args = append(args, "--publish", "127.0.0.1:"+mapped[p]+":"+p)
@@ -466,8 +487,14 @@ func (c *Client) Create(ctx context.Context, req runtimeio.CreateSandboxRequest)
 			}
 		}()
 		_, createErr := c.run(ctx, nil, args...)
+		if createErr == nil && req.Security.Constrained() {
+			createErr = c.verifyCreation(ctx, id, req.Security)
+		}
 		if createErr == nil {
 			_, createErr = c.run(ctx, nil, "start", id)
+		}
+		if createErr == nil && req.Security.Constrained() {
+			createErr = c.verifyCreation(ctx, id, req.Security)
 		}
 		if createErr != nil {
 			// Preserve a recovery record if rollback cannot complete. Only this
@@ -477,6 +504,7 @@ func (c *Client) Create(ctx context.Context, req runtimeio.CreateSandboxRequest)
 				row.Port = ports[0]
 			}
 			if err := c.rollback(id); err != nil {
+				row.Security = &req.Security
 				saveErr := c.repo.CreateOwnership(row)
 				return result, errors.Join(createErr, err, saveErr)
 			}
@@ -487,7 +515,7 @@ func (c *Client) Create(ctx context.Context, req runtimeio.CreateSandboxRequest)
 			if ctx.Err() != nil {
 				return result, ctx.Err()
 			}
-			if errors.Is(createErr, errOfflineImageUnavailable) {
+			if errors.Is(createErr, errOfflineImageUnavailable) || errors.Is(createErr, sandbox.ErrUnsupported) {
 				return result, createErr
 			}
 			continue
@@ -496,6 +524,7 @@ func (c *Client) Create(ctx context.Context, req runtimeio.CreateSandboxRequest)
 		if len(ports) > 0 {
 			row.Port = ports[0]
 		}
+		row.Security = &req.Security
 		if err := c.repo.CommitCreation(op, row, runtimeio.AwaitAdoption(ctx)); err != nil {
 			rollbackErr := c.rollback(id)
 			if rollbackErr == nil {
@@ -621,7 +650,8 @@ func (c *Client) stopLocked(ctx context.Context, id string) error {
 		return err
 	}
 	defer c.retryOperation(*op)
-	info, err := c.lookup(ctx, id)
+	// Cleanup must remain possible even if the native policy has drifted.
+	info, err := c.lookupOwned(ctx, id, false)
 	if err != nil {
 		if errors.Is(err, sandbox.ErrNotFound) {
 			if err := c.repo.CompleteOperation(*op, nil, nil); err != nil {
