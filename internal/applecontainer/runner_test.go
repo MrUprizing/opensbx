@@ -146,6 +146,43 @@ func TestResolveFailsClosedOnNonAppleHostWithoutLaunchingAnything(t *testing.T) 
 	}
 }
 
+func TestValidateHostSkipsVersionProbeOutsideAppleSilicon(t *testing.T) {
+	for _, host := range []struct{ os, arch string }{
+		{"darwin", "amd64"}, {"linux", "arm64"}, {"windows", "amd64"},
+	} {
+		err := validateHost(host.os, host.arch, func() (string, error) {
+			t.Fatalf("unexpected sw_vers probe on %s/%s", host.os, host.arch)
+			return "", nil
+		})
+		if err == nil || !strings.Contains(err.Error(), "requires Apple Silicon macOS 26") {
+			t.Errorf("%s/%s: expected host prerequisite error, got %v", host.os, host.arch, err)
+		}
+	}
+}
+
+func TestValidateHostEnforcesMacOSVersionBoundary(t *testing.T) {
+	for _, tc := range []struct {
+		version   string
+		supported bool
+	}{
+		{"", false}, {"unknown.1", false}, {"25.99.9", false},
+		{"26", true}, {" 26.0.1\n", true}, {"27.1", true},
+	} {
+		err := validateHost("darwin", "arm64", func() (string, error) { return tc.version, nil })
+		if tc.supported {
+			if err != nil {
+				t.Errorf("supported macOS %q rejected: %v", tc.version, err)
+			}
+		} else if err == nil || !strings.Contains(err.Error(), "upgrade macOS") {
+			t.Errorf("macOS %q: expected upgrade guidance, got %v", tc.version, err)
+		}
+	}
+	err := validateHost("darwin", "arm64", func() (string, error) { return "26.1", context.Canceled })
+	if !errors.Is(err, context.Canceled) || err.Error() != "read macOS version: context canceled" {
+		t.Fatalf("failed version probe with partial output: %v", err)
+	}
+}
+
 func TestResolveReportsMissingCLIWithoutAttemptingInstallation(t *testing.T) {
 	if runtime.GOOS != "darwin" || runtime.GOARCH != "arm64" {
 		t.Skip("Apple Silicon host prerequisite")
@@ -155,5 +192,17 @@ func TestResolveReportsMissingCLIWithoutAttemptingInstallation(t *testing.T) {
 	runner, err := Resolve(context.Background())
 	if err == nil || runner != nil || !strings.Contains(err.Error(), "Apple container CLI not found") {
 		t.Fatalf("Resolve() missing PATH CLI result runner=%v err=%v", runner, err)
+	}
+}
+
+func TestResolveHonorsCancellationBeforeVersionProbe(t *testing.T) {
+	if runtime.GOOS != "darwin" || runtime.GOARCH != "arm64" {
+		t.Skip("Apple Silicon host prerequisite")
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	runner, err := Resolve(ctx)
+	if runner != nil || !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled Resolve() = %v, %v", runner, err)
 	}
 }

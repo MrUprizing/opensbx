@@ -81,3 +81,31 @@ func TestInactiveEndpointProbeIsReadOnly(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, active)
 }
+
+func TestMissingStoreDoesNotPublishKeyOrEndpoint(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "missing")
+	key, err := EnsureKey(dir)
+	require.ErrorIs(t, err, os.ErrNotExist)
+	require.Empty(t, key)
+	release, err := Bind(dir, netip.MustParseAddrPort("127.0.0.1:1234"))
+	require.ErrorIs(t, err, os.ErrNotExist)
+	require.Nil(t, release)
+	require.NoDirExists(t, dir)
+}
+
+func TestEndpointRejectsNonRegularLockAndCleansUpTemporaryFile(t *testing.T) {
+	dir := t.TempDir()
+	addr := netip.MustParseAddrPort("127.0.0.1:1234")
+	path := endpointPath(dir, addr)
+	require.NoError(t, os.Mkdir(path, 0700))
+	release, err := Bind(dir, addr)
+	require.Error(t, err)
+	require.Nil(t, release)
+	active, err := Active(dir, addr)
+	require.ErrorContains(t, err, "regular file")
+	require.False(t, active)
+	files, err := os.ReadDir(dir)
+	require.NoError(t, err)
+	require.Len(t, files, 1)
+	require.True(t, files[0].IsDir())
+}

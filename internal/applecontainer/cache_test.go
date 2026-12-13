@@ -142,6 +142,22 @@ func TestCacheReferenceIsCanonicalAndRejectsMalformedDigest(t *testing.T) {
 	}
 }
 
+func TestCanonicalCacheReferenceRejectsAmbiguousOrUnpinnedNames(t *testing.T) {
+	digest := "sha256:" + strings.Repeat("b", 64)
+	for _, tc := range []struct{ candidate, message string }{
+		{"-invalid@" + digest, "invalid image reference"},
+		{"opensbx.invalid/cache:latest", "exactly one '@'"},
+		// OCI canonicalization drops the tag and rewrites the Docker Hub alias.
+		{"opensbx.invalid/cache:latest@" + digest, "cache reference normalization mismatch"},
+		{"docker.io/library/cache@" + digest, "cache reference normalization mismatch"},
+	} {
+		got, err := canonicalCacheReference(tc.candidate)
+		if got != "" || err == nil || !strings.Contains(err.Error(), tc.message) {
+			t.Errorf("canonicalCacheReference(%q) = %q, %v; want rejection containing %q", tc.candidate, got, err, tc.message)
+		}
+	}
+}
+
 func TestAppleCacheCapabilitiesReportsValidatedRuntimeLimits(t *testing.T) {
 	for _, version := range []string{"1.4.1", "1.7.1"} {
 		t.Run(version, func(t *testing.T) {

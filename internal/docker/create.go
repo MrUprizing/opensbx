@@ -15,6 +15,20 @@ import (
 	moby "github.com/moby/moby/client"
 )
 
+// reserveName checks both in-flight creations and durable owners. The caller
+// releases a successful reservation after commit or rollback.
+func (c *Client) reserveName(name string) (bool, error) {
+	if _, reserved := c.names.LoadOrStore(name, struct{}{}); reserved {
+		return false, nil
+	}
+	sb, err := c.repo.FindByName(name)
+	if sb != nil || err != nil {
+		c.names.Delete(name)
+		return false, err
+	}
+	return true, nil
+}
+
 // Create creates and starts a sandbox. Docker assigns host ports automatically.
 // Applies optional resource limits and schedules auto-stop with a default TTL of 15 minutes.
 // Returns ErrImageNotFound if the image does not exist locally.
@@ -68,21 +82,14 @@ func (c *Client) Create(ctx context.Context, req runtimeio.CreateSandboxRequest)
 
 	// Auto-generate a unique sandbox name.
 	name := generateUniqueName(func(n string) bool {
-		if _, reserved := c.names.LoadOrStore(n, struct{}{}); reserved {
-			return true
-		}
-		sb, lookupErr := c.repo.FindByName(n)
-		if sb != nil {
-			c.names.Delete(n)
-			return true
-		}
+		reserved, lookupErr := c.reserveName(n)
 		err = lookupErr
-		return false
+		return err == nil && !reserved
 	})
-	defer c.names.Delete(name)
 	if err != nil {
 		return response, err
 	}
+	defer c.names.Delete(name)
 	token := generateCmdID()
 	// A prechosen exact name and unpredictable label survive a lost create response.
 	nativeName := name + "-" + token

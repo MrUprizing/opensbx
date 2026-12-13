@@ -2,65 +2,82 @@ package runtimeio
 
 import (
 	"context"
+	"errors"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestRecoveryQueueAutomaticallyRetriesAfterThirtySeconds(t *testing.T) {
-	var queue RecoveryQueue
-	t.Cleanup(func() { queue.Stop() })
-	type result struct {
-		key string
-		at  time.Time
-	}
-	completed := make(chan result, 2)
-	queuedAt := time.Now()
-	for _, key := range []string{"delayed-a", "delayed-b"} {
-		key := key
-		queue.Schedule(key, func(context.Context) error {
-			completed <- result{key: key, at: time.Now()}
+	synctest.Test(t, func(t *testing.T) {
+		var queue RecoveryQueue
+		defer queue.Stop()
+		completed := make(chan string, 2)
+		keys := []string{"delayed-a", "delayed-b"}
+		for _, key := range keys {
+			queue.Schedule(key, func(context.Context) error {
+				completed <- key
+				return nil
+			})
+		}
+		time.Sleep(30*time.Second - time.Nanosecond)
+		synctest.Wait()
+		require.Empty(t, completed)
+		time.Sleep(time.Nanosecond)
+		synctest.Wait()
+		require.Len(t, completed, 1)
+		time.Sleep(recoveryYield)
+		synctest.Wait()
+		require.Len(t, completed, 2)
+		require.ElementsMatch(t, keys, []string{<-completed, <-completed})
+		require.Empty(t, queue.jobs)
+	})
+}
+
+func TestRecoveryQueueRetriesFailuresAndCanceledWaitersWithFreshBudgets(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var queue RecoveryQueue
+		defer queue.Stop()
+		failure := errors.New("runtime unavailable")
+		require.NoError(t, DeferRecovery(nil))
+		var calls atomic.Int32
+		queue.Schedule("failed", func(context.Context) error {
+			if calls.Add(1) == 1 {
+				return DeferRecovery(failure)
+			}
 			return nil
 		})
-	}
-	deadline := time.NewTimer(RecoveryRetryDelay + 5*time.Second)
-	defer deadline.Stop()
-	seen := map[string]time.Time{}
-	for len(seen) != 2 {
-		select {
-		case item := <-completed:
-			if item.at.Sub(queuedAt) < RecoveryRetryDelay-100*time.Millisecond {
-				t.Fatalf("recovery %s ran before the configured 30s retry interval: %s", item.key, item.at.Sub(queuedAt))
-			}
-			seen[item.key] = item.at
-		case <-deadline.C:
-			t.Fatalf("queue timer did not automatically run every scheduled job: %v", seen)
-		}
-	}
-	for _, key := range []string{"delayed-a", "delayed-b"} {
-		if _, ok := seen[key]; !ok {
-			t.Fatalf("scheduled intent %q did not run", key)
-		}
-	}
-	// The work callback signals completion immediately before returning; allow
-	// Run to reacquire its lock and remove the final completed job.
-	cleanupDeadline := time.NewTimer(time.Second)
-	defer cleanupDeadline.Stop()
-	cleanupPoll := time.NewTicker(time.Millisecond)
-	defer cleanupPoll.Stop()
-	for {
-		queue.mu.Lock()
-		remaining := len(queue.jobs)
-		queue.mu.Unlock()
-		if remaining == 0 {
-			return
-		}
-		select {
-		case <-cleanupPoll.C:
-		case <-cleanupDeadline.C:
-			t.Fatalf("successful scheduled work remained queued after completion: jobs=%d", remaining)
-		}
-	}
+		queue.Schedule("failed", func(context.Context) error {
+			t.Error("duplicate registration replaced original work")
+			return nil
+		})
+		budget := make(chan time.Duration, 1)
+		queue.Schedule("waiting", func(ctx context.Context) error {
+			deadline, _ := ctx.Deadline()
+			budget <- time.Until(deadline)
+			return ctx.Err()
+		})
+		err := queue.Run(t.Context(), "failed")
+		require.ErrorIs(t, err, failure)
+		require.True(t, IsDeferredRecovery(err))
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		require.ErrorIs(t, queue.Run(ctx, "waiting"), context.Canceled)
+		time.Sleep(RecoveryRetryDelay - time.Nanosecond)
+		synctest.Wait()
+		require.EqualValues(t, 1, calls.Load())
+		require.Empty(t, budget)
+		time.Sleep(time.Nanosecond + recoveryYield)
+		synctest.Wait()
+		require.EqualValues(t, 2, calls.Load())
+		require.Len(t, budget, 1)
+		require.Equal(t, RecoveryAttemptBudget, <-budget)
+		require.Empty(t, queue.jobs)
+	})
 }
 
 func TestRecoveryQueueShutdownCancelsRunningAndQueuedJobsWithoutRevival(t *testing.T) {
@@ -86,6 +103,10 @@ func TestRecoveryQueueShutdownCancelsRunningAndQueuedJobsWithoutRevival(t *testi
 		t.Fatal("recovery work did not start")
 	}
 	queue.Stop()
+	queue.Schedule("late", func(context.Context) error {
+		t.Error("accepted work after shutdown")
+		return nil
+	})
 	select {
 	case err := <-finished:
 		if err != context.Canceled {

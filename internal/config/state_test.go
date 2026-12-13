@@ -71,7 +71,7 @@ func TestExecutionPathRequiresExistingRuntimeMatchedRegularLegacyFile(t *testing
 	if _, err := (&Config{LegacyDB: dockerDB}).ExecutionPath("container"); err == nil {
 		t.Fatal("Docker database accepted for container runtime")
 	}
-	if _, err := (&Config{LegacyDB: filepath.Join(work, "missing.db")}).ExecutionPath("docker"); err == nil {
+	if _, err := (&Config{LegacyDB: filepath.Join(work, "missing", "sandbox.db")}).ExecutionPath("docker"); !os.IsNotExist(err) {
 		t.Fatal("missing legacy database accepted")
 	}
 	dir := filepath.Join(work, "sandbox-container.db")
@@ -80,5 +80,30 @@ func TestExecutionPathRequiresExistingRuntimeMatchedRegularLegacyFile(t *testing
 	}
 	if _, err := (&Config{LegacyDB: dir}).ExecutionPath("container"); err == nil {
 		t.Fatal("directory accepted as legacy database file")
+	}
+}
+
+func TestExecutionPathFailsClosedWhenStorageIsUnavailable(t *testing.T) {
+	t.Chdir(t.TempDir())
+	cfg := Config{DataDir: "state"}
+	if err := os.WriteFile(cfg.DataDir, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if path, err := cfg.ExecutionPath("docker"); path != "" || err == nil {
+		t.Fatalf("accepted a file as data directory: %q, %v", path, err)
+	}
+	if err := os.WriteFile("sandbox-container.db", nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cfg.ExecutionPath("docker"); err == nil || !strings.Contains(err.Error(), "-runtime container -legacy-db") {
+		t.Fatalf("expected recovery instructions for original Apple runtime: %v", err)
+	}
+	if runtime.GOOS != "windows" {
+		if err := os.Symlink("sandbox.db", "sandbox.db"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := cfg.ExecutionPath("docker"); err == nil || !strings.Contains(err.Error(), "sandbox.db") {
+			t.Fatalf("expected failure inspecting legacy database: %v", err)
+		}
 	}
 }

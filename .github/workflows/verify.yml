@@ -40,9 +40,24 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p diagnostics
-          go test -json ./... -count=1 -timeout=5m -coverprofile=diagnostics/coverage.out 2>&1 | tee diagnostics/unit.jsonl
-          go tool cover -func=diagnostics/coverage.out | tee diagnostics/coverage-packages.txt
+          go test -json ./... -count=1 -timeout=5m -coverpkg=./... -coverprofile=diagnostics/coverage.out 2>&1 | tee diagnostics/unit.jsonl
+          go tool cover -func=diagnostics/coverage.out | tee diagnostics/coverage-functions.txt
           go test -race -json ./... -count=1 -timeout=5m 2>&1 | tee diagnostics/race.jsonl
+      - name: Report statement coverage and enforce the macOS baseline
+        env:
+          # Host-specific code and tests make the native profiles non-interchangeable.
+          MINIMUM: ${{ matrix.os == 'macos-26' && '99' || '' }}
+        run: |
+          set -euo pipefail
+          status=0
+          LC_ALL=C awk -v minimum="$MINIMUM" -f scripts/coverage.awk diagnostics/coverage.out | tee diagnostics/coverage-packages.txt || status=$?
+          {
+            echo '### Statement coverage (${{ matrix.os }})'
+            echo '```'
+            cat diagnostics/coverage-packages.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
       - name: Upload native diagnostics
         if: ${{ always() }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

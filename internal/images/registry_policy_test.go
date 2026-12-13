@@ -11,7 +11,68 @@ import (
 	"testing"
 
 	"github.com/google/go-containerregistry/pkg/name"
+	"github.com/stretchr/testify/require"
 )
+
+func TestRegistryDialerRejectsEntireMixedDNSAnswer(t *testing.T) {
+	for _, tc := range []struct {
+		primary, target string
+		hub             bool
+	}{
+		{"index.docker.io", "index.docker.io", true},
+		{"ghcr.io", "ghcr.io", false},
+		{"index.docker.io", "production.cloudflare.docker.com", true},
+		{"ghcr.io", "pkg-containers.githubusercontent.com", false},
+	} {
+		t.Run(tc.target, func(t *testing.T) {
+			p := registryPolicy{primary: tc.primary, hub: tc.hub}
+			dial := p.dialer("https", func(_ context.Context, host string) ([]net.IPAddr, error) {
+				require.Equal(t, tc.target, host)
+				return []net.IPAddr{{IP: net.ParseIP("192.0.2.1")}, {IP: net.IPv6loopback}}, nil
+			})
+			// Even the public address must not be dialed when another answer
+			// is private. An invalid network makes an attempted dial fail locally.
+			conn, err := dial(t.Context(), "invalid", tc.target+":443")
+			require.Nil(t, conn)
+			require.Error(t, err)
+			assertSafeRegistryDiagnostic(t, err, "policy", "transport", 0)
+		})
+	}
+}
+
+func TestRegistryDialerPinsExplicitLocalRegistryAndPropagatesErrors(t *testing.T) {
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	require.NoError(t, err)
+	defer listener.Close()
+	_, port, err := net.SplitHostPort(listener.Addr().String())
+	require.NoError(t, err)
+	p := registryPolicy{primary: "registry.example:" + port}
+	calls := 0
+	dial := p.dialer("https", func(_ context.Context, host string) ([]net.IPAddr, error) {
+		calls++
+		require.Equal(t, "registry.example", host)
+		return []net.IPAddr{{IP: net.IPv6loopback}, {IP: net.ParseIP("127.0.0.1")}}, nil
+	})
+	conn, err := dial(t.Context(), "tcp", p.primary)
+	require.NoError(t, err)
+	defer conn.Close()
+	require.Equal(t, listener.Addr().String(), conn.RemoteAddr().String())
+	require.Equal(t, 1, calls)
+	_, err = dial(t.Context(), "tcp", "missing-port")
+	require.ErrorAs(t, err, new(*net.AddrError))
+	require.Equal(t, 1, calls)
+	_, err = dial(t.Context(), "invalid", p.primary)
+	require.ErrorAs(t, err, new(*net.OpError))
+	dnsErr := &net.DNSError{Err: "unavailable"}
+	_, err = p.dialer("https", func(context.Context, string) ([]net.IPAddr, error) {
+		return nil, dnsErr
+	})(t.Context(), "tcp", p.primary)
+	require.ErrorIs(t, err, dnsErr)
+	_, err = p.dialer("https", func(context.Context, string) ([]net.IPAddr, error) {
+		return nil, nil
+	})(t.Context(), "tcp", p.primary)
+	require.ErrorContains(t, err, "no addresses")
+}
 
 type roundTripFunc func(*http.Request) (*http.Response, error)
 

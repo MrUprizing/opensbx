@@ -40,10 +40,9 @@ func transferFiles(ctx context.Context, c *client.Client, action, id string, pos
 			}
 			defer os.Remove(src.Name())
 			defer src.Close()
-			if err = transfer.CreateTarContents(local, src); err != nil {
+			if err := prepareDirectoryUpload(local, src); err != nil {
 				return err
 			}
-			_, err = src.Seek(0, io.SeekStart)
 		} else if info.Mode().IsRegular() {
 			if info.Size() > transfer.MaxTransferBytes {
 				return fmt.Errorf("transfer exceeds 1 GiB")
@@ -55,9 +54,6 @@ func transferFiles(ctx context.Context, c *client.Client, action, id string, pos
 			defer src.Close()
 		} else {
 			return fmt.Errorf("local source must be a regular file or directory")
-		}
-		if err != nil {
-			return err
 		}
 		source := io.Reader(src)
 		if !asJSON && terminaltext.IsTTY(stderr) {
@@ -101,6 +97,14 @@ func transferFiles(ctx context.Context, c *client.Client, action, id string, pos
 		return output(out, result, true)
 	}
 	_, err := fmt.Fprintf(out, "%s %s %s\n", action, terminaltext.Escape(result.Path, false), result.Status)
+	return err
+}
+
+func prepareDirectoryUpload(dir string, dst io.WriteSeeker) error {
+	if err := transfer.CreateTarContents(dir, dst); err != nil {
+		return err
+	}
+	_, err := dst.Seek(0, io.SeekStart)
 	return err
 }
 

@@ -47,13 +47,31 @@ func TestLocalHandlerDispatchesOriginalHostAndPreservesEveryPath(t *testing.T) {
 
 func TestLocalHandlerRejectsUnknownMalformedAndWrongPortAuthorities(t *testing.T) {
 	h := LocalHandler(&net.TCPAddr{IP: net.ParseIP("127.0.0.1"), Port: 8080}, http.NotFoundHandler(), http.NotFoundHandler())
-	for _, host := range []string{"evil.test:8080", "nested.demo.localhost:8080", "bad_.localhost:8080", "demo.localhost:8081", "demo.localhost:abc", "demo.localhost:8080@localhost", "[localhost]:8080", "demo.localhost:0"} {
+	for _, host := range []string{
+		"evil.test:8080", "nested.demo.localhost:8080", "bad_.localhost:8080", "demo.localhost:8081",
+		"demo.localhost:abc", "demo.localhost:8080@localhost", "[localhost]:8080", "demo.localhost:0",
+		"demo..localhost:8080", "localhost..:8080", "[::1", "user@localhost:8080", ":8080",
+	} {
 		r := httptest.NewRequest(http.MethodGet, "http://localhost/v1/sandboxes", nil)
 		r.Host = host
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, r)
 		if w.Code != http.StatusBadRequest && w.Code != http.StatusMisdirectedRequest {
 			t.Errorf("Host %q status=%d body=%q", host, w.Code, strings.TrimSpace(w.Body.String()))
+		}
+	}
+}
+
+func TestLocalHandlerRejectsOpaqueAndAmbiguousControlOrigins(t *testing.T) {
+	h := LocalHandler(&net.TCPAddr{Port: 8080}, http.NotFoundHandler(), http.NotFoundHandler())
+	const origin = "http://localhost:8080"
+	for _, origins := range [][]string{{"null"}, {origin, origin}, {origin, "http://demo.localhost:8080"}, {origin + "/path"}} {
+		r := httptest.NewRequest(http.MethodPost, origin+"/v1/mcp", nil)
+		r.Header["Origin"] = origins
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != http.StatusForbidden {
+			t.Errorf("Origin %q: got %d, want 403", origins, w.Code)
 		}
 	}
 }

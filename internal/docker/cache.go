@@ -100,22 +100,39 @@ func (c *Client) Materialize(ctx context.Context, image sandbox.Image) (string, 
 	if err != nil {
 		return "", err
 	}
-	err = writeImageArchive(tag, image.Content, archive)
+	if err := writeCacheArchive(tag, image.Content, archive); err != nil {
+		return "", err
+	}
+	if err := c.loadCacheArchive(ctx, path); err != nil {
+		return "", err
+	}
+	result, err = c.cli.ImageInspect(ctx, tag.String())
+	if err != nil {
+		return "", err
+	}
+	return c.verifyCache(ctx, image, result.ID, dir)
+}
+
+// Finish the local archive before allowing Docker to read it. A failed
+// conversion takes precedence over any subsequent close error.
+func writeCacheArchive(tag name.Tag, image v1.Image, archive io.WriteCloser) error {
+	err := writeImageArchive(tag, image, archive)
 	closeErr := archive.Close()
 	if err != nil {
-		return "", err
+		return err
 	}
-	if closeErr != nil {
-		return "", closeErr
-	}
+	return closeErr
+}
+
+func (c *Client) loadCacheArchive(ctx context.Context, path string) error {
 	f, err := os.Open(path)
 	if err != nil {
-		return "", err
+		return err
 	}
 	defer f.Close()
 	loaded, err := c.cli.ImageLoad(ctx, f)
 	if err != nil {
-		return "", err
+		return err
 	}
 	defer loaded.Close()
 	dec := json.NewDecoder(io.LimitReader(loaded, 16<<20))
@@ -125,20 +142,15 @@ func (c *Client) Materialize(ctx context.Context, image sandbox.Image) (string, 
 		}
 		err = dec.Decode(&message)
 		if err == io.EOF {
-			break
+			return nil
 		}
 		if err != nil {
-			return "", err
+			return err
 		}
 		if message.Error != "" {
-			return "", errors.New(message.Error)
+			return errors.New(message.Error)
 		}
 	}
-	result, err = c.cli.ImageInspect(ctx, tag.String())
-	if err != nil {
-		return "", err
-	}
-	return c.verifyCache(ctx, image, result.ID, dir)
 }
 
 func (c *Client) verifyCache(ctx context.Context, image sandbox.Image, id, dir string) (string, error) {
@@ -170,21 +182,9 @@ func (c *Client) verifyCache(ctx context.Context, image sandbox.Image, id, dir s
 	if err != nil {
 		return "", err
 	}
-	digest, n, copyErr := v1.SHA256(io.TeeReader(io.LimitReader(saved, images.MaxArchiveBytes+1), f))
-	closeErr := f.Close()
-	// Cancellation can close the HTTP body while Copy is blocked. Preserve the
-	// caller's context error instead of leaking the resulting transport error.
-	if err := ctx.Err(); err != nil {
+	digest, err := saveCacheExport(ctx, f, saved, images.MaxArchiveBytes)
+	if err != nil {
 		return "", err
-	}
-	if copyErr != nil {
-		return "", copyErr
-	}
-	if closeErr != nil {
-		return "", closeErr
-	}
-	if n > images.MaxArchiveBytes {
-		return "", errors.New("runtime: Docker cache export exceeds disk budget")
 	}
 	proof := exportProof{manifest: manifest, config: config, archive: digest, platform: image.Platform}
 	if c.exports.contains(proof) {
@@ -194,36 +194,7 @@ func (c *Client) verifyCache(ctx context.Context, image sandbox.Image, id, dir s
 	if err != nil {
 		return "", err
 	}
-	actualConfig, err := exported.ConfigName()
-	if err != nil {
-		return "", err
-	}
-	if actualConfig != config {
-		return "", errors.New("runtime: Docker cache config digest mismatch")
-	}
-	cfg, err := exported.ConfigFile()
-	if err != nil {
-		return "", err
-	}
-	variant := cfg.Variant
-	if cfg.Architecture == "arm64" && variant == "v8" || cfg.Architecture == "amd64" && variant == "v1" {
-		variant = ""
-	}
-	wantVariant := image.Platform.Variant
-	if image.Platform.Architecture == "arm64" && wantVariant == "v8" || image.Platform.Architecture == "amd64" && wantVariant == "v1" {
-		wantVariant = ""
-	}
-	if cfg.OS != image.Platform.OS || cfg.Architecture != image.Platform.Architecture || variant != wantVariant {
-		return "", errors.New("runtime: Docker cache platform mismatch")
-	}
-	archiveManifest, err := tarball.LoadManifest(func() (io.ReadCloser, error) { return os.Open(path) })
-	if err != nil {
-		return "", err
-	}
-	if len(archiveManifest) != 1 || cfg.RootFS.Type != "layers" || len(archiveManifest[0].Layers) != len(cfg.RootFS.DiffIDs) {
-		return "", errors.New("runtime: Docker cache layer count mismatch")
-	}
-	if err := verifyCacheLayers(ctx, path, archiveManifest[0].Layers, cfg.RootFS.DiffIDs); err != nil {
+	if err := verifyCacheContents(ctx, path, exported, proof); err != nil {
 		return "", err
 	}
 	if err := ctx.Err(); err != nil {
@@ -231,6 +202,61 @@ func (c *Client) verifyCache(ctx context.Context, image sandbox.Image, id, dir s
 	}
 	c.exports.remember(proof)
 	return id, nil
+}
+
+func verifyCacheContents(ctx context.Context, path string, exported v1.Image, proof exportProof) error {
+	actualConfig, err := exported.ConfigName()
+	if err != nil {
+		return err
+	}
+	if actualConfig != proof.config {
+		return errors.New("runtime: Docker cache config digest mismatch")
+	}
+	cfg, err := exported.ConfigFile()
+	if err != nil {
+		return err
+	}
+	variant := cfg.Variant
+	if cfg.Architecture == "arm64" && variant == "v8" || cfg.Architecture == "amd64" && variant == "v1" {
+		variant = ""
+	}
+	wantVariant := proof.platform.Variant
+	if proof.platform.Architecture == "arm64" && wantVariant == "v8" || proof.platform.Architecture == "amd64" && wantVariant == "v1" {
+		wantVariant = ""
+	}
+	if cfg.OS != proof.platform.OS || cfg.Architecture != proof.platform.Architecture || variant != wantVariant {
+		return errors.New("runtime: Docker cache platform mismatch")
+	}
+	archiveManifest, err := tarball.LoadManifest(func() (io.ReadCloser, error) { return os.Open(path) })
+	if err != nil {
+		return err
+	}
+	if len(archiveManifest) != 1 || cfg.RootFS.Type != "layers" || len(archiveManifest[0].Layers) != len(cfg.RootFS.DiffIDs) {
+		return errors.New("runtime: Docker cache layer count mismatch")
+	}
+	return verifyCacheLayers(ctx, path, archiveManifest[0].Layers, cfg.RootFS.DiffIDs)
+}
+
+// saveCacheExport owns dst. Only return a digest after the entire export has
+// been written and closed within the disk budget.
+func saveCacheExport(ctx context.Context, dst io.WriteCloser, src io.Reader, budget int64) (v1.Hash, error) {
+	digest, n, copyErr := v1.SHA256(io.TeeReader(io.LimitReader(src, budget+1), dst))
+	closeErr := dst.Close()
+	// Cancellation can close the HTTP body while Copy is blocked. Preserve the
+	// caller's context error instead of leaking the resulting transport error.
+	if err := ctx.Err(); err != nil {
+		return v1.Hash{}, err
+	}
+	if copyErr != nil {
+		return v1.Hash{}, copyErr
+	}
+	if closeErr != nil {
+		return v1.Hash{}, closeErr
+	}
+	if n > budget {
+		return v1.Hash{}, errors.New("runtime: Docker cache export exceeds disk budget")
+	}
+	return digest, nil
 }
 
 // Hash actual archive entries, not Layer.DiffID metadata. In particular, an
@@ -284,6 +310,10 @@ func verifyCacheLayers(ctx context.Context, path string, paths []string, diffIDs
 }
 
 func cacheLayerHash(ctx context.Context, input io.Reader) (v1.Hash, error) {
+	return cacheLayerHashBudget(ctx, input, images.MaxArchiveBytes)
+}
+
+func cacheLayerHashBudget(ctx context.Context, input io.Reader, budget int64) (v1.Hash, error) {
 	b := bufio.NewReader(input)
 	magic, _ := b.Peek(4)
 	var r io.Reader = b
@@ -302,8 +332,8 @@ func cacheLayerHash(ctx context.Context, input io.Reader) (v1.Hash, error) {
 		defer z.Close()
 		r = z
 	}
-	hash, size, err := v1.SHA256(io.LimitReader(cacheContextReader{ctx, r}, images.MaxArchiveBytes+1))
-	if err == nil && size > images.MaxArchiveBytes {
+	hash, size, err := v1.SHA256(io.LimitReader(cacheContextReader{ctx, r}, budget+1))
+	if err == nil && size > budget {
 		err = errors.New("runtime: Docker cache expanded layer exceeds budget")
 	}
 	return hash, err

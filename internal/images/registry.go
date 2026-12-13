@@ -185,40 +185,7 @@ func (s *Store) registryOptionsFor(ctx context.Context, r name.Reference) ([]rem
 		p.base = s.registryTransport
 	} else {
 		t := &http.Transport{ForceAttemptHTTP2: true, MaxIdleConns: 100, MaxIdleConnsPerHost: 10, IdleConnTimeout: 90 * time.Second, TLSHandshakeTimeout: 10 * time.Second, ExpectContinueTimeout: time.Second}
-		t.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
-			host, port, err := net.SplitHostPort(address)
-			if err != nil {
-				return nil, err
-			}
-			ips, err := net.DefaultResolver.LookupIPAddr(ctx, host)
-			if err != nil {
-				return nil, err
-			}
-			allowPrivate := p.registry(registryAuthority(&url.URL{Scheme: r.Context().Registry.Scheme(), Host: address}))
-			if p.hub || p.primary == "ghcr.io" {
-				allowPrivate = false
-			}
-			for _, ip := range ips {
-				if !allowPrivate && !publicRegistryIP(ip.IP) {
-					return nil, boundedRegistryFailure("policy", "transport", 0)
-				}
-			}
-			// Pin the checked addresses, with bounded fallback instead of another
-			// hostname lookup. Prefer IPv4 on dual-stack hosts without IPv6 routes.
-			sort.SliceStable(ips, func(i, j int) bool { return ips[i].IP.To4() != nil && ips[j].IP.To4() == nil })
-			var last error
-			for _, ip := range ips {
-				conn, e := (&net.Dialer{Timeout: 5 * time.Second}).DialContext(ctx, network, net.JoinHostPort(ip.IP.String(), port))
-				if e == nil {
-					return conn, nil
-				}
-				last = e
-			}
-			if last == nil {
-				last = errors.New("registry host has no addresses")
-			}
-			return nil, last
-		}
+		t.DialContext = p.dialer(r.Context().Registry.Scheme(), net.DefaultResolver.LookupIPAddr)
 		p.base = t
 		close = t.CloseIdleConnections
 	}
@@ -229,4 +196,41 @@ func (s *Store) registryOptionsFor(ctx context.Context, r name.Reference) ([]rem
 		return nil, func() {}, boundedRegistryFailure("authentication", "auth", 0)
 	}
 	return []remote.Option{remote.WithContext(ctx), remote.WithAuth(auth), remote.WithTransport(p), remote.WithRetryPredicate(func(error) bool { return false })}, close, nil
+}
+
+func (p *registryPolicy) dialer(scheme string, lookup func(context.Context, string) ([]net.IPAddr, error)) func(context.Context, string, string) (net.Conn, error) {
+	return func(ctx context.Context, network, address string) (net.Conn, error) {
+		host, port, err := net.SplitHostPort(address)
+		if err != nil {
+			return nil, err
+		}
+		ips, err := lookup(ctx, host)
+		if err != nil {
+			return nil, err
+		}
+		allowPrivate := p.registry(registryAuthority(&url.URL{Scheme: scheme, Host: address}))
+		if p.hub || p.primary == "ghcr.io" {
+			allowPrivate = false
+		}
+		for _, ip := range ips {
+			if !allowPrivate && !publicRegistryIP(ip.IP) {
+				return nil, boundedRegistryFailure("policy", "transport", 0)
+			}
+		}
+		// Pin the checked addresses, with bounded fallback instead of another
+		// hostname lookup. Prefer IPv4 on dual-stack hosts without IPv6 routes.
+		sort.SliceStable(ips, func(i, j int) bool { return ips[i].IP.To4() != nil && ips[j].IP.To4() == nil })
+		var last error
+		for _, ip := range ips {
+			conn, e := (&net.Dialer{Timeout: 5 * time.Second}).DialContext(ctx, network, net.JoinHostPort(ip.IP.String(), port))
+			if e == nil {
+				return conn, nil
+			}
+			last = e
+		}
+		if last == nil {
+			last = errors.New("registry host has no addresses")
+		}
+		return nil, last
+	}
 }

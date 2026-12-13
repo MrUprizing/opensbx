@@ -46,6 +46,17 @@ func TestRequestLogFormatterEscapesAndBoundsAllClientControlledFields(t *testing
 	}
 }
 
+func TestRequestLogBudgetIncludesNewlineAndDoesNotSplitRunes(t *testing.T) {
+	exact := strings.Repeat("a", maxRequestLogBytes-1)
+	if got := boundedRequestLine(exact); got != exact+"\n" {
+		t.Fatal("a log line at the limit was truncated")
+	}
+	prefix := strings.Repeat("a", maxRequestLogBytes-5)
+	if got := boundedRequestLine(prefix + "猫猫"); got != prefix+"...\n" {
+		t.Fatalf("invalid truncated suffix: %q", got[len(prefix):])
+	}
+}
+
 func TestRequestLoggerProtectsUnauthenticatedMCPRouteLogs(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	previousWriter := gin.DefaultWriter

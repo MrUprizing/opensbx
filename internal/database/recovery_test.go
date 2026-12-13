@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 	"opensbx/internal/sandbox"
 )
 
@@ -24,7 +25,9 @@ func executionRepo(t *testing.T, path string) *Repository {
 }
 
 func TestOpenReturnsInitializationFailures(t *testing.T) {
-	_, err := Open(t.TempDir())
+	dir := t.TempDir()
+	require.Panics(t, func() { New(dir) })
+	_, err := Open(dir)
 	require.ErrorContains(t, err, "open")
 	path := filepath.Join(t.TempDir(), "invalid.db")
 	db, err := sql.Open("sqlite", path)
@@ -74,6 +77,132 @@ func TestCreationCannotRebindOrAdoptAnotherAttempt(t *testing.T) {
 	row.AttemptToken = "stale"
 	require.Error(t, r.UpdateProvenance(row, true))
 	require.Error(t, r.RequireIdle("docker", "native"))
+}
+
+func TestCreationRetryAfterFailedBindingAndInsertion(t *testing.T) {
+	r := executionRepo(t, ":memory:")
+	op := Operation{ID: "attempt", Kind: "create", Token: "token", RuntimeKind: "docker"}
+	require.NoError(t, r.BeginCreate(op))
+	require.NoError(t, r.db.Exec(`CREATE TRIGGER fail_bind BEFORE UPDATE ON operations
+		BEGIN SELECT RAISE(ABORT, 'bind failed'); END`).Error)
+	require.ErrorContains(t, r.BindCreation(&op, "native"), "bind failed")
+	require.Empty(t, op.NativeID)
+	require.Empty(t, op.PublicID)
+	require.NoError(t, r.db.Exec("DROP TRIGGER fail_bind").Error)
+	require.NoError(t, r.BindCreation(&op, "native"))
+	row := Sandbox{ID: "native", RuntimeKind: "docker", AttemptToken: op.Token}
+	require.NoError(t, r.db.Exec(`CREATE TRIGGER fail_insert BEFORE INSERT ON sandboxes
+		BEGIN SELECT RAISE(ABORT, 'insert failed'); END`).Error)
+	require.ErrorContains(t, r.CommitCreation(op, row, false), "insert failed")
+	pending, err := r.Pending("docker", "native")
+	require.NoError(t, err)
+	require.Equal(t, &op, pending)
+	require.NoError(t, r.db.Exec("DROP TRIGGER fail_insert").Error)
+	require.NoError(t, r.CommitCreation(op, row, false))
+	require.NoError(t, r.RequireIdle("docker", "native"))
+	require.ErrorIs(t, r.ValidateOperation(op), gorm.ErrRecordNotFound)
+}
+
+func TestPendingCreateCannotDeleteReusedNativeID(t *testing.T) {
+	r := executionRepo(t, ":memory:")
+	op := Operation{ID: "old", Kind: "create", RuntimeKind: "docker", Token: "old-token", NativeID: "native", PublicID: "old-public"}
+	require.NoError(t, r.BeginCreate(op))
+	row := Sandbox{ID: "replacement", RuntimeKind: "docker", NativeID: op.NativeID, AttemptToken: "new-token"}
+	require.NoError(t, r.CreateOwnership(row))
+	_, err := r.BeginOperation("docker", row.NativeID, "delete", nil)
+	require.ErrorContains(t, err, "creation ownership mismatch")
+	stored, err := r.FindOperation(op.ID)
+	require.NoError(t, err)
+	require.Equal(t, &op, stored)
+}
+
+func TestLifecycleRequiresReadableOwnership(t *testing.T) {
+	r := executionRepo(t, ":memory:")
+	row := Sandbox{ID: "owner", NativeID: "native", RuntimeKind: "docker"}
+	require.NoError(t, r.CreateOwnership(row))
+	op, err := r.BeginOperation("docker", row.NativeID, "stop", nil)
+	require.NoError(t, err)
+	require.NoError(t, r.Delete(row.ID))
+	require.ErrorContains(t, r.ValidateOperation(*op), "lacks ownership metadata")
+
+	require.NoError(t, r.db.Exec("DROP TABLE sandboxes").Error)
+	require.ErrorContains(t, r.ValidateOperation(*op), "no such table")
+	require.ErrorContains(t, r.DeleteOperation(*op), "no such table")
+	require.ErrorContains(t, r.SetDeadline(row.NativeID, "docker", nil), "no such table")
+	require.ErrorContains(t, r.BeginCreate(Operation{PublicID: row.ID}), "no such table")
+	_, err = r.BeginOperation("docker", row.NativeID, "delete", nil)
+	require.ErrorContains(t, err, "no such table")
+	got, err := r.FindOperation(op.ID)
+	require.NoError(t, err)
+	require.Equal(t, op, got)
+}
+
+func TestFailedLifecycleWritesRetainPreviousStateAndIntent(t *testing.T) {
+	for _, tc := range []struct{ column, failure, want string }{
+		{"ports", "ABORT, 'ports failed'", "ports failed"},
+		{"expires_at", "ABORT, 'deadline failed'", "deadline failed"},
+		{"expires_at", "IGNORE", "ownership changed"},
+	} {
+		t.Run(tc.want, func(t *testing.T) {
+			r := executionRepo(t, ":memory:")
+			row := Sandbox{ID: "public", NativeID: "native", RuntimeKind: "docker", Ports: JSONMap{"80/tcp": "1234"}}
+			require.NoError(t, r.CreateOwnership(row))
+			deadline := time.Now().UTC().Add(time.Hour)
+			op, err := r.BeginOperation("docker", row.NativeID, "restart", &deadline)
+			require.NoError(t, err)
+			require.NoError(t, r.db.Exec(fmt.Sprintf(`CREATE TRIGGER fail_write BEFORE UPDATE OF %s ON sandboxes
+				BEGIN SELECT RAISE(%s); END`, tc.column, tc.failure)).Error)
+			require.ErrorContains(t, r.CompleteOperation(*op, JSONMap{"80/tcp": "5678"}, &deadline), tc.want)
+			got, err := r.FindByID(row.ID)
+			require.NoError(t, err)
+			require.Equal(t, &row, got)
+			stored, err := r.Pending("docker", row.NativeID)
+			require.NoError(t, err)
+			require.Equal(t, op, stored)
+		})
+	}
+}
+
+func TestRecoveryProvenanceDoesNotRetireCreation(t *testing.T) {
+	r := executionRepo(t, ":memory:")
+	op := Operation{ID: "attempt", Kind: "create", PublicID: "public", Token: "token", RuntimeKind: "docker"}
+	require.NoError(t, r.BeginCreate(op))
+	require.NoError(t, r.BindCreation(&op, "native"))
+	row := Sandbox{ID: op.PublicID, NativeID: op.NativeID, RuntimeKind: op.RuntimeKind, AttemptToken: op.Token}
+	require.NoError(t, r.CommitCreation(op, row, true))
+	row.RecoveryError = "cleanup failed"
+	require.NoError(t, r.UpdateProvenance(row, false))
+	require.NoError(t, r.db.Exec(`CREATE TRIGGER fail_adoption BEFORE UPDATE OF image ON sandboxes
+		BEGIN SELECT RAISE(ABORT, 'adoption failed'); END`).Error)
+	row.RecoveryError = ""
+	require.ErrorContains(t, r.UpdateProvenance(row, true), "adoption failed")
+	got, err := r.FindByID(row.ID)
+	require.NoError(t, err)
+	require.Equal(t, "cleanup failed", got.RecoveryError)
+	require.ErrorContains(t, r.RequireIdle("docker", "native"), "pending create")
+}
+
+func TestCommandHistoryDoesNotHideOwnershipAndDeleteFailures(t *testing.T) {
+	r := executionRepo(t, ":memory:")
+	row := Sandbox{ID: "public", NativeID: "native"}
+	cmd := Command{ID: "cmd", SandboxID: row.ID}
+	require.NoError(t, r.CreateOwnership(row))
+	require.NoError(t, r.SaveCommand(cmd))
+	require.NoError(t, r.db.Exec(`CREATE TRIGGER fail_history BEFORE DELETE ON commands
+		BEGIN SELECT RAISE(ABORT, 'history failed'); END`).Error)
+	require.ErrorContains(t, r.DeleteSandbox(row.ID), "history failed")
+	require.NoError(t, r.db.Exec(`UPDATE sandboxes SET ports = 'invalid' WHERE id = ?`, row.ID).Error)
+	native := r.NativeView()
+	got, err := native.FindCommandByID(cmd.ID)
+	require.ErrorContains(t, err, "invalid character")
+	require.Nil(t, got)
+	// A legacy lookup falls back to the stored key, then must translate every result.
+	list, err := native.FindCommandsBySandbox(row.ID)
+	require.ErrorContains(t, err, "invalid character")
+	require.Nil(t, list)
+	list, err = r.FindCommandsBySandbox(row.ID)
+	require.NoError(t, err)
+	require.Equal(t, []Command{cmd}, list)
 }
 
 func TestCreationRecoveryPreservesPolicyAndRoutingAdmission(t *testing.T) {
@@ -237,7 +366,12 @@ func TestOperationLookupFailuresAreNotIdle(t *testing.T) {
 	_, err := r.BeginOperation("docker", "absent", "delete", nil)
 	require.ErrorIs(t, err, sandbox.ErrNotFound)
 	require.ErrorIs(t, r.SetDeadline("absent", "docker", nil), sandbox.ErrNotFound)
-	require.NoError(t, r.CreateOwnership(Sandbox{ID: "id", RuntimeKind: "container"}))
+	owner := Sandbox{ID: "id", Name: "demo", RuntimeKind: "container"}
+	require.NoError(t, r.CreateOwnership(owner))
+	missing, pending, err := r.FindRoutingState("missing", "container")
+	require.NoError(t, err)
+	require.Nil(t, missing)
+	require.False(t, pending)
 	_, err = r.BeginOperation("docker", "id", "stop", nil)
 	require.ErrorContains(t, err, "mismatch")
 	require.ErrorContains(t, r.SetDeadline("id", "docker", nil), "mismatch")
@@ -257,6 +391,10 @@ func TestOperationLookupFailuresAreNotIdle(t *testing.T) {
 	_, err = broken.FindByAttempt("docker", "token")
 	require.ErrorIs(t, err, context.Canceled)
 	require.NoError(t, r.db.Exec("DROP TABLE operations").Error)
+	_, _, err = r.FindRoutingState(owner.Name, "container")
+	require.ErrorContains(t, err, "no such table")
+	require.ErrorContains(t, r.UpdateProvenance(owner, true), "no such table")
+	require.ErrorContains(t, r.BeginCreate(Operation{PublicID: "new"}), "no such table")
 	require.Error(t, r.RequireIdle("container", "id"))
 	require.Error(t, r.SetDeadline("id", "container", nil))
 	_, err = r.BeginOperation("container", "id", "delete", nil)

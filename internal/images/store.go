@@ -74,21 +74,38 @@ func Open(dataDir string, options ...Option) (*Store, error) {
 	return s, err
 }
 
+type pendingFile interface {
+	io.WriteCloser
+	Sync() error
+}
+
+// A failed write, sync or close must prevent publication. Always release
+// the file before returning, including on a failed verification.
+func writePending(f pendingFile, write func(io.Writer) error) error {
+	err := write(f)
+	if err == nil {
+		err = f.Sync()
+	}
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	return err
+}
+
 func atomicFile(path string, b []byte) error {
-	f, err := os.CreateTemp(filepath.Dir(path), ".pending-*")
+	return replaceFile(path, ".pending-*", func(dst io.Writer) error {
+		_, err := dst.Write(b)
+		return err
+	})
+}
+
+func replaceFile(path, pattern string, write func(io.Writer) error) error {
+	f, err := os.CreateTemp(filepath.Dir(path), pattern)
 	if err != nil {
 		return err
 	}
 	defer os.Remove(f.Name())
-	if _, err = f.Write(b); err != nil {
-		f.Close()
-		return err
-	}
-	if err = f.Sync(); err != nil {
-		f.Close()
-		return err
-	}
-	if err = f.Close(); err != nil {
+	if err := writePending(f, write); err != nil {
 		return err
 	}
 	return os.Rename(f.Name(), path)
@@ -240,23 +257,9 @@ func putBlob(dir string, d v1.Descriptor, r io.Reader) error {
 	if err != nil {
 		return err
 	}
-	f, err := os.CreateTemp(filepath.Dir(p), ".blob-*")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(f.Name())
-	if err = verifyBlob(d, io.TeeReader(r, f)); err != nil {
-		f.Close()
-		return err
-	}
-	if err = f.Sync(); err != nil {
-		f.Close()
-		return err
-	}
-	if err = f.Close(); err != nil {
-		return err
-	}
-	return os.Rename(f.Name(), p)
+	return replaceFile(p, ".blob-*", func(dst io.Writer) error {
+		return verifyBlob(d, io.TeeReader(r, dst))
+	})
 }
 
 func verifyBlob(d v1.Descriptor, r io.Reader) error {

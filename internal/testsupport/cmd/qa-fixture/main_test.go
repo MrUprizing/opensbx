@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"errors"
 	"flag"
 	"io"
 	"net"
@@ -25,7 +26,7 @@ func TestQAFixtureProcessHelper(t *testing.T) {
 }
 
 func TestSyntheticFixtureUsesProductionHostRouterAndProxyWithoutRuntimeResources(t *testing.T) {
-	server, listener, cleanup, err := startFixture()
+	server, listener, cleanup, err := startFixture(net.Listen)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -55,6 +56,14 @@ func TestSyntheticFixtureUsesProductionHostRouterAndProxyWithoutRuntimeResources
 	if status != http.StatusOK || !strings.Contains(body, `"fixture":true`) {
 		t.Fatalf("synthetic control route status=%d body=%q", status, body)
 	}
+	status, _, body = request("localhost:"+port, "/v1/mcp")
+	if status != http.StatusOK || !strings.Contains(body, "synthetic control MCP") {
+		t.Fatalf("synthetic MCP status=%d body=%q", status, body)
+	}
+	status, _, body = request("missing.localhost:"+port, "/v1/mcp")
+	if status != http.StatusBadGateway || !strings.Contains(body, "sandbox not found") {
+		t.Fatalf("unknown sandbox should not reach MCP: status=%d body=%q", status, body)
+	}
 	status, _, body = request("qa.localhost:"+port, "/")
 	if status != http.StatusOK || !strings.Contains(body, "synthetic sandbox") || !strings.Contains(body, "path=/") {
 		t.Fatalf("synthetic proxied root status=%d body=%q", status, body)
@@ -74,6 +83,29 @@ func TestSyntheticFixtureUsesProductionHostRouterAndProxyWithoutRuntimeResources
 	status, _, _ = request("evil.test:"+port, "/v1/health")
 	if status != http.StatusMisdirectedRequest {
 		t.Fatalf("unknown host status=%d", status)
+	}
+}
+
+func TestFixtureReleasesUpstreamOnListenerFailure(t *testing.T) {
+	unavailable := errors.New("no local ports")
+	for _, failAt := range []int{1, 2} {
+		var first net.Listener
+		calls := 0
+		server, listener, cleanup, err := startFixture(func(network, address string) (net.Listener, error) {
+			calls++
+			if calls == failAt {
+				return nil, unavailable
+			}
+			var err error
+			first, err = net.Listen(network, address)
+			return first, err
+		})
+		if err != unavailable || calls != failAt || server != nil || listener != nil || cleanup != nil {
+			t.Fatalf("failed listener %d: got %d calls and error %v", failAt, calls, err)
+		}
+		if first != nil && !errors.Is(first.Close(), net.ErrClosed) {
+			t.Fatal("upstream listener leaked after control listener failed")
+		}
 	}
 }
 

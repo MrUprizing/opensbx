@@ -8,6 +8,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"opensbx/internal/api"
+	"opensbx/internal/sandbox"
 	"opensbx/models"
 )
 
@@ -63,6 +64,30 @@ func TestWaitCommandStreamsInitialAndFinalStatus(t *testing.T) {
 	assert.Contains(t, w.Header().Get("Content-Type"), "application/x-ndjson")
 	assert.Equal(t, 2, strings.Count(w.Body.String(), "\n"))
 	assert.Contains(t, w.Body.String(), `"exit_code":0`)
+}
+
+func TestCommandLookupFailures(t *testing.T) {
+	r := newRouter(&stub{
+		listCommands: func(string) ([]models.CommandDetail, error) { return nil, sandbox.ErrNotFound },
+		execCommand: func(string, models.ExecCommandRequest) (models.CommandDetail, error) {
+			return models.CommandDetail{ID: "created"}, nil
+		},
+		getCommand: func(id, cmd string) (models.CommandDetail, error) {
+			assert.Equal(t, "sb", id)
+			assert.Equal(t, "created", cmd)
+			return models.CommandDetail{}, sandbox.ErrCommandNotFound
+		},
+		waitCommand: func(string, string) (models.CommandDetail, error) {
+			t.Fatal("must not wait after the command disappeared")
+			return models.CommandDetail{}, nil
+		},
+	})
+	w := do(r, http.MethodGet, "/v1/sandboxes/sb/cmd", nil)
+	assert.Equal(t, 404, w.Code)
+	assert.JSONEq(t, `{"code":"NOT_FOUND","message":"sandbox not found"}`, w.Body.String())
+	w = do(r, http.MethodPost, "/v1/sandboxes/sb/cmd?wait=true", models.ExecCommandRequest{Command: "true"})
+	assert.Contains(t, w.Header().Get("Content-Type"), "application/x-ndjson")
+	assert.Empty(t, w.Body.Bytes(), "no status can be confirmed")
 }
 
 func TestMCPHandlerCanBeConstructedWithoutDockerIO(t *testing.T) {

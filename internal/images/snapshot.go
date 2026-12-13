@@ -151,8 +151,11 @@ func rootPath(name string) bool {
 
 // Never extract guest paths on the host. Re-encode the archive so extensions
 // cannot override validated names or introduce sparse data or OCI whiteouts.
-func repackRootFS(src io.Reader, dst io.Writer) (err error) {
-	input := &io.LimitedReader{R: src, N: MaxSnapshotBytes + 1}
+func repackRootFS(src io.Reader, dst io.Writer) error {
+	return repackLimitedRootFS(&io.LimitedReader{R: src, N: MaxSnapshotBytes + 1}, dst)
+}
+
+func repackLimitedRootFS(input *io.LimitedReader, dst io.Writer) (err error) {
 	// The byte limit can be reached in a header, payload or trailing padding.
 	defer func() {
 		if input.N == 0 {

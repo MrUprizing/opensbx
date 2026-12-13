@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http/httptest"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -44,6 +45,15 @@ func checkMCPError(t *testing.T, result *mcp.CallToolResult, err error, code str
 	require.Equal(t, code, response.Code)
 	require.NotEmpty(t, response.Message)
 	require.NotContains(t, text, "secret")
+}
+
+func TestMarkdownResourceRejectsMismatchedURI(t *testing.T) {
+	read := markdownResource("opensbx://docs/quickstart", "quickstart")
+	result, err := read(t.Context(), &mcp.ReadResourceRequest{Params: &mcp.ReadResourceParams{URI: "opensbx://docs/other"}})
+	require.Nil(t, result)
+	var rpcErr *jsonrpc.Error
+	require.ErrorAs(t, err, &rpcErr)
+	require.EqualValues(t, -32002, rpcErr.Code)
 }
 
 func TestMCPCapabilitiesAndSandboxResources(t *testing.T) {
@@ -256,6 +266,7 @@ func TestMCPSafeErrorClassification(t *testing.T) {
 	for sentinel, code := range map[error]string{
 		sandbox.ErrSnapshotConflict: "CONFLICT", sandbox.ErrSnapshotBusy: "BUSY",
 		sandbox.ErrSnapshotNotFound: "NOT_FOUND", sandbox.ErrInvalidInput: "BAD_REQUEST",
+		sandbox.ErrImageNotFound: "NOT_FOUND", sandbox.ErrCommandFinished: "CONFLICT",
 		sandbox.ErrUnsupported: "UNSUPPORTED", context.DeadlineExceeded: "TIMEOUT", context.Canceled: "CANCELLED",
 	} {
 		session := newMCPTestSession(t, &mcpDockerStub{waitError: fmt.Errorf("secret: %w", sentinel)})
@@ -270,4 +281,67 @@ func TestMCPSafeErrorClassification(t *testing.T) {
 	require.ErrorAs(t, err, &rpc)
 	require.EqualValues(t, jsonrpc.CodeInvalidParams, rpc.Code)
 	require.NotContains(t, err.Error(), "secret")
+}
+
+func TestMCPHealthOverHTTP(t *testing.T) {
+	server := httptest.NewServer(NewMCPHandler(&mcpDockerStub{}))
+	defer server.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	client := mcp.NewClient(&mcp.Implementation{Name: "test-client", Version: "1"}, nil)
+	session, err := client.Connect(ctx, &mcp.StreamableClientTransport{
+		Endpoint: server.URL + "/v1/mcp", HTTPClient: server.Client(), MaxRetries: -1, DisableStandaloneSSE: true,
+	}, nil)
+	require.NoError(t, err)
+	defer session.Close()
+	result, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "system_health"})
+	require.JSONEq(t, `{"status":"healthy"}`, mcpSuccess(t, result, err))
+}
+
+func TestMCPMiddlewareRejectsInvalidOrCancelledCallsBeforeDispatch(t *testing.T) {
+	calls := 0
+	handle := mcpToolMiddleware(func(context.Context, string, mcp.Request) (mcp.Result, error) {
+		calls++
+		return nil, errors.New("secret backend details")
+	})
+	_, err := handle(t.Context(), "tools/call", &mcp.CallToolRequest{})
+	var rpc *jsonrpc.Error
+	require.ErrorAs(t, err, &rpc)
+	require.EqualValues(t, jsonrpc.CodeInvalidParams, rpc.Code)
+
+	req := &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Name: "system_health"}}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	result, err := handle(ctx, "tools/call", req)
+	require.NoError(t, err)
+	checkMCPError(t, result.(*mcp.CallToolResult), err, "CANCELLED")
+	require.Zero(t, calls)
+
+	result, err = handle(t.Context(), "tools/call", req)
+	require.NoError(t, err)
+	checkMCPError(t, result.(*mcp.CallToolResult), err, "INTERNAL_ERROR")
+	require.Equal(t, 1, calls)
+}
+
+func TestMCPRunRejectsLateOutputAfterCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	app := directApp{execute: func(_ context.Context, s sandbox.Session) (int, error) {
+		cancel()
+		n, err := io.WriteString(s.Out, "late output")
+		require.Zero(t, n)
+		require.ErrorIs(t, err, context.Canceled)
+		return 0, nil
+	}}
+	result, err := runMCPCommand(ctx, &facade{app: app}, "sb", models.ExecCommandRequest{Command: "demo"}, nil)
+	require.ErrorIs(t, err, context.Canceled)
+	require.Empty(t, result.Stdout)
+}
+
+func TestMCPResourceEncodingFailureIsSanitized(t *testing.T) {
+	item := sandbox.Snapshot{ID: "snap", CreatedAt: time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC)}
+	session := newMCPTestSession(t, snapshotApp{item: item})
+	_, err := session.ReadResource(t.Context(), &mcp.ReadResourceParams{URI: "opensbx://snapshots/snap"})
+	require.ErrorContains(t, err, "cannot encode resource")
+	require.NotContains(t, err.Error(), "MarshalJSON")
 }

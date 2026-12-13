@@ -28,6 +28,10 @@ func RequestLogFormatter(p gin.LogFormatterParams) string {
 		p.TimeStamp.Format(time.RFC3339), p.StatusCode, p.Latency.Round(time.Millisecond), p.BodySize,
 		requestLogField(p.Method, 96), requestLogField(p.Path, 896),
 		requestLogField(p.ClientIP, 160), requestLogField(p.ErrorMessage, 640))
+	return boundedRequestLine(line)
+}
+
+func boundedRequestLine(line string) string {
 	// Preserve status/duration at the front even if unusually large numeric or
 	// timestamp values push the aggregate past its budget.
 	if len(line) >= maxRequestLogBytes {

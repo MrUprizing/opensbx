@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"os"
 	"sort"
 	"strconv"
 	"strings"
@@ -177,7 +176,7 @@ func (c *Client) startCommand(sandbox string, req runtimeio.ExecCommandRequest) 
 		return zero, err
 	}
 	r := &runningCommand{sandboxID: sandbox, detail: commandDetail(row), done: make(chan struct{}), stdout: &boundedBuffer{limit: commandLogLimit, tail: true}, stderr: &boundedBuffer{limit: commandLogLimit, tail: true}}
-	input, gate, err := os.Pipe()
+	input, gate, err := c.openPipe()
 	if err != nil {
 		_ = c.repo.UpdateCommandFinished(id, 125, c.now().UnixMilli())
 		return zero, errors.New("cannot create command input pipe")

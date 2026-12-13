@@ -3,23 +3,31 @@ package docker
 import (
 	"context"
 	"encoding/binary"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"opensbx/internal/database"
+	"opensbx/internal/sandbox"
 
 	"github.com/moby/moby/api/types/container"
 	moby "github.com/moby/moby/client"
+	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 type dockerAPIFixture struct {
 	mu                sync.Mutex
 	t                 *testing.T
+	db                *gorm.DB
+	handlers          map[string]http.HandlerFunc
 	fail              map[string]int
 	failAfterMutation map[string]int
 	// Sequential responses allow a preflight inspect to succeed and the
@@ -158,6 +166,34 @@ func newDockerFixture(t *testing.T) (*Client, *dockerAPIFixture) {
 	return newDockerFixtureWithRoundTripper(t, nil)
 }
 
+func newOwnedFixture(t *testing.T) (*Client, *dockerAPIFixture) {
+	t.Helper()
+	c, f := newDockerFixture(t)
+	require.NoError(t, c.repo.CreateOwnership(database.Sandbox{
+		ID: "public", NativeID: f.containerID, Name: "demo", RuntimeKind: "docker", AttemptToken: "attempt",
+		Security: &sandbox.SecurityPolicy{},
+	}))
+	c.repo = c.repo.NativeView()
+	f.containerLabels = map[string]string{ownerLabel: "attempt"}
+	return c, f
+}
+
+func dockerJSON(body string) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, body) }
+}
+
+var errFixtureQuery = errors.New("fixture owner lookup failed")
+
+func (f *dockerAPIFixture) failSandboxQuery(n int32) {
+	f.t.Helper()
+	var reads atomic.Int32
+	require.NoError(f.t, f.db.Callback().Query().Before("gorm:query").Register("fixture:owner", func(tx *gorm.DB) {
+		if tx.Statement.Table == "sandboxes" && reads.Add(1) == n {
+			tx.AddError(errFixtureQuery)
+		}
+	}))
+}
+
 func newDockerFixtureWithRoundTripper(t *testing.T, roundTripper http.RoundTripper) (*Client, *dockerAPIFixture) {
 	t.Helper()
 	fixture := &dockerAPIFixture{t: t, fail: map[string]int{}, containerID: "container-1", running: true, stopDone: make(chan struct{}, 8), execRecords: make(map[string]dockerExecRecord), guestProcesses: make(map[int]fakeGuestProcess)}
@@ -177,6 +213,13 @@ func newDockerFixtureWithRoundTripper(t *testing.T, roundTripper http.RoundTripp
 		t.Fatalf("create Docker SDK client: %v", err)
 	}
 	db := database.New(":memory:")
+	fixture.db = db
+	fixture.handlers = make(map[string]http.HandlerFunc)
+	sqlDB, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = sqlDB.Close() })
 	dc := &Client{cli: cli, repo: database.NewRepository(db)}
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Second)

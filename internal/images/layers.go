@@ -20,6 +20,9 @@ func validateLayers(dir string, desc v1.Descriptor) error {
 	return validateLayersContext(context.Background(), dir, desc)
 }
 func validateLayersContext(ctx context.Context, dir string, desc v1.Descriptor) error {
+	return validateLayerBudget(ctx, dir, desc, MaxArchiveBytes)
+}
+func validateLayerBudget(ctx context.Context, dir string, desc v1.Descriptor, remaining int64) error {
 	b, err := readBlob(dir, desc)
 	if err != nil {
 		return err
@@ -39,7 +42,6 @@ func validateLayersContext(ctx context.Context, dir string, desc v1.Descriptor) 
 	if cfg.RootFS.Type != "layers" || len(cfg.RootFS.DiffIDs) != len(manifest.Layers) {
 		return errors.New("invalid OCI rootfs layer identities")
 	}
-	remaining := MaxArchiveBytes
 	for i, d := range manifest.Layers {
 		path, err := blobPath(dir, d.Digest)
 		if err != nil {

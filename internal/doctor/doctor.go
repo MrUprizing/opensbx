@@ -91,7 +91,7 @@ func Local(ctx context.Context, opts Options) Report {
 	if opts.Runtime != "docker" && opts.Runtime != "container" {
 		r.Add("runtime", Fail, "unsupported runtime "+opts.Runtime, "select docker or container")
 	} else {
-		runtimeCheck(ctx, &r, opts.Runtime)
+		runtimeCheck(ctx, &r)
 	}
 	dataDirCheck(&r, opts.DataDir)
 	legacyCheck(&r, opts.Runtime, opts.LegacyDB)
@@ -107,31 +107,29 @@ func homeDir() string {
 	return home
 }
 
-func runtimeCheck(ctx context.Context, r *Report, selected string) {
-	if selected == "container" && (runtime.GOOS != "darwin" || runtime.GOARCH != "arm64") {
+func runtimeCheck(ctx context.Context, r *Report) {
+	if r.Runtime == "docker" {
+		dockerCheck(ctx, r)
+		return
+	}
+	if r.Platform != "darwin/arm64" {
 		r.Add("runtime-host", Fail, "Apple container requires Apple Silicon macOS", "use Docker or run on Apple Silicon macOS 26+")
 		return
 	}
-	if selected == "container" {
-		output, err := runLocal(ctx, "sw_vers", "-productVersion")
-		if err != nil {
-			r.Add("host-version", Warning, "could not determine macOS version", "Apple container requires macOS 26+")
+	output, err := runLocal(ctx, "sw_vers", "-productVersion")
+	if err != nil {
+		r.Add("host-version", Warning, "could not determine macOS version", "Apple container requires macOS 26+")
+	} else {
+		version := strings.TrimSpace(string(output))
+		major := 0
+		_, _ = fmt.Sscanf(version, "%d", &major)
+		if major < 26 {
+			r.Add("host-version", Fail, "macOS "+version+" is below the required 26", "upgrade to macOS 26 or use Docker")
 		} else {
-			version := strings.TrimSpace(string(output))
-			major := 0
-			_, _ = fmt.Sscanf(version, "%d", &major)
-			if major < 26 {
-				r.Add("host-version", Fail, "macOS "+version+" is below the required 26", "upgrade to macOS 26 or use Docker")
-			} else {
-				r.Add("host-version", Pass, "macOS "+version, "")
-			}
+			r.Add("host-version", Pass, "macOS "+version, "")
 		}
 	}
-	if selected == "container" {
-		appleContainerCheck(ctx, r)
-	} else {
-		dockerCheck(ctx, r)
-	}
+	appleContainerCheck(ctx, r)
 }
 
 func dataDirCheck(r *Report, path string) {
@@ -154,6 +152,10 @@ func dataDirCheck(r *Report, path string) {
 		r.Add("data-dir", Pass, "directory exists", "")
 	}
 	free, err := freeDisk(path)
+	diskCheck(r, free, err)
+}
+
+func diskCheck(r *Report, free uint64, err error) {
 	if err != nil {
 		r.Add("disk", Warning, "free space unavailable", "")
 		return

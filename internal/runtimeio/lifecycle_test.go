@@ -3,11 +3,57 @@ package runtimeio
 import (
 	"context"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/require"
 	"opensbx/internal/database"
 )
+
+func TestShutdownRejectsCreationAlreadyWaitingAtGate(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var l Lifecycle
+		release, err := l.Exclusive(t.Context())
+		require.NoError(t, err)
+		waiter := make(chan error, 1)
+		go func() {
+			leave, err := l.BeginCreate(t.Context())
+			if leave != nil {
+				leave()
+			}
+			waiter <- err
+		}()
+		synctest.Wait()
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		_, err = l.Shutdown(ctx)
+		require.ErrorIs(t, err, context.Canceled)
+		release()
+		require.ErrorIs(t, <-waiter, errClosing)
+		// A rejected waiter must return its admission weight for the next drain.
+		drained, err := l.Shutdown(ctx)
+		require.NoError(t, err)
+		drained()
+	})
+}
+
+func TestCanceledKeyWaitDoesNotBlockExclusiveDrain(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var l Lifecycle
+		release, err := l.Lock(t.Context(), "native")
+		require.NoError(t, err)
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		_, err = l.Lock(ctx, "native")
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		require.Equal(t, 1, l.keys.References("native"))
+		release()
+		require.Zero(t, l.keys.References("native"))
+		drained, err := l.Shutdown(ctx)
+		require.NoError(t, err)
+		drained()
+	})
+}
 
 func TestLifecycleDrainsCreationAndRejectsWaitingMutationsOnShutdown(t *testing.T) {
 	var l Lifecycle

@@ -14,9 +14,35 @@ import (
 	"time"
 
 	"opensbx/internal/localauth"
+	"opensbx/models"
 
 	"github.com/stretchr/testify/require"
 )
+
+func TestNewLocalReportsDiscoveryAndDialFailures(t *testing.T) {
+	const addr = DefaultAddr
+	_, err := NewLocal(addr, "", "invalid\x00directory")
+	require.ErrorContains(t, err, "check management endpoint")
+
+	dir := t.TempDir()
+	release, err := localauth.Bind(dir, netip.MustParseAddrPort(addr))
+	require.NoError(t, err)
+	defer release()
+	_, err = NewLocal(addr, "", dir)
+	require.ErrorContains(t, err, "read management key")
+
+	_, err = localauth.EnsureKey(dir)
+	require.NoError(t, err)
+	c, err := NewLocal(addr, "", dir)
+	require.NoError(t, err)
+	defer c.Close()
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	_, err = c.http.Transport.(*http.Transport).DialContext(ctx, "tcp", addr)
+	require.ErrorIs(t, err, context.Canceled)
+	_, err = c.Resolve(ctx, "sandbox")
+	require.ErrorIs(t, err, context.Canceled)
+}
 
 func TestGeneratedCredentialOnlySentToLiveEndpoint(t *testing.T) {
 	dir := t.TempDir()
@@ -61,6 +87,24 @@ func localClient(t *testing.T, server *httptest.Server, token string) *Client {
 	}
 	t.Cleanup(c.Close)
 	return c
+}
+
+func servingClient(t *testing.T, handler http.HandlerFunc) *Client {
+	t.Helper()
+	server := httptest.NewServer(handler)
+	t.Cleanup(server.Close)
+	return localClient(t, server, "secret")
+}
+
+func TestRequestRejectsInvalidRequestsBeforeSending(t *testing.T) {
+	c := servingClient(t, func(_ http.ResponseWriter, r *http.Request) {
+		t.Errorf("unexpected request: %s", r.RequestURI)
+	})
+	ctx := t.Context()
+	var unsupported *json.UnsupportedTypeError
+	require.ErrorAs(t, c.Request(ctx, "POST", "/v1/x", make(chan int), nil), &unsupported)
+	require.ErrorContains(t, c.Request(ctx, "POST", "/v1/x", strings.Repeat("a", models.MaxRequestBytes), nil), "exceeds 1 MiB")
+	require.ErrorContains(t, c.Request(ctx, "GET", "/v1/%", nil, nil), "invalid URL escape")
 }
 
 func TestNewAcceptsOnlyNumericLoopbackEndpoints(t *testing.T) {
@@ -274,6 +318,10 @@ func TestWaitRequiresMatchingConfirmedTerminalState(t *testing.T) {
 		{"eof without terminal", `{"command":{"id":"cmd-1","sandbox_id":"sb-1"}}`, "without a confirmed exit code"},
 		{"wrong command", `{"command":{"id":"other","sandbox_id":"sb-1","exit_code":0}}`, "mismatched command"},
 		{"wrong sandbox", `{"command":{"id":"cmd-1","sandbox_id":"other","exit_code":0}}`, "mismatched command"},
+		{"interrupted record", `{"command":`, "invalid or interrupted wait stream"},
+		{"progress then exit", `{"command":{"id":"cmd-1","sandbox_id":"sb-1"}}
+
+{"command":{"id":"cmd-1","sandbox_id":"sb-1","exit_code":7}}`, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -292,6 +340,19 @@ func TestWaitRequiresMatchingConfirmedTerminalState(t *testing.T) {
 			}
 		})
 	}
+}
+
+type failedWriter struct{ err error }
+
+func (w failedWriter) Write([]byte) (int, error) { return 0, w.err }
+
+func TestLogsPreservesOutputFailure(t *testing.T) {
+	c := servingClient(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/x-ndjson")
+		_, _ = io.WriteString(w, `{"type":"stderr","data":"failure"}`)
+	})
+	err := c.Logs(t.Context(), "sb-1", "cmd-1", io.Discard, failedWriter{io.ErrClosedPipe})
+	require.ErrorIs(t, err, io.ErrClosedPipe)
 }
 
 func TestLogsDemultiplexesExactTextAndRejectsInvalidRecords(t *testing.T) {

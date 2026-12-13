@@ -1,12 +1,108 @@
 package service
 
 import (
+	"archive/tar"
+	"context"
+	"io"
 	"testing"
 
 	"opensbx/internal/sandbox"
 
 	"github.com/stretchr/testify/require"
 )
+
+type snapshotRuntime struct {
+	sandbox.Runtime
+	creates []sandbox.RunOptions
+}
+
+func (r *snapshotRuntime) Create(ctx context.Context, opts sandbox.RunOptions) (sandbox.Provisioned, error) {
+	r.creates = append(r.creates, opts)
+	return r.Runtime.Create(ctx, opts)
+}
+
+func (*snapshotRuntime) ExportRootFS(_ context.Context, _ sandbox.SandboxID, dst io.Writer) (sandbox.ResourceLimits, error) {
+	tw := tar.NewWriter(dst)
+	if err := tw.WriteHeader(&tar.Header{Name: "work/", Typeflag: tar.TypeDir, Mode: 0755}); err != nil {
+		return sandbox.ResourceLimits{}, err
+	}
+	return sandbox.ResourceLimits{CPUs: 2, MemoryMB: 768}, tw.Close()
+}
+
+func TestSnapshotServiceUnavailableUntilOpenSucceeds(t *testing.T) {
+	ctx := t.Context()
+	s := &Service{}
+	require.ErrorIs(t, s.OpenSnapshots(ctx, t.TempDir()), sandbox.ErrUnsupported)
+	s, _, _, _, _, _, _ = openPreparedService(t, sandbox.Capabilities{Snapshots: true})
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	require.ErrorIs(t, s.OpenSnapshots(canceled, t.TempDir()), context.Canceled)
+	_, err := s.ListSnapshots(ctx)
+	require.ErrorIs(t, err, sandbox.ErrUnsupported)
+	_, err = s.GetSnapshot(ctx, "base")
+	require.ErrorIs(t, err, sandbox.ErrUnsupported)
+	require.ErrorIs(t, s.DeleteSnapshot(ctx, "base"), sandbox.ErrUnsupported)
+	_, err = s.CreateSnapshot(ctx, "source", "base")
+	require.ErrorIs(t, err, sandbox.ErrUnsupported)
+	_, err = s.RestoreSnapshot(ctx, "base", sandbox.CreateOptions{})
+	require.ErrorIs(t, err, sandbox.ErrUnsupported)
+	_, err = s.Clone(ctx, "source", sandbox.CreateOptions{})
+	require.ErrorIs(t, err, sandbox.ErrUnsupported)
+}
+
+func TestRestoreAndCloneUsePinnedContentAndSourcePolicy(t *testing.T) {
+	s, _ := warmFixture(t, false, false)
+	ctx := t.Context()
+	s.caps.Snapshots = true
+	r := &snapshotRuntime{Runtime: s.Runtime}
+	s.Runtime = r
+	require.NoError(t, s.OpenSnapshots(ctx, t.TempDir()))
+	source, err := s.Create(ctx, sandbox.CreateOptions{Image: warmRef, Security: sandbox.SecurityOptions{Network: "none"}})
+	require.NoError(t, err)
+	owner, err := s.repo.FindByID(string(source.ID))
+	require.NoError(t, err)
+	require.NotEmpty(t, owner.ImageManifest)
+	snap, err := s.CreateSnapshot(ctx, source.ID, "base")
+	require.NoError(t, err)
+	require.NoError(t, s.RemoveImage(ctx, warmRef, false))
+	got, err := s.GetSnapshot(ctx, "base")
+	require.NoError(t, err)
+	require.Equal(t, snap, got)
+
+	for _, opts := range []sandbox.CreateOptions{
+		{Security: sandbox.SecurityOptions{Network: "default"}},
+		{Ports: []sandbox.Port{{Number: 80, Protocol: "tcp"}}},
+	} {
+		_, err := s.RestoreSnapshot(ctx, "base", opts)
+		require.ErrorIs(t, err, sandbox.ErrInvalidInput)
+	}
+	require.Len(t, r.creates, 1)
+	restored, err := s.RestoreSnapshot(ctx, "base", sandbox.CreateOptions{})
+	require.NoError(t, err)
+	clone, err := s.Clone(ctx, restored.ID, sandbox.CreateOptions{Resources: sandbox.ResourceLimits{CPUs: 3}})
+	require.NoError(t, err)
+	require.Len(t, r.creates, 3)
+	require.Equal(t, snap.Resources, r.creates[1].Resources)
+	require.Equal(t, sandbox.ResourceLimits{CPUs: 3, MemoryMB: 768}, r.creates[2].Resources)
+	for id, ref := range map[sandbox.SandboxID]string{
+		restored.ID: "snapshot:" + string(snap.ID),
+		clone.ID:    "clone:" + string(restored.ID),
+	} {
+		row, err := s.repo.FindByID(string(id))
+		require.NoError(t, err)
+		require.Equal(t, ref, row.ImageRef)
+		require.Equal(t, owner.ImageManifest, row.BaseManifest)
+		require.Equal(t, snap.Digest, row.ImageManifest)
+		require.Equal(t, owner.Security, row.Security)
+		require.False(t, row.Warm || row.Ephemeral)
+	}
+	list, err := s.ListSnapshots(ctx)
+	require.NoError(t, err)
+	require.Equal(t, []sandbox.Snapshot{snap}, list)
+	require.NoError(t, s.DeleteSnapshot(ctx, string(snap.ID)))
+	_, err = s.GetSnapshot(ctx, "base")
+	require.ErrorIs(t, err, sandbox.ErrSnapshotNotFound)
+}
 
 func TestSnapshotSecurityOverridesCannotRelaxSource(t *testing.T) {
 	caps := sandbox.SecurityCapabilities{NetworkNone: true, DropAllCapabilities: true, NoNewPrivileges: true,

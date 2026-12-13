@@ -30,6 +30,70 @@ func TestSnapshotRequestsRejectUnsafePathSegments(t *testing.T) {
 		_, err = c.RestoreSnapshot(ctx, ref, models.RestoreRequest{})
 		require.Error(t, err, "%q", ref)
 	}
+	_, err := c.CreateSnapshot(ctx, "sb-1", models.CreateSnapshotRequest{Name: "a/b"})
+	require.ErrorContains(t, err, "snapshot name")
+}
+
+func TestSnapshotRequests(t *testing.T) {
+	c := servingClient(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		const snapshot = `{"id":"snap-1","name":"base","sandbox_id":"sb-1"}`
+		switch r.Method + " " + r.URL.Path {
+		case "POST /v1/sandboxes/sb-1/snapshots":
+			body, err := io.ReadAll(r.Body)
+			if err != nil || string(body) != `{"name":"base"}` {
+				t.Errorf("create body = %s, err = %v", body, err)
+			}
+			_, _ = io.WriteString(w, snapshot)
+		case "GET /v1/snapshots":
+			_, _ = io.WriteString(w, "["+snapshot+"]")
+		case "GET /v1/snapshots/base":
+			_, _ = io.WriteString(w, snapshot)
+		case "POST /v1/sandboxes/sb-1/clone":
+			_, _ = io.WriteString(w, `{"id":"sb-2"}`)
+		case "DELETE /v1/snapshots/snap-1":
+			_, _ = io.WriteString(w, `{}`)
+		default:
+			http.NotFound(w, r)
+		}
+	})
+	ctx := t.Context()
+	created, err := c.CreateSnapshot(ctx, "sb-1", models.CreateSnapshotRequest{Name: "base"})
+	require.NoError(t, err)
+	require.Equal(t, "snap-1", created.ID)
+	items, err := c.ListSnapshots(ctx)
+	require.NoError(t, err)
+	require.Equal(t, []models.Snapshot{created}, items)
+	item, err := c.InspectSnapshot(ctx, "base")
+	require.NoError(t, err)
+	require.Equal(t, created, item)
+	clone, err := c.CloneSandbox(ctx, item.SandboxID, models.RestoreRequest{})
+	require.NoError(t, err)
+	require.Equal(t, "sb-2", clone.ID)
+	require.NoError(t, c.DeleteSnapshot(ctx, item.ID))
+}
+
+func TestSnapshotRejectsInvalidResponseIDs(t *testing.T) {
+	c := servingClient(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/v1/snapshots" {
+			_, _ = io.WriteString(w, `[{"id":"valid"},{"id":"../bad"}]`)
+			return
+		}
+		_, _ = io.WriteString(w, `{"id":".."}`)
+	})
+	ctx := t.Context()
+	_, err := c.CreateSnapshot(ctx, "sb-1", models.CreateSnapshotRequest{})
+	require.ErrorContains(t, err, "outcome is uncertain")
+	_, err = c.InspectSnapshot(ctx, "base")
+	require.ErrorContains(t, err, "invalid snapshot ID")
+	items, err := c.ListSnapshots(ctx)
+	require.ErrorContains(t, err, "invalid snapshot ID")
+	require.Nil(t, items)
+
+	c = servingClient(t, http.NotFound)
+	_, err = c.ListSnapshots(ctx)
+	require.ErrorContains(t, err, "HTTP 404")
 }
 
 func TestRestoreNeverRetriesOrFallsBack(t *testing.T) {

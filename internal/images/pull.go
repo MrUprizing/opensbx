@@ -17,7 +17,11 @@ import (
 
 // Pull retains the source root and all nested index metadata but downloads
 // layer/config blobs only for the explicitly requested platform.
-func (s *Store) Pull(ctx context.Context, ref string, p v1.Platform) (pullErr error) {
+func (s *Store) Pull(ctx context.Context, ref string, p v1.Platform) error {
+	return s.pullBounded(ctx, ref, p, 100000, MaxArchiveBytes)
+}
+
+func (s *Store) pullBounded(ctx context.Context, ref string, p v1.Platform, maxDescriptors int, maxBytes int64) (pullErr error) {
 	defer func() {
 		if pullErr != nil {
 			d := registryErrorDiagnostic(pullErr)
@@ -39,8 +43,8 @@ func (s *Store) Pull(ctx context.Context, ref string, p v1.Platform) (pullErr er
 		return err
 	}
 	s = &Store{dir: stage, registryTransport: target.registryTransport}
-	c := catalog{References: map[string]Entry{}}
-	err = func(c *catalog) error {
+	var entry Entry
+	err = func() error {
 		opts, closeTransport, err := s.registryOptionsFor(ctx, r)
 		if err != nil {
 			return err
@@ -58,15 +62,10 @@ func (s *Store) Pull(ctx context.Context, ref string, p v1.Platform) (pullErr er
 		visited := map[string]v1.Descriptor{}
 		var visit func(*remote.Descriptor, int) error
 		visit = func(d *remote.Descriptor, depth int) error {
-			if len(visited) >= 100000 {
+			if len(visited) >= maxDescriptors {
 				return errors.New("registry graph exceeds descriptor limit")
 			}
-			if old, ok := visited[d.Digest.String()]; ok {
-				if old.Size != d.Size || old.MediaType != d.MediaType {
-					return errors.New("registry descriptor mismatch")
-				}
-				return nil
-			}
+			// Each child is checked against visited before it is fetched.
 			visited[d.Digest.String()] = d.Descriptor
 			if err := ctx.Err(); err != nil {
 				return err
@@ -74,14 +73,14 @@ func (s *Store) Pull(ctx context.Context, ref string, p v1.Platform) (pullErr er
 			if d.Size < 0 || d.Size > maxMetadataBytes {
 				return errors.New("registry metadata exceeds limit")
 			}
-			if len(d.URLs) > 0 {
-				return errors.New("registry-controlled external descriptor URLs are not permitted")
+			if err := checkRegistryDescriptor(d.Descriptor); err != nil {
+				return err
 			}
 			if depth > 16 {
 				return errors.New("OCI index nesting limit exceeded")
 			}
 			budget += d.Size
-			if budget > MaxArchiveBytes {
+			if budget > maxBytes {
 				return errors.New("pull exceeds disk budget")
 			}
 			if err := putBlob(s.dir, d.Descriptor, bytesReader(d.Manifest)); err != nil {
@@ -96,8 +95,8 @@ func (s *Store) Pull(ctx context.Context, ref string, p v1.Platform) (pullErr er
 					return errors.New("invalid registry index schema")
 				}
 				for _, child := range index.Manifests {
-					if len(child.URLs) > 0 {
-						return errors.New("registry-controlled external descriptor URLs are not permitted")
+					if err := checkRegistryDescriptor(child); err != nil {
+						return err
 					}
 					if !child.MediaType.IsIndex() && (child.Platform == nil || !samePlatform(*child.Platform, p)) {
 						continue
@@ -132,54 +131,8 @@ func (s *Store) Pull(ctx context.Context, ref string, p v1.Platform) (pullErr er
 			if err != nil {
 				return safeRegistryError(err)
 			}
-			manifest, err := img.Manifest()
-			if err != nil {
-				return safeRegistryError(err)
-			}
-			if len(manifest.Config.URLs) > 0 {
-				return errors.New("registry-controlled external config URLs are not permitted")
-			}
-			for _, layer := range manifest.Layers {
-				if len(layer.URLs) > 0 {
-					return errors.New("registry-controlled external layer URLs are not permitted")
-				}
-			}
-			cfg, err := img.ConfigFile()
-			if err != nil {
-				return safeRegistryError(err)
-			}
-			if !samePlatform(v1.Platform{OS: cfg.OS, Architecture: cfg.Architecture, Variant: cfg.Variant}, p) {
-				return fmt.Errorf("image platform does not match %s", p.String())
-			}
-			raw, err := img.RawConfigFile()
-			if err != nil {
-				return safeRegistryError(err)
-			}
-			budget += int64(len(raw))
-			if err = putBlob(s.dir, manifest.Config, bytesReader(raw)); err != nil {
+			if err := stageImage(s.dir, img, p, &budget, maxBytes); err != nil {
 				return err
-			}
-			for _, layer := range manifest.Layers {
-				if len(layer.URLs) > 0 {
-					return errors.New("registry-controlled external layer URLs are not permitted")
-				}
-				budget += layer.Size
-				if budget > MaxArchiveBytes {
-					return errors.New("pull exceeds disk budget")
-				}
-				l, err := img.LayerByDigest(layer.Digest)
-				if err != nil {
-					return safeRegistryError(err)
-				}
-				rc, err := l.Compressed()
-				if err != nil {
-					return safeRegistryError(err)
-				}
-				err = putBlob(s.dir, layer, safeRegistryReader{rc})
-				rc.Close()
-				if err != nil {
-					return err
-				}
 			}
 			selected = d.Descriptor
 			selected.Platform = &p
@@ -197,18 +150,72 @@ func (s *Store) Pull(ctx context.Context, ref string, p v1.Platform) (pullErr er
 		if err = validateLayersContext(ctx, s.dir, selected); err != nil {
 			return err
 		}
-		e := Entry{Root: root.Descriptor, Prepared: map[string]v1.Descriptor{}}
-		if previous, ok := c.References[r.Name()]; ok && previous.Root.Digest == root.Digest {
-			e = previous
-		}
-		e.Prepared[p.String()] = selected
-		c.References[r.Name()] = e
+		entry = Entry{Root: root.Descriptor, Prepared: map[string]v1.Descriptor{p.String(): selected}}
 		return nil
-	}(&c)
+	}()
 	if err != nil {
 		return err
 	}
-	return target.publish(ctx, stage, c.References)
+	// Merge existing platforms only under the target catalog lock.
+	return target.publish(ctx, stage, map[string]Entry{r.Name(): entry})
+}
+
+func checkRegistryDescriptor(d v1.Descriptor) error {
+	if len(d.URLs) > 0 {
+		return errors.New("registry-controlled external descriptor URLs are not permitted")
+	}
+	return nil
+}
+
+func stageImage(dir string, img v1.Image, p v1.Platform, budget *int64, maxBytes int64) error {
+	manifest, err := img.Manifest()
+	if err != nil {
+		return safeRegistryError(err)
+	}
+	if len(manifest.Config.URLs) > 0 {
+		return errors.New("registry-controlled external config URLs are not permitted")
+	}
+	// Reject all external locations before requesting even the config.
+	for _, layer := range manifest.Layers {
+		if len(layer.URLs) > 0 {
+			return errors.New("registry-controlled external layer URLs are not permitted")
+		}
+	}
+	cfg, err := img.ConfigFile()
+	if err != nil {
+		return safeRegistryError(err)
+	}
+	if !samePlatform(v1.Platform{OS: cfg.OS, Architecture: cfg.Architecture, Variant: cfg.Variant}, p) {
+		return fmt.Errorf("image platform does not match %s", p.String())
+	}
+	raw, err := img.RawConfigFile()
+	if err != nil {
+		return safeRegistryError(err)
+	}
+	*budget += int64(len(raw))
+	if err = putBlob(dir, manifest.Config, bytesReader(raw)); err != nil {
+		return err
+	}
+	for _, layer := range manifest.Layers {
+		*budget += layer.Size
+		if *budget > maxBytes {
+			return errors.New("pull exceeds disk budget")
+		}
+		l, err := img.LayerByDigest(layer.Digest)
+		if err != nil {
+			return safeRegistryError(err)
+		}
+		rc, err := l.Compressed()
+		if err != nil {
+			return safeRegistryError(err)
+		}
+		err = putBlob(dir, layer, safeRegistryReader{rc})
+		rc.Close()
+		if err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 type safeRegistryReader struct{ io.Reader }

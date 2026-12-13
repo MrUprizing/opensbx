@@ -7,12 +7,94 @@ import (
 	"io"
 	"net/http"
 	"net/netip"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 	"opensbx/internal/doctor"
 	"opensbx/internal/localauth"
 )
+
+func TestDoctorClassifiesServerFailures(t *testing.T) {
+	t.Setenv("API_KEY", "cli-fixture-key")
+	for _, tc := range []struct {
+		name                 string
+		health, capabilities int
+		body                 string
+		wantHealth, wantNext doctor.Status
+		message              string
+	}{
+		{"unhealthy and old daemon", 503, 404, "", doctor.Fail, doctor.Warning, "does not expose"},
+		{"unavailable", 500, 500, "", doctor.Skipped, doctor.Warning, "capabilities unavailable"},
+		{"degraded without runtime", 200, 200, `{}`, doctor.Fail, doctor.Warning, "did not report its runtime"},
+		{"different runtime", 200, 200, `{"runtime":"container"}`, doctor.Fail, doctor.Fail, "daemon uses container"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, addr := cliFixture(t, func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				if r.URL.Path == "/v1/health" {
+					w.WriteHeader(tc.health)
+					_, _ = io.WriteString(w, `{"status":"degraded"}`)
+					return
+				}
+				w.WriteHeader(tc.capabilities)
+				_, _ = io.WriteString(w, tc.body)
+			})
+			var report doctor.Report
+			appendServerChecks(t.Context(), &report, addr, t.TempDir(), "docker")
+			require.Equal(t, tc.wantHealth, report.Checks[0].Status)
+			if tc.capabilities == 200 {
+				require.Equal(t, "server reports degraded", report.Checks[0].Message)
+				require.Equal(t, doctor.Pass, report.Checks[1].Status)
+			}
+			for _, check := range report.Checks {
+				if strings.Contains(check.Message, tc.message) {
+					require.Equal(t, tc.wantNext, check.Status)
+					return
+				}
+			}
+			t.Fatalf("missing %q in %+v", tc.message, report.Checks)
+		})
+	}
+}
+
+func TestDoctorTextWithLocalDockerFixture(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	for _, key := range []string{"DOCKER_TLS_VERIFY", "DOCKER_CERT_PATH", "DOCKER_API_VERSION"} {
+		t.Setenv(key, "")
+	}
+	docker, _ := cliFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/_ping"):
+			w.Header().Set("API-Version", "1.52")
+			_, _ = io.WriteString(w, "OK")
+		case strings.HasSuffix(r.URL.Path, "/info"):
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"ServerVersion":"fixture"}`)
+		default:
+			t.Errorf("unexpected Docker request: %s", r.URL)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+	t.Setenv("DOCKER_HOST", "tcp://"+docker.Listener.Addr().String())
+	useCLI(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/v1/health" {
+			_, _ = io.WriteString(w, `{"status":"healthy"}`)
+			return
+		}
+		_, _ = io.WriteString(w, `{"runtime":"docker","security":{"pids":true,"storage":true}}`)
+	})
+	var out bytes.Buffer
+	args := []string{"doctor", "--data-dir", dir}
+	err := Run(t.Context(), args, nil, &out, io.Discard)
+	require.NoError(t, err, out.String())
+	require.Contains(t, out.String(), "Docker daemon version fixture")
+	require.Contains(t, out.String(), "PID limits are supported")
+	require.Contains(t, out.String(), "writable storage limits are supported")
+	require.ErrorIs(t, Run(t.Context(), args, nil, closedOutput{}, io.Discard), io.ErrClosedPipe)
+}
 
 func TestDoctorAndCompletionDiscoverLocalKey(t *testing.T) {
 	dir := t.TempDir()

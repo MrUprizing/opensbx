@@ -45,10 +45,6 @@ func (s *Store) Import(ctx context.Context, path, ref string, p v1.Platform) err
 			if key == "" {
 				return errors.New("archive needs a reference annotation or --reference")
 			}
-			key, err = reference(key)
-			if err != nil {
-				return err
-			}
 			parsed, err := name.ParseReference(key)
 			if err != nil {
 				return err
@@ -56,7 +52,7 @@ func (s *Store) Import(ctx context.Context, path, ref string, p v1.Platform) err
 			if digest, ok := parsed.(name.Digest); ok && digest.DigestStr() != root.Digest.String() {
 				return errors.New("archive digest reference does not match its root descriptor")
 			}
-			entries[key] = Entry{Root: root, Prepared: map[string]v1.Descriptor{p.String(): d}}
+			entries[parsed.Name()] = Entry{Root: root, Prepared: map[string]v1.Descriptor{p.String(): d}}
 		}
 		return s.publish(ctx, stage, entries)
 	})
@@ -164,10 +160,15 @@ func withArchive(ctx context.Context, dir, path string, save func(string, v1.Des
 		input = gz
 	}
 	limited := &io.LimitedReader{R: contextReader{ctx, input}, N: MaxArchiveBytes + 1}
+	return stageArchive(ctx, stage, limited, save, consume)
+}
+
+func stageArchive(ctx context.Context, stage string, limited *io.LimitedReader, save func(string, v1.Descriptor, io.Reader) error, consume func(string, v1.IndexManifest) error) error {
 	tr := tar.NewReader(limited)
 	seen := map[string]bool{}
 	var index v1.IndexManifest
 	var layoutOK bool
+	var err error
 	for count := 0; ; count++ {
 		if err = ctx.Err(); err != nil {
 			return err
@@ -282,8 +283,17 @@ func (s *Store) exportDescriptor(ctx context.Context, root v1.Descriptor, path, 
 		return err
 	}
 	defer os.Remove(f.Name())
-	defer f.Close()
-	tw := tar.NewWriter(f)
+	if err = writePending(f, func(dst io.Writer) error {
+		return s.writeArchive(ctx, dst, root, archiveRef)
+	}); err != nil {
+		return err
+	}
+	// Link is an atomic no-replace publication, unlike Rename over an existing file.
+	return os.Link(f.Name(), path)
+}
+
+func (s *Store) writeArchive(ctx context.Context, dst io.Writer, root v1.Descriptor, archiveRef string) error {
+	tw := tar.NewWriter(dst)
 	write := func(name string, b []byte) error {
 		if err := tw.WriteHeader(&tar.Header{Name: name, Mode: 0600, Size: int64(len(b))}); err != nil {
 			return err
@@ -291,7 +301,7 @@ func (s *Store) exportDescriptor(ctx context.Context, root v1.Descriptor, path, 
 		_, err := tw.Write(b)
 		return err
 	}
-	if err = write("oci-layout", []byte(`{"imageLayoutVersion":"1.0.0"}`)); err != nil {
+	if err := write("oci-layout", []byte(`{"imageLayoutVersion":"1.0.0"}`)); err != nil {
 		return err
 	}
 	if strings.HasPrefix(archiveRef, "sha256:") {
@@ -353,15 +363,5 @@ func (s *Store) exportDescriptor(ctx context.Context, root v1.Descriptor, path, 
 	if err = copyGraph(root); err != nil {
 		return err
 	}
-	if err = tw.Close(); err != nil {
-		return err
-	}
-	if err = f.Sync(); err != nil {
-		return err
-	}
-	if err = f.Close(); err != nil {
-		return err
-	}
-	// Link is an atomic no-replace publication, unlike Rename over an existing file.
-	return os.Link(f.Name(), path)
+	return tw.Close()
 }

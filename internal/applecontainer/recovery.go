@@ -33,6 +33,8 @@ func (c *Client) Recover(ctx context.Context) error {
 	return startup.Run(ctx, &c.lifecycle, c.repo)
 }
 
+// Startup and live reconciliation share these checks on the operation value.
+// The repository separately verifies that the durable owner still matches.
 func validateIntent(op database.Operation) error {
 	if op.RuntimeKind != "container" || !validID(op.NativeID) {
 		return errors.New("invalid recovery runtime or native identity")
@@ -92,12 +94,6 @@ func (c *Client) reconcile(ctx context.Context, op database.Operation) error {
 	if err := repo.ValidateOperation(op); err != nil {
 		return err
 	}
-	if op.Kind == "create" && op.Token != op.NativeID {
-		return errors.New("creation intent lacks exact ownership token")
-	}
-	if !validID(op.NativeID) {
-		return errors.New("invalid native recovery identity")
-	}
 	inventory, err := c.inventory(ctx)
 	if err != nil {
 		return err
@@ -134,9 +130,6 @@ func (c *Client) reconcile(ctx context.Context, op database.Operation) error {
 		c.changed(op.NativeID)
 		return nil
 	case "start", "restart":
-		if op.Deadline == nil {
-			return errors.New("start/restart intent lacks an absolute deadline")
-		}
 		if found && info.Status.State != "running" && info.Status.State != "stopped" {
 			return runtimeio.DeferRecovery(fmt.Errorf("native state for %s is not settled; intent retained", op.NativeID))
 		}

@@ -29,6 +29,39 @@ func TestProxyDatabaseFailureReturnsBadGatewayWithoutCaching(t *testing.T) {
 	assert.False(t, cached, "failed lookups must not produce a cached route")
 }
 
+func TestProxyRejectsUnsupportedOrInvalidPortMappings(t *testing.T) {
+	for _, main := range []string{"53/udp", ""} {
+		_, err := resolveHostPort(&database.Sandbox{Port: main, Ports: database.JSONMap{"53/udp": "3456"}})
+		require.ErrorContains(t, err, "not TCP")
+	}
+	for _, port := range []string{"0", "65536", "abc"} {
+		_, err := resolveHostPort(&database.Sandbox{Ports: database.JSONMap{"80/tcp": port}})
+		require.ErrorContains(t, err, "invalid published port")
+	}
+}
+
+func TestProxyRejectsMalformedHostAndHandlesBrokenUpstream(t *testing.T) {
+	backend := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		panic(http.ErrAbortHandler)
+	}))
+	defer backend.Close()
+	target, err := url.Parse(backend.URL)
+	require.NoError(t, err)
+	server := New(nil)
+	server.SetResolver(func(context.Context, string) (string, error) { return target.Port(), nil })
+	for host, want := range map[string]string{
+		"demo.localhost:bad": "no subdomain in request",
+		"demo.localhost":     "sandbox unavailable",
+	} {
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil)
+		req.Host = host
+		w := httptest.NewRecorder()
+		server.Handler().ServeHTTP(w, req)
+		require.Equal(t, http.StatusBadGateway, w.Code)
+		require.Equal(t, want, strings.TrimSpace(w.Body.String()))
+	}
+}
+
 func TestLiveResolverBypassesStalePortCacheAndStopsRoutingWhenOwnershipEnds(t *testing.T) {
 	first := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("first-owner")) }))
 	defer first.Close()

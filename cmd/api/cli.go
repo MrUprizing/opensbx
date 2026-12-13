@@ -29,6 +29,10 @@ const startTimeout = 35 * time.Second
 func runCLI(args []string, out io.Writer) error {
 	ctx, cancel := signal.NotifyContext(context.Background(), serverSignals()...)
 	defer cancel()
+	return runCLIContext(ctx, args, out)
+}
+
+func runCLIContext(ctx context.Context, args []string, out io.Writer) error {
 	err := cli.Execute(ctx, args, os.Stdin, out, os.Stderr, cli.ServerHooks{Foreground: func(args []string, _ io.Writer) error { return runServer(args) }, Start: startServer, Stop: stopServer})
 	if ctx.Err() != nil && err != nil {
 		var exit *cli.ExitError
@@ -74,6 +78,10 @@ func startServer(args []string, out io.Writer) error {
 	childArgs := append([]string(nil), args...)
 	childArgs = append(childArgs, "-runtime", choice)
 	cmd := exec.Command(executable, childArgs...)
+	return startBackground(cmd, cfg, out, startTimeout)
+}
+
+func startBackground(cmd *exec.Cmd, cfg *config.Config, out io.Writer, timeout time.Duration) error {
 	if err := detach(cmd); err != nil {
 		return err
 	}
@@ -101,7 +109,7 @@ func startServer(args []string, out io.Writer) error {
 	}
 	childDone := make(chan error, 1)
 	go func() { childDone <- cmd.Wait() }()
-	deadline := time.NewTimer(startTimeout)
+	deadline := time.NewTimer(timeout)
 	defer deadline.Stop()
 	ticker := time.NewTicker(100 * time.Millisecond)
 	defer ticker.Stop()
@@ -130,7 +138,7 @@ func startServer(args []string, out io.Writer) error {
 			return startupError(cfg.LogFile, logOffset, childErr)
 		case <-deadline.C:
 			_ = cmd.Process.Kill()
-			return fmt.Errorf("OpenSBX did not become ready within %s; check its log at %q", startTimeout, cfg.LogFile)
+			return fmt.Errorf("OpenSBX did not become ready within %s; check its log at %q", timeout, cfg.LogFile)
 		case <-ticker.C:
 		}
 	}

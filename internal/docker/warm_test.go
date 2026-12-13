@@ -17,11 +17,38 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestWarmCheckClaimFailuresAndDiscard(t *testing.T) {
+	c, f := newDockerFixture(t)
+	deadline := time.Now().Add(time.Hour)
+	id := f.containerID
+	row := database.Sandbox{ID: "public", NativeID: id, RuntimeKind: "docker", AttemptToken: "attempt", Warm: true,
+		Ephemeral: true, Security: &sandbox.SecurityPolicy{}, ExpiresAt: &deadline}
+	require.NoError(t, c.repo.CreateOwnership(row))
+	f.containerLabels = map[string]string{ownerLabel: row.AttemptToken}
+	f.responses = map[string][]int{"GET /containers/container-1/json": {404}}
+	limits := sandbox.ResourceLimits{MemoryMB: 1024, CPUs: 1}
+	action := runtimeio.WarmAction{ID: "public", Image: sandbox.WarmImage{Resources: limits}, Resources: limits, TTL: time.Minute}
+	require.ErrorIs(t, c.HandleWarm(t.Context(), id, runtimeio.WarmAction{ID: "other"}), sandbox.ErrNotFound)
+	require.ErrorIs(t, c.HandleWarm(t.Context(), id, action), sandbox.ErrNotFound)
+	require.NoError(t, c.HandleWarm(t.Context(), id, action))
+	action.Claim = true
+	require.NoError(t, f.db.Exec(`CREATE TRIGGER fail_claim BEFORE UPDATE ON sandboxes
+		BEGIN SELECT RAISE(ABORT, 'claim failed'); END`).Error)
+	require.ErrorContains(t, c.HandleWarm(t.Context(), id, action), "claim failed")
+	require.Nil(t, c.getTimerEntry(id))
+	require.NoError(t, c.HandleWarm(t.Context(), id, runtimeio.WarmAction{ID: "public", Discard: true}))
+	owner, err := c.repo.FindByNativeID(id)
+	require.NoError(t, err)
+	require.Nil(t, owner)
+	require.Contains(t, f.requests, "DELETE /containers/container-1")
+}
+
 type warmTransport struct {
-	info     container.InspectResponse
-	onUpdate func(*container.InspectResponse)
-	warnings []string
-	updates  int
+	info      container.InspectResponse
+	onUpdate  func(*container.InspectResponse)
+	warnings  []string
+	updates   int
+	updateErr error
 }
 
 func (tr *warmTransport) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -31,6 +58,9 @@ func (tr *warmTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		data = tr.info
 	case "POST /v1.53/containers/container-1/update":
 		tr.updates++
+		if tr.updateErr != nil {
+			return nil, tr.updateErr
+		}
 		var update container.UpdateConfig
 		if err := json.NewDecoder(req.Body).Decode(&update); err != nil {
 			return nil, err
@@ -58,6 +88,7 @@ func TestElasticClaimRequiresVerifiedLiveUpdate(t *testing.T) {
 		{"CPU ignored", func(i *container.InspectResponse) { i.HostConfig.NanoCPUs = 250000000 }},
 		{"owner changed", func(i *container.InspectResponse) { i.Config.Labels[ownerLabel] = "other" }},
 		{"warning", nil},
+		{"transport failure", nil},
 		{"shrink", nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -81,6 +112,9 @@ func TestElasticClaimRequiresVerifiedLiveUpdate(t *testing.T) {
 				Resources: sandbox.ResourceLimits{MemoryMB: 2048, CPUs: 1.5}}
 			if tc.name == "warning" {
 				tr.warnings = []string{"ignored"}
+			}
+			if tc.name == "transport failure" {
+				tr.updateErr = io.ErrUnexpectedEOF
 			}
 			if tc.name == "shrink" {
 				action.Resources.MemoryMB = 128

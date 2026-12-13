@@ -65,7 +65,7 @@ func normalizePorts(ports []string) ([]string, error) {
 // reservePorts holds loopback sockets while allocating the whole set. They must
 // be closed before the runtime binds: this is NOT an atomic reservation across
 // processes. Create/start failures are rolled back and retried with fresh ports.
-func reservePorts(ports []string) (map[string]string, func(), error) {
+func reservePorts(ports []string, config *net.ListenConfig) (map[string]string, func(), error) {
 	closers := []interface{ Close() error }{}
 	release := func() {
 		for _, s := range closers {
@@ -75,7 +75,7 @@ func reservePorts(ports []string) (map[string]string, func(), error) {
 	m := map[string]string{}
 	for _, p := range ports {
 		if strings.HasSuffix(p, "/udp") {
-			s, err := net.ListenPacket("udp4", "127.0.0.1:0")
+			s, err := config.ListenPacket(context.Background(), "udp4", "127.0.0.1:0")
 			if err != nil {
 				release()
 				return nil, nil, err
@@ -83,7 +83,7 @@ func reservePorts(ports []string) (map[string]string, func(), error) {
 			closers = append(closers, s)
 			m[p] = strconv.Itoa(s.LocalAddr().(*net.UDPAddr).Port)
 		} else {
-			s, err := net.Listen("tcp4", "127.0.0.1:0")
+			s, err := config.Listen(context.Background(), "tcp4", "127.0.0.1:0")
 			if err != nil {
 				release()
 				return nil, nil, err

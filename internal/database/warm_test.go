@@ -1,6 +1,7 @@
 package database
 
 import (
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
@@ -9,6 +10,50 @@ import (
 
 	"github.com/stretchr/testify/require"
 )
+
+func TestWarmHistoryReopensByRuntime(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "history.db")
+	r := executionRepo(t, path)
+	history := WarmHistory{Runtime: "docker", Disabled: true, Recent: []sandbox.WarmUsage{
+		{Image: sandbox.WarmImage{Ref: "latest", Manifest: "manifest"}, LastUsed: time.Now().UTC()},
+		{Image: sandbox.WarmImage{Ref: "older", Resources: sandbox.ResourceLimits{CPUs: 2}}},
+	}}
+	require.NoError(t, r.SaveWarmHistory(history))
+	pool, err := r.db.DB()
+	require.NoError(t, err)
+	require.NoError(t, pool.Close())
+	r = executionRepo(t, path)
+	got, err := r.LoadWarmHistory("docker")
+	require.NoError(t, err)
+	require.Equal(t, history, got)
+	other, err := r.LoadWarmHistory("container")
+	require.NoError(t, err)
+	require.Equal(t, WarmHistory{Runtime: "container"}, other)
+	require.NoError(t, r.SaveWarmHistory(WarmHistory{Runtime: "docker"}))
+	reset, err := r.LoadWarmHistory("docker")
+	require.NoError(t, err)
+	require.Equal(t, WarmHistory{Runtime: "docker"}, reset)
+}
+
+func TestWarmClaimFailureKeepsReservePrivate(t *testing.T) {
+	r := executionRepo(t, ":memory:")
+	now := time.Now().UTC()
+	expires := now.Add(time.Hour)
+	row := Sandbox{ID: "public", NativeID: "native", RuntimeKind: "docker", AttemptToken: "token",
+		Ephemeral: true, Warm: true, ExpiresAt: &expires}
+	require.NoError(t, r.CreateOwnership(row))
+	_, err := r.BeginOperation("docker", row.NativeID, "restart", nil)
+	require.ErrorIs(t, err, sandbox.ErrInvalidInput)
+	require.NoError(t, r.db.Exec(`CREATE TRIGGER fail_claim BEFORE UPDATE OF warm ON sandboxes
+		BEGIN SELECT RAISE(ABORT, 'claim failed'); END`).Error)
+	require.ErrorContains(t, r.ClaimWarm(row, false, now, now.Add(time.Minute)), "claim failed")
+	_, err = r.BeginOperation("docker", row.NativeID, "delete", nil)
+	require.NoError(t, err)
+	require.ErrorContains(t, r.ClaimWarm(row, false, now, now.Add(time.Minute)), "pending delete")
+	got, err := r.FindByID(row.ID)
+	require.NoError(t, err)
+	require.Equal(t, &row, got)
+}
 
 func TestWarmClaimIsExclusiveAndResetsDeadline(t *testing.T) {
 	repo := executionRepo(t, ":memory:")

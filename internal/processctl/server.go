@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -75,25 +76,34 @@ func (l *ServerLock) Publish(pid int) error {
 	}
 	tmpPath := tmp.Name()
 	defer os.Remove(tmpPath)
-	if err := tmp.Chmod(0o600); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if _, err := fmt.Fprintf(tmp, "%d\n", pid); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
+	if err := writePID(tmp, pid); err != nil {
 		return err
 	}
 	if err := os.Rename(tmpPath, l.pidPath); err != nil {
 		return fmt.Errorf("publish server process record: %w", err)
 	}
 	return nil
+}
+
+type pidFile interface {
+	io.WriteCloser
+	Chmod(os.FileMode) error
+	Sync() error
+}
+
+// Close before publication, preserving the first failure even if Close fails.
+func writePID(file pidFile, pid int) error {
+	err := file.Chmod(0600)
+	if err == nil {
+		_, err = fmt.Fprintf(file, "%d\n", pid)
+	}
+	if err == nil {
+		err = file.Sync()
+	}
+	if closeErr := file.Close(); err == nil {
+		err = closeErr
+	}
+	return err
 }
 
 func (l *ServerLock) Close() error {

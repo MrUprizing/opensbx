@@ -21,6 +21,7 @@ import (
 	"github.com/google/go-containerregistry/pkg/v1/random"
 	"github.com/google/go-containerregistry/pkg/v1/remote"
 	registrytransport "github.com/google/go-containerregistry/pkg/v1/remote/transport"
+	"github.com/stretchr/testify/require"
 )
 
 const publicRegistryError = "registry request failed or was rejected by local URL policy"
@@ -388,6 +389,36 @@ func TestRegistryDiagnosticPreservesContextCancellationSemantics(t *testing.T) {
 	if err := safeRegistryError(context.DeadlineExceeded); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("timed-out registry request error=%v", err)
 	}
+	for _, cause := range []error{context.Canceled, context.DeadlineExceeded} {
+		body := registryResponseBody{
+			ReadCloser: failingReadCloser{fmt.Errorf("private request: %w", cause)},
+			stage:      "blob", status: http.StatusOK,
+		}
+		_, err := io.ReadAll(body)
+		require.Equal(t, cause, err)
+	}
+}
+
+func TestRegistryDiagnosticWithoutResponseRequest(t *testing.T) {
+	err := safeRegistryError(&registrytransport.Error{StatusCode: http.StatusForbidden})
+	assertRegistryDiagnostic(t, err, "authentication", "unknown", http.StatusForbidden)
+}
+
+func TestRegistryPolicyTracksUnquotedChallengeEndpoint(t *testing.T) {
+	p := registryPolicy{primary: "registry.example", base: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		return policyResponse(r, http.Header{"Www-Authenticate": {`Bearer realm=https://registry.example/exchange,service=fixture`}}), nil
+	})}
+	req, err := http.NewRequest(http.MethodGet, "https://registry.example/v2/", nil)
+	require.NoError(t, err)
+	resp, err := p.RoundTrip(req)
+	require.NoError(t, err)
+	require.NoError(t, resp.Body.Close())
+	req, err = http.NewRequest(http.MethodGet, "https://registry.example/exchange?scope=fixture", nil)
+	require.NoError(t, err)
+	resp, err = p.RoundTrip(req)
+	require.NoError(t, err)
+	require.NoError(t, resp.Body.Close())
+	require.Equal(t, "auth", registryRequestStage(resp.Request))
 }
 
 func assertRegistryDiagnostic(t *testing.T, err error, wantCategory, wantStage string, wantStatus int) {

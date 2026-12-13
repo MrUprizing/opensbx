@@ -22,7 +22,12 @@ func CacheReference(manifestDigest string) (string, error) {
 	if err != nil || h.Algorithm != "sha256" || len(h.Hex) != 64 || strings.Trim(h.Hex, "0123456789abcdef") != "" {
 		return "", errors.New("invalid cache manifest digest")
 	}
-	ref, err := imageRef("opensbx.invalid/cache@" + h.String())
+	return canonicalCacheReference("opensbx.invalid/cache@" + h.String())
+}
+
+// A cache key must identify the same digest under both native and OCI parsing.
+func canonicalCacheReference(candidate string) (string, error) {
+	ref, err := imageRef(candidate)
 	if err != nil {
 		return "", err
 	}

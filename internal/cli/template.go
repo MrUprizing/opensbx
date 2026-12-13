@@ -36,25 +36,13 @@ func newTemplateCommand(streams streams) *cobra.Command {
 			if len(args) == 1 {
 				path = args[0]
 			}
-			body, err := template.MarshalDefault()
-			if err != nil {
-				return err
-			}
-			file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0644)
-			if err != nil {
-				return err
-			}
-			if _, err = file.Write(body); err != nil {
-				_ = file.Close()
-				return err
-			}
-			if err = file.Close(); err != nil {
+			if err := createTemplate(path); err != nil {
 				return err
 			}
 			if asJSON(cmd) {
 				return output(streams.out, map[string]string{"path": path}, true)
 			}
-			_, err = fmt.Fprintf(streams.out, "Created %s\n", terminaltext.Escape(path, false))
+			_, err := fmt.Fprintf(streams.out, "Created %s\n", terminaltext.Escape(path, false))
 			return err
 		},
 	}
@@ -95,6 +83,27 @@ func newTemplateCommand(streams streams) *cobra.Command {
 		cmd.AddCommand(child)
 	}
 	return cmd
+}
+
+func createTemplate(path string) error {
+	body, err := template.MarshalDefault()
+	if err != nil {
+		return err
+	}
+	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0644)
+	if err != nil {
+		return err
+	}
+	return writeTemplateFile(file, body)
+}
+
+func writeTemplateFile(file io.WriteCloser, body []byte) error {
+	_, writeErr := file.Write(body)
+	closeErr := file.Close()
+	if writeErr != nil {
+		return writeErr
+	}
+	return closeErr
 }
 
 func rejectTemplateQuiet(cmd *cobra.Command) error {

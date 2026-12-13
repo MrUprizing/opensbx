@@ -62,6 +62,21 @@ func TestDefaultDataDirUsesExplicitLocalOverride(t *testing.T) {
 	}
 }
 
+func TestDefaultDataDirRequiresHomeOrOverride(t *testing.T) {
+	t.Setenv("HOME", "")
+	t.Setenv("USERPROFILE", "")
+	t.Setenv("OPENSBX_DATA_DIR", "")
+	if _, err := os.UserHomeDir(); err == nil {
+		t.Skip("platform provides a home directory without environment variables")
+	}
+	defer func() {
+		if recover() == nil {
+			t.Fatal("missing home must not silently select a relative state directory")
+		}
+	}()
+	DefaultDataDir()
+}
+
 func TestLoadUsesLoopbackDefaultsAndNormalizedLogFile(t *testing.T) {
 	oldCommandLine, oldArgs := flag.CommandLine, os.Args
 	defer func() { flag.CommandLine, os.Args = oldCommandLine, oldArgs }()
@@ -129,6 +144,22 @@ func TestParseIsolation(t *testing.T) {
 	for _, args := range [][]string{{"--isolation", "runsc"}, {"--isolation="}, {"--runtime", "container", "--isolation", "gvisor"}} {
 		if _, err := Parse(args); err == nil || !strings.Contains(err.Error(), "--isolation") {
 			t.Fatalf("Parse(%v) error = %v", args, err)
+		}
+	}
+}
+
+func TestParseRejectsInvalidServerOptions(t *testing.T) {
+	t.Setenv("ADDR", DefaultAddr)
+	for _, tc := range []struct{ arg, message string }{
+		{"--proxy-addr=:80", "legacy proxy/domain"},
+		{"--base-domain", "legacy proxy/domain"},
+		{"--runtime", "needs an argument"},
+		{"start", "unexpected argument"},
+		{"--addr=0.0.0.0:8080", "127.0.0.1"},
+		{"--minimum-profile=unknown", "compatible or restricted"},
+	} {
+		if cfg, err := Parse([]string{tc.arg}); cfg != nil || err == nil || !strings.Contains(err.Error(), tc.message) {
+			t.Errorf("Parse(%q) = %+v, %v; want error containing %q", tc.arg, cfg, err, tc.message)
 		}
 	}
 }

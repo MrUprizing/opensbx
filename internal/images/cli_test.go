@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -15,6 +16,7 @@ import (
 	"github.com/google/go-containerregistry/pkg/registry"
 	"github.com/google/go-containerregistry/pkg/v1"
 	"github.com/google/go-containerregistry/pkg/v1/remote"
+	"github.com/stretchr/testify/require"
 	"opensbx/internal/sandbox"
 	"opensbx/internal/testsupport"
 )
@@ -124,6 +126,26 @@ func TestImageCLIRejectsInvalidCommandArgumentsAndPlatforms(t *testing.T) {
 			t.Errorf("CLI(%q) unexpectedly succeeded", args)
 		}
 	}
+}
+
+func TestImageCLIRejectsInvalidOptionsBeforeOpeningStore(t *testing.T) {
+	dir := t.TempDir()
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"help", "unknown"}, "unknown image command"},
+		{[]string{"export", "app", "--output", "--"}, "requires a value"},
+		{[]string{"list", "--platform", "linux/arm/v7/extra"}, "too many slashes"},
+	} {
+		require.ErrorContains(t, CLI(t.Context(), tc.args, dir, io.Discard), tc.want)
+	}
+	cmd := NewCommand(dir)
+	cmd.PersistentFlags().Bool("quiet", false, "Suppress output")
+	cmd.SetArgs([]string{"list", "--quiet"})
+	require.ErrorContains(t, cmd.ExecuteContext(t.Context()), "--quiet is not supported")
+	require.NoDirExists(t, filepath.Join(dir, "images"))
+	require.ErrorContains(t, runImage(t.Context(), "unknown", nil, &imageOptions{dir: dir, platform: "linux/amd64"}, io.Discard), "unsupported image action")
 }
 
 func TestImageCLINoArgumentsShowsHelpAndInvalidInspectionStaysOffline(t *testing.T) {

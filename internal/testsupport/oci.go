@@ -3,6 +3,8 @@ package testsupport
 
 import (
 	"archive/tar"
+	"cmp"
+	"io"
 	"os"
 	"path/filepath"
 	"testing"
@@ -54,8 +56,15 @@ func OCIArchivePlatform(t testing.TB, platform v1.Platform, volumes ...string) (
 	if err != nil {
 		t.Fatal(err)
 	}
-	writer := tar.NewWriter(file)
-	err = filepath.Walk(layoutDir, func(path string, info os.FileInfo, walkErr error) error {
+	if err := cmp.Or(writeLayout(file, layoutDir), file.Close()); err != nil {
+		t.Fatal(err)
+	}
+	return archive, platform
+}
+
+func writeLayout(dst io.Writer, layoutDir string) error {
+	writer := tar.NewWriter(dst)
+	err := filepath.Walk(layoutDir, func(path string, info os.FileInfo, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
 		}
@@ -80,15 +89,8 @@ func OCIArchivePlatform(t testing.TB, platform v1.Platform, volumes ...string) (
 		_, err = writer.Write(body)
 		return err
 	})
-	if err == nil {
-		err = writer.Close()
-	}
-	closeErr := file.Close()
 	if err != nil {
-		t.Fatal(err)
+		return err
 	}
-	if closeErr != nil {
-		t.Fatal(closeErr)
-	}
-	return archive, platform
+	return writer.Close()
 }

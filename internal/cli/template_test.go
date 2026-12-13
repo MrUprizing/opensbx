@@ -3,13 +3,125 @@ package cli
 import (
 	"bytes"
 	"encoding/json"
+	"io"
+	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/spf13/cobra"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"opensbx/internal/template"
 )
+
+type templateDestination struct {
+	io.Writer
+	closeErr error
+	closes   int
+}
+
+func (d *templateDestination) Close() error {
+	d.closes++
+	return d.closeErr
+}
+
+func TestWriteTemplateFileClosesOnceAndPreservesFirstFailure(t *testing.T) {
+	const body = "version: 1\nimage: local\n"
+	for _, tc := range []struct {
+		name     string
+		limit    int
+		closeErr error
+		want     error
+	}{
+		{"complete", len(body), nil, nil},
+		{"partial write", 5, nil, io.ErrShortWrite},
+		{"close after full write", len(body), io.ErrClosedPipe, io.ErrClosedPipe},
+		{"write and close", 5, io.ErrClosedPipe, io.ErrShortWrite},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			dst := &templateDestination{Writer: limitedOutput{&buf, tc.limit}, closeErr: tc.closeErr}
+			err := writeTemplateFile(dst, []byte(body))
+			require.ErrorIs(t, err, tc.want)
+			require.Equal(t, body[:tc.limit], buf.String())
+			require.Equal(t, 1, dst.closes)
+		})
+	}
+}
+
+func TestTemplateInitAndValidateOffline(t *testing.T) {
+	t.Chdir(t.TempDir())
+	t.Setenv("ADDR", "invalid")
+	var out bytes.Buffer
+	require.NoError(t, Run(t.Context(), []string{"template", "init", "--json"}, nil, &out, io.Discard))
+	require.JSONEq(t, `{"path":"opensbx.yaml"}`, out.String())
+	out.Reset()
+	require.NoError(t, Run(t.Context(), []string{"template", "validate", "opensbx.yaml"}, nil, &out, io.Discard))
+	require.Equal(t, "Valid template for node:22-alpine\n", out.String())
+	out.Reset()
+	path := writeTemplate(t, "version: 1\nsnapshot: stable\n")
+	require.NoError(t, Run(t.Context(), []string{"template", "validate", path, "--json"}, nil, &out, io.Discard))
+	require.JSONEq(t, `{"valid":true,"snapshot":"stable"}`, out.String())
+}
+
+func TestTemplateCreateTranslatesLimitsAndSecurity(t *testing.T) {
+	path := writeTemplate(t, `version: 1
+image: node:22
+ttl: 3m
+resources: {cpus: 1.25, memory: 1GiB, pids: 32, storage: 2GiB}
+ports: [8080/tcp, 53/udp]
+security: {profile: compatible, network: default, read_only: false, drop_all_capabilities: true, no_new_privileges: true}
+env: {B: original, A: keep}
+`)
+	useCLI(t, func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "POST /v1/sandboxes/secure", r.Method+" "+r.RequestURI)
+		body, err := io.ReadAll(r.Body)
+		assert.NoError(t, err)
+		assert.JSONEq(t, `{
+			"image":"node:22","timeout":180,"ports":["8080/tcp","53/udp"],"env":["A=keep","B=new"],
+			"resources":{"cpus":1.25,"memory":1024,"pids":32,"storage_mib":2048},
+			"security":{"profile":"compatible","network":"default","read_only":false,"drop_all_capabilities":true,"no_new_privileges":true}
+		}`, string(body))
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"id":"sbx-new"}`)
+	})
+	var out bytes.Buffer
+	require.NoError(t, Run(t.Context(), []string{"create", "--template", path, "-e", "B=new", "-q"}, nil, &out, io.Discard))
+	require.Equal(t, "sbx-new\n", out.String())
+}
+
+func TestTemplateValidationAndCreateRejectInvalidFilesOffline(t *testing.T) {
+	t.Setenv("ADDR", "invalid")
+	const header = "version: 1\nimage: node\n"
+	for _, tc := range []struct{ contents, want string }{
+		{"version: 2\nimage: node", "version must be 1"},
+		{header + `ttl: ""`, "nonempty duration"},
+		{header + `resources: {storage: 512KiB}`, "resources.storage"},
+		{header + `env: {VALUE: "a\0b"}`, "must not contain NUL"},
+		{header + "ports: [80]\nsecurity: {network: none}", "isolated networking"},
+		{strings.Repeat("x", template.MaxBytes+1), "1 MiB"},
+	} {
+		t.Run(tc.want, func(t *testing.T) {
+			path := writeTemplate(t, tc.contents)
+			for _, args := range [][]string{{"template", "validate", path}, {"create", "--template", path}} {
+				var out bytes.Buffer
+				err := Run(t.Context(), args, nil, &out, io.Discard)
+				require.ErrorContains(t, err, tc.want)
+				require.Empty(t, out.String())
+			}
+		})
+	}
+	dir := t.TempDir()
+	_, err := readTemplate(dir)
+	require.Error(t, err)
+	err = Run(t.Context(), []string{"create", "--template", filepath.Join(dir, "missing")}, nil, io.Discard, io.Discard)
+	require.ErrorIs(t, err, os.ErrNotExist)
+	err = Run(t.Context(), []string{"create", "--template", writeTemplate(t, header), "-e", "BAD"}, nil, io.Discard, io.Discard)
+	require.ErrorContains(t, err, "KEY=VALUE")
+	require.Nil(t, templateStorage("2"))
+}
 
 func TestTemplateInitProducesValidSafeStarter(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "starter.yaml")
@@ -33,11 +145,15 @@ func TestTemplateInitProducesValidSafeStarter(t *testing.T) {
 		value.Security != nil || value.Ports != nil || value.Resources.PIDs != nil || value.Resources.Storage != nil {
 		t.Fatalf("unexpected starter: %+v", value)
 	}
-	cmd = newTemplateCommand(streams{out: &bytes.Buffer{}, stderr: &bytes.Buffer{}})
-	cmd.SetArgs([]string{"init", path})
-	if err := cmd.Execute(); err == nil {
-		t.Fatal("expected exclusive create to reject existing file")
-	}
+	const edited = "version: 1\nimage: custom\n"
+	require.NoError(t, os.WriteFile(path, []byte(edited), 0600))
+	out.Reset()
+	err = Run(t.Context(), []string{"template", "init", path, "--json"}, nil, &out, io.Discard)
+	require.ErrorIs(t, err, os.ErrExist)
+	require.Empty(t, out.String())
+	got, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.Equal(t, edited, string(got))
 }
 
 func TestTemplateValidateJSON(t *testing.T) {

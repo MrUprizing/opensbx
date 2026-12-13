@@ -10,9 +10,53 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/iotest"
 	"time"
 	"unicode/utf8"
+
+	"opensbx/internal/sandbox"
+
+	"github.com/stretchr/testify/require"
 )
+
+type stalledReader struct{ reads int }
+
+func (r *stalledReader) Read([]byte) (int, error) {
+	r.reads++
+	if r.reads > 1000 {
+		return 0, io.EOF
+	}
+	return 0, nil
+}
+
+func TestLogStreamPreservesValidPrefixAndSignalsSourceFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		reader io.Reader
+		want   string
+	}{
+		{"invalid UTF-8", strings.NewReader("\xff"), "invalid or incomplete UTF-8"},
+		{"unfinished rune", strings.NewReader("\xe2\x82"), "invalid or incomplete UTF-8"},
+		{"overwritten", iotest.ErrReader(errors.Join(sandbox.ErrLogTruncated, errors.New("secret"))), "logs truncated"},
+		{"stalled", &stalledReader{}, "log source read failed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newRouter(&stub{streamCommandLogs: func(string, string) (io.ReadCloser, io.ReadCloser, error) {
+				return io.NopCloser(io.MultiReader(strings.NewReader("ready"), tc.reader)), http.NoBody, nil
+			}})
+			w := do(r, "GET", "/v1/sandboxes/sb/cmd/cmd-1/logs?stream=true", nil)
+			lines := strings.Split(strings.TrimSpace(w.Body.String()), "\n")
+			require.Len(t, lines, 2)
+			require.JSONEq(t, `{"type":"stdout","data":"ready"}`, lines[0])
+			var failure struct{ Type, Data string }
+			require.NoError(t, json.Unmarshal([]byte(lines[1]), &failure))
+			require.Equal(t, "error", failure.Type)
+			require.Contains(t, failure.Data, "stdout")
+			require.Contains(t, failure.Data, tc.want)
+			require.NotContains(t, failure.Data, "secret")
+		})
+	}
+}
 
 type shortReadCloser struct {
 	reader io.Reader
@@ -292,8 +336,11 @@ func (*failingResponseWriter) Flush() {}
 
 func TestLogStreamWriteFailureClosesBlockedSourceReaders(t *testing.T) {
 	stderr := newBlockingReadCloser()
+	// Keep one producer busy past the queue capacity while the other blocks
+	// in Read. A client disconnect must release both.
+	stdout := &shortReadCloser{reader: strings.NewReader(strings.Repeat("x", 1024)), limit: 1}
 	d := &stub{streamCommandLogs: func(string, string) (io.ReadCloser, io.ReadCloser, error) {
-		return io.NopCloser(strings.NewReader("line\n")), stderr, nil
+		return stdout, stderr, nil
 	}}
 	r := newRouter(d)
 	req := httptest.NewRequest(http.MethodGet, "/v1/sandboxes/sb/cmd/cmd-1/logs?stream=true", nil)
@@ -304,7 +351,6 @@ func TestLogStreamWriteFailureClosesBlockedSourceReaders(t *testing.T) {
 	case <-done:
 	case <-time.After(time.Second):
 		_ = stderr.Close()
-		<-done
 		t.Fatal("log handler did not return after response write failure")
 	}
 	select {

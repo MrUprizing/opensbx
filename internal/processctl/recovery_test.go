@@ -114,10 +114,61 @@ func TestControlPathsAndFailedPublication(t *testing.T) {
 	require.ErrorContains(t, lock.Publish(os.Getpid()), "create server process record")
 	lock.pidPath = record
 	require.NoError(t, os.Mkdir(lock.pidPath, 0700))
-	require.Error(t, lock.Publish(os.Getpid()))
+	require.ErrorContains(t, lock.Publish(os.Getpid()), "publish server process record")
 	leftovers, err := filepath.Glob(filepath.Join(dir, ".opensbx.pid-*"))
 	require.NoError(t, err)
 	require.Empty(t, leftovers)
+}
+
+type failingPIDFile struct {
+	*os.File
+	syncErr error
+}
+
+func (f failingPIDFile) Sync() error { return f.syncErr }
+func (f failingPIDFile) Close() error {
+	_ = f.File.Close()
+	return os.ErrClosed
+}
+
+func TestPIDRecordFailuresCloseFileAndPreserveFirstError(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		syncErr error
+		want    error
+	}{
+		{"sync and close", os.ErrPermission, os.ErrPermission},
+		{"close only", nil, os.ErrClosed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, err := os.CreateTemp(t.TempDir(), "pid")
+			require.NoError(t, err)
+			require.ErrorIs(t, writePID(failingPIDFile{f, tc.syncErr}, 123), tc.want)
+			_, err = f.Stat()
+			require.ErrorIs(t, err, os.ErrClosed)
+		})
+	}
+}
+
+func TestStopReportsFailedProbeIfControlDirectoryIsReplaced(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "control")
+	guard, err := Acquire(dir)
+	require.NoError(t, err)
+	defer guard.Close()
+	require.NoError(t, guard.Publish(os.Getpid()))
+	_, err = stop(dir, 0, func(int) error {
+		require.NoError(t, guard.Close())
+		require.NoError(t, os.Remove(filepath.Join(dir, lockFileName)))
+		require.NoError(t, os.Remove(dir))
+		return os.WriteFile(dir, nil, 0600)
+	})
+	require.ErrorContains(t, err, "not a directory")
+}
+
+func TestRunningRejectsInvalidControlPath(t *testing.T) {
+	_, active, err := Running(filepath.Join(t.TempDir(), "bad\x00path"))
+	require.Error(t, err)
+	require.False(t, active)
 }
 
 func TestAbruptOwnerExitReleasesLock(t *testing.T) {

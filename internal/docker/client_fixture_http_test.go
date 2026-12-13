@@ -28,6 +28,7 @@ func (f *dockerAPIFixture) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	f.requests = append(f.requests, key)
 	status := f.fail[key]
+	handler := f.handlers[key]
 	if sequence := f.responses[key]; len(sequence) > 0 {
 		status = sequence[0]
 		f.responses[key] = sequence[1:]
@@ -40,6 +41,10 @@ func (f *dockerAPIFixture) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if handler != nil {
+		handler(w, r)
+		return
+	}
 	switch {
 	case r.Method == http.MethodGet && path == "/_ping":
 		_, _ = w.Write([]byte("OK"))

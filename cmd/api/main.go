@@ -241,7 +241,10 @@ func runServer(args []string) (result error) {
 
 	// Graceful shutdown on terminal or process-control signals stops tracked containers.
 	srv := &http.Server{Addr: listener.Addr().String(), Handler: proxy.LocalHandler(listener.Addr(), r, proxyHandler), ReadHeaderTimeout: 10 * time.Second}
+	return serveAPI(ctx, listener, srv, serverLock, unbind, h)
+}
 
+func serveAPI(ctx context.Context, listener net.Listener, srv *http.Server, serverLock *processctl.ServerLock, unbind func(), h *api.Handler) error {
 	serveErrors := make(chan error, 1)
 	go func() {
 		log.Printf("local API and sandbox URLs listening on %s", listener.Addr())
@@ -271,8 +274,14 @@ func runServer(args []string) (result error) {
 	httpShutdownCtx, cancelHTTP := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancelHTTP()
 	h.ShutdownTerminals(httpShutdownCtx)
+	shutdownHTTP(httpShutdownCtx, srv)
 
-	if err := srv.Shutdown(httpShutdownCtx); err != nil {
+	log.Println("shutting down: stopping tracked sandboxes...")
+	return nil
+}
+
+func shutdownHTTP(ctx context.Context, srv *http.Server) {
+	if err := srv.Shutdown(ctx); err != nil {
 		_ = srv.Close()
 		if errors.Is(err, context.DeadlineExceeded) {
 			log.Printf("api shutdown: timeout reached")
@@ -280,9 +289,6 @@ func runServer(args []string) (result error) {
 			log.Printf("api shutdown: %v", err)
 		}
 	}
-
-	log.Println("shutting down: stopping tracked sandboxes...")
-	return nil
 }
 
 func listenError(addr string, err error) error {

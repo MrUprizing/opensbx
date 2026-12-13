@@ -3,8 +3,10 @@ package runtimechoice
 import (
 	"context"
 	"errors"
+	"io"
 	"strings"
 	"testing"
+	"testing/iotest"
 )
 
 func TestSelectExplicitRuntimeBypassesInteractiveInput(t *testing.T) {
@@ -57,8 +59,42 @@ func TestSelectInteractiveEOFAndCancellation(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	_, err := Select(ctx, "", "darwin", true, strings.NewReader(""), &strings.Builder{})
+	// Block the read so EOF cannot race cancellation.
+	reader, writer := io.Pipe()
+	defer writer.Close()
+	_, err := Select(ctx, "", "darwin", true, reader, &strings.Builder{})
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("canceled selection error = %v, want context.Canceled", err)
+	}
+}
+
+type promptWriter struct{ remaining int }
+
+func (w *promptWriter) Write(p []byte) (int, error) {
+	if w.remaining == 0 {
+		return 0, io.ErrClosedPipe
+	}
+	w.remaining--
+	return len(p), nil
+}
+
+func TestSelectFailsOnBrokenPromptOrInvalidFinalInput(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		in   io.Reader
+		out  io.Writer
+		want string
+	}{
+		{"prompt", strings.NewReader("1\n"), &promptWriter{}, io.ErrClosedPipe.Error()},
+		{"retry", strings.NewReader("3\n1\n"), &promptWriter{1}, io.ErrClosedPipe.Error()},
+		{"read", iotest.ErrReader(io.ErrUnexpectedEOF), io.Discard, "unexpected EOF"},
+		{"invalid EOF", strings.NewReader("3"), io.Discard, "invalid runtime selection"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := Select(t.Context(), "", "darwin", true, tc.in, tc.out)
+			if got != "" || err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("Select() = %q, %v; want failure containing %q", got, err, tc.want)
+			}
+		})
 	}
 }

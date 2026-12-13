@@ -52,4 +52,11 @@ func TestSetupInvalidPath(t *testing.T) {
 	if _, err := Setup(""); err == nil {
 		t.Fatalf("Setup(\"\") should return error")
 	}
+	parent := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(parent, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Setup(filepath.Join(parent, "server.log")); err == nil {
+		t.Fatal("accepted a regular file as log directory")
+	}
 }

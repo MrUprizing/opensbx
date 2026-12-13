@@ -2,8 +2,8 @@ package main
 
 import (
 	"bytes"
-	"context"
 	"flag"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -18,8 +18,6 @@ import (
 	"testing"
 	"time"
 
-	"opensbx/internal/database"
-	"opensbx/internal/docker"
 	"opensbx/internal/processctl"
 )
 
@@ -27,25 +25,7 @@ func TestMainProcessHelper(t *testing.T) {
 	if os.Getenv("OPENSBX_MAIN_HELPER") != "1" {
 		return
 	}
-	os.Args = []string{"opensbx-main-helper"}
-	main()
-}
-
-func TestMainRuntimePreflightFailureHelper(t *testing.T) {
-	if os.Getenv("OPENSBX_RUNTIME_PREFLIGHT_HELPER") != "1" {
-		return
-	}
-	os.Args = []string{"opensbx-main-helper", "-runtime", "container"}
-	flag.CommandLine = flag.NewFlagSet("opensbx-preflight-helper", flag.ExitOnError)
-	main()
-}
-
-func TestMainSyntheticDockerHelper(t *testing.T) {
-	if os.Getenv("OPENSBX_MAIN_SYNTHETIC_HELPER") != "1" {
-		return
-	}
-	os.Args = []string{"opensbx-main-helper", "-runtime", "docker"}
-	flag.CommandLine = flag.NewFlagSet("opensbx-synthetic-main", flag.ExitOnError)
+	os.Args = append([]string{"opensbx-main-helper"}, flag.Args()...)
 	main()
 }
 
@@ -114,31 +94,7 @@ func TestMainUsesOneLoopbackListenerForControlAndSandboxHosts(t *testing.T) {
 	workDir := t.TempDir()
 	apiAddr := reserveTCPAddress(t)
 	logPath := filepath.Join(workDir, "api.log")
-	cmd := exec.Command(os.Args[0], "-test.run=^TestMainSyntheticDockerHelper$")
-	env := make([]string, 0, len(os.Environ())+7)
-	for _, entry := range os.Environ() {
-		remove := false
-		for _, prefix := range []string{"ADDR=", "API_KEY=", "BASE_DOMAIN=", "PROXY_ADDR=", "DOCKER_HOST=", "LOG_FILE=", "OPENSBX_DATA_DIR=", "OPENSBX_MAIN_SYNTHETIC_HELPER="} {
-			if strings.HasPrefix(entry, prefix) {
-				remove = true
-				break
-			}
-		}
-		if !remove {
-			env = append(env, entry)
-		}
-	}
-	cmd.Env = append(env,
-		"OPENSBX_MAIN_SYNTHETIC_HELPER=1",
-		"DOCKER_HOST=tcp://"+strings.TrimPrefix(engine.URL, "http://"),
-		"ADDR="+apiAddr,
-		"API_KEY=",
-		"OPENSBX_DATA_DIR="+filepath.Join(workDir, "data"),
-		"LOG_FILE="+logPath,
-	)
-	if coverageDir := flagValue("test.gocoverdir"); coverageDir != "" {
-		cmd.Args = append(cmd.Args, "-test.gocoverdir="+coverageDir)
-	}
+	cmd := mainCommand(t, workDir, engine, "-runtime", "docker", "-addr", apiAddr, "-log-file", logPath)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	if err := cmd.Start(); err != nil {
@@ -167,17 +123,7 @@ func TestMainUsesOneLoopbackListenerForControlAndSandboxHosts(t *testing.T) {
 	}
 	endpoint := "http://" + apiAddr
 	secondAddr := reserveTCPAddress(t)
-	second := exec.Command(os.Args[0], "-test.run=^TestMainSyntheticDockerHelper$")
-	second.Env = append(env,
-		"OPENSBX_MAIN_SYNTHETIC_HELPER=1",
-		"DOCKER_HOST=tcp://"+strings.TrimPrefix(engine.URL, "http://"),
-		"ADDR="+secondAddr,
-		"OPENSBX_DATA_DIR="+filepath.Join(workDir, "data"),
-		"LOG_FILE="+filepath.Join(workDir, "second-api.log"),
-	)
-	if coverageDir := flagValue("test.gocoverdir"); coverageDir != "" {
-		second.Args = append(second.Args, "-test.gocoverdir="+coverageDir)
-	}
+	second := mainCommand(t, workDir, engine, "-runtime", "docker", "-addr", secondAddr, "-log-file", filepath.Join(workDir, "second-api.log"))
 	var secondStdout, secondStderr bytes.Buffer
 	second.Stdout, second.Stderr = &secondStdout, &secondStderr
 	if err := second.Run(); err == nil || !strings.Contains(secondStdout.String()+secondStderr.String(), "execution database already in use") {
@@ -355,26 +301,7 @@ func TestMainUsesOneLoopbackListenerForControlAndSandboxHosts(t *testing.T) {
 func TestExplicitApplePreflightFailureOccursBeforeOpeningListeners(t *testing.T) {
 	workDir := t.TempDir()
 	apiAddr := reserveTCPAddress(t)
-	pathWithoutRuntime := filepath.Join(workDir, "empty-path")
-	if err := os.Mkdir(pathWithoutRuntime, 0700); err != nil {
-		t.Fatal(err)
-	}
-	cmd := exec.Command(os.Args[0], "-test.run=^TestMainRuntimePreflightFailureHelper$")
-	cmd.Dir = workDir
-	env := make([]string, 0, len(os.Environ())+6)
-	for _, entry := range os.Environ() {
-		if strings.HasPrefix(entry, "PATH=") || strings.HasPrefix(entry, "ADDR=") || strings.HasPrefix(entry, "PROXY_ADDR=") || strings.HasPrefix(entry, "BASE_DOMAIN=") || strings.HasPrefix(entry, "LOG_FILE=") || strings.HasPrefix(entry, "OPENSBX_DATA_DIR=") || strings.HasPrefix(entry, "OPENSBX_RUNTIME_PREFLIGHT_HELPER=") {
-			continue
-		}
-		env = append(env, entry)
-	}
-	cmd.Env = append(env,
-		"OPENSBX_RUNTIME_PREFLIGHT_HELPER=1",
-		"PATH="+pathWithoutRuntime,
-		"ADDR="+apiAddr,
-		"OPENSBX_DATA_DIR="+filepath.Join(workDir, "data"),
-		"LOG_FILE="+filepath.Join(workDir, "preflight.log"),
-	)
+	cmd := mainCommand(t, workDir, dockerFixture(t, "linux"), "-runtime", "container", "-addr", apiAddr)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	if err := cmd.Run(); err == nil {
@@ -390,34 +317,13 @@ func TestMainStartsAndGracefullyShutsDownOnTermination(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("graceful child termination uses Unix SIGTERM")
 	}
-	db := database.New(":memory:")
-	if err := docker.New(database.NewRepository(db)).Ping(context.Background()); err != nil {
-		if sqlDB, dbErr := db.DB(); dbErr == nil {
-			_ = sqlDB.Close()
-		}
-		t.Skipf("Docker daemon unavailable for subprocess startup test: %v", err)
-	}
-	if sqlDB, dbErr := db.DB(); dbErr == nil {
-		_ = sqlDB.Close()
-	}
+	engine := dockerFixture(t, "linux")
 	workDir := t.TempDir()
 	dataDir := filepath.Join(workDir, "data")
 	logPath := filepath.Join(workDir, "logs", "api.log")
 	apiAddr := reserveTCPAddress(t)
-	cmd := exec.Command(os.Args[0], "-test.run=^TestMainProcessHelper$")
-	cmd.Dir = workDir
-	cmd.Env = append(os.Environ(),
-		"OPENSBX_MAIN_HELPER=1",
-		"ADDR="+apiAddr,
-		"API_KEY=test-key",
-		"OPENSBX_DATA_DIR="+dataDir,
-		"LOG_FILE="+logPath,
-	)
-	// Share Go's standard coverage data directory with the subprocess. The Go
-	// test runner merges both processes' counters into the ordinary coverprofile.
-	if coverageDir := flagValue("test.gocoverdir"); coverageDir != "" {
-		cmd.Args = append(cmd.Args, "-test.gocoverdir="+coverageDir)
-	}
+	cmd := mainCommand(t, workDir, engine, "-runtime", "docker", "-addr", apiAddr, "-data-dir", dataDir, "-log-file", logPath)
+	cmd.Env = append(cmd.Env, "API_KEY=test-key")
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	if err := cmd.Start(); err != nil {
@@ -477,6 +383,27 @@ func TestMainStartsAndGracefullyShutsDownOnTermination(t *testing.T) {
 	assertListenerReleased(t, apiAddr)
 }
 
+func dockerFixture(t *testing.T, osType string) *httptest.Server {
+	t.Helper()
+	engine := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		path := strings.TrimPrefix(r.URL.Path, "/v1.54")
+		path = strings.TrimPrefix(path, "/v1.53")
+		switch {
+		case r.Method == http.MethodGet && path == "/_ping":
+			_, _ = io.WriteString(w, "OK")
+		case r.Method == http.MethodGet && path == "/version":
+			_, _ = io.WriteString(w, `{"ApiVersion":"1.54","MinAPIVersion":"1.24"}`)
+		case r.Method == http.MethodGet && path == "/info":
+			_, _ = fmt.Fprintf(w, `{"OSType":%q,"Architecture":"x86_64","ServerVersion":"27.1.0"}`, osType)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = io.WriteString(w, `{"message":"unsupported synthetic Docker API endpoint"}`)
+		}
+	}))
+	t.Cleanup(engine.Close)
+	return engine
+}
+
 func TestStartAndStopCLIControlsBackgroundServer(t *testing.T) {
 	root, err := filepath.Abs(filepath.Join("..", ".."))
 	if err != nil {
@@ -493,34 +420,12 @@ func TestStartAndStopCLIControlsBackgroundServer(t *testing.T) {
 		t.Fatalf("build OpenSBX binary: %v\n%s", err, output)
 	}
 
-	engine := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		path := strings.TrimPrefix(r.URL.Path, "/v1.54")
-		path = strings.TrimPrefix(path, "/v1.53")
-		switch {
-		case r.Method == http.MethodGet && path == "/_ping":
-			_, _ = io.WriteString(w, "OK")
-		case r.Method == http.MethodGet && path == "/version":
-			_, _ = io.WriteString(w, `{"ApiVersion":"1.54","MinAPIVersion":"1.24"}`)
-		case r.Method == http.MethodGet && path == "/info":
-			_, _ = io.WriteString(w, `{"OSType":"linux","Architecture":"x86_64","ServerVersion":"27.1.0"}`)
-		default:
-			w.WriteHeader(http.StatusNotFound)
-			_, _ = io.WriteString(w, `{"message":"unsupported synthetic Docker API endpoint"}`)
-		}
-	}))
-	defer engine.Close()
+	engine := dockerFixture(t, "linux")
 
 	workDir := t.TempDir()
 	dataDir := filepath.Join(workDir, "data")
 	logPath := filepath.Join(workDir, "opensbx.log")
-	env := make([]string, 0, len(os.Environ())+3)
-	for _, item := range os.Environ() {
-		if strings.HasPrefix(item, "ADDR=") || strings.HasPrefix(item, "API_KEY=") || strings.HasPrefix(item, "BASE_DOMAIN=") || strings.HasPrefix(item, "DOCKER_HOST=") || strings.HasPrefix(item, "LOG_FILE=") || strings.HasPrefix(item, "OPENSBX_DATA_DIR=") || strings.HasPrefix(item, "PROXY_ADDR=") {
-			continue
-		}
-		env = append(env, item)
-	}
-	env = append(env, "DOCKER_HOST=tcp://"+strings.TrimPrefix(engine.URL, "http://"))
+	env := []string{"HOME=" + workDir, "USERPROFILE=" + workDir, "DOCKER_HOST=tcp://" + engine.Listener.Addr().String()}
 	startArgs := []string{"start", "-runtime", "docker", "-addr", "127.0.0.1:0", "-data-dir", dataDir, "-log-file", logPath}
 	started := false
 	stop := func() {

@@ -54,6 +54,20 @@ func (c *Client) clearCommands(id string) {
 	})
 }
 
+// Close both log streams before waking waiters. Keep the completed command
+// available for late log readers for five minutes.
+func (c *Client) finishCommand(id string, rc *runningCommand) {
+	rc.mu.Lock()
+	streamErr := rc.streamErr
+	rc.mu.Unlock()
+	rc.stdout.closeWithError(streamErr)
+	rc.stderr.closeWithError(streamErr)
+	close(rc.done)
+	time.AfterFunc(5*time.Minute, func() {
+		c.commands.Delete(id)
+	})
+}
+
 // generateCmdID creates a command ID: cmd_ + 40 hex chars.
 func generateCmdID() string {
 	b := make([]byte, 20)
@@ -177,19 +191,7 @@ func (c *Client) ExecCommand(ctx context.Context, sandboxID string, req runtimei
 	// Launch goroutine to attach and stream output.
 	go func() {
 		defer cancel()
-		defer func() {
-			rc.mu.Lock()
-			streamErr := rc.streamErr
-			rc.mu.Unlock()
-			stdoutBuf.closeWithError(streamErr)
-			stderrBuf.closeWithError(streamErr)
-			close(rc.done)
-
-			// Schedule cleanup from map after 5 minutes.
-			time.AfterFunc(5*time.Minute, func() {
-				c.commands.Delete(cmdID)
-			})
-		}()
+		defer c.finishCommand(cmdID, rc)
 
 		attached, err := c.cli.ExecAttach(execCtx, execCfg.ID, moby.ExecAttachOptions{})
 		if err != nil {

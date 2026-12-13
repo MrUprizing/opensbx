@@ -93,7 +93,7 @@ func (c *Client) Create(ctx context.Context, req runtimeio.CreateSandboxRequest)
 			return result, err
 		}
 		defer unbind()
-		mapped, release, err := reservePorts(ports)
+		mapped, release, err := reservePorts(ports, &c.listenConfig)
 		if err != nil {
 			return result, err
 		}

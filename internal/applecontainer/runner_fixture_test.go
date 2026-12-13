@@ -5,9 +5,63 @@ import (
 	"errors"
 	"io"
 	"reflect"
+	"strings"
 	"sync"
 	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
+	"opensbx/internal/database"
 )
+
+const fixtureID = "opensbx-0123456789abcdef0123456789abcdef"
+
+// A public ID distinct from the native ID exercises both repository views.
+func fixtureOwner() database.Sandbox {
+	return database.Sandbox{
+		ID: "sbx-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", Name: "fixture", NativeID: fixtureID,
+		RuntimeKind: "container", AttemptToken: fixtureID, Image: "node:24",
+	}
+}
+
+func lifecycleFixture(t *testing.T, runner Runner) (*Client, *database.Repository, *gorm.DB) {
+	t.Helper()
+	db := database.New(t.TempDir() + "/sandbox.db")
+	repo := database.NewRepository(db)
+	now := time.Date(2035, 3, 4, 5, 6, 7, 0, time.UTC)
+	c := New(repo, runner, func() time.Time { return now })
+	cleanupAppleTestClient(t, c, db)
+	return c, repo, db
+}
+
+// For synchronous calls with fixed argv, check both order and completeness.
+type cliStep struct {
+	argv, output string
+	err          error
+}
+
+func inventoryStep(payload string) cliStep {
+	return cliStep{argv: "list --all --format json", output: payload}
+}
+
+func expectCLI(t *testing.T, steps ...cliStep) *scriptedRunner {
+	t.Helper()
+	t.Cleanup(func() {
+		if len(steps) != 0 {
+			t.Errorf("missing CLI call: %s", steps[0].argv)
+		}
+	})
+	return &scriptedRunner{t: t, run: func(args []string, _ io.Reader, out, _ io.Writer) error {
+		require.NotEmpty(t, steps, "unexpected CLI call: %v", args)
+		step := steps[0]
+		steps = steps[1:]
+		require.Equal(t, strings.Fields(step.argv), args)
+		_, err := io.WriteString(out, step.output)
+		require.NoError(t, err)
+		return step.err
+	}}
+}
 
 // synchronizedRunner records argv safely across concurrent backend operations.
 // It accepts only commands explicitly handled by the test callback.

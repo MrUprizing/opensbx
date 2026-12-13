@@ -7,7 +7,56 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
+
+func TestAppleHostAndServiceDiagnosticsAreIndependent(t *testing.T) {
+	for _, tc := range []struct {
+		version string
+		status  Status
+	}{
+		{"", Warning},
+		{"15.7.1", Fail},
+		{"26.0", Pass},
+	} {
+		t.Run("macOS "+tc.version, func(t *testing.T) {
+			dir := t.TempDir()
+			t.Setenv("PATH", dir)
+			if tc.version != "" {
+				script := "#!/bin/sh\ntest \"$*\" = -productVersion || exit 1\necho " + tc.version
+				require.NoError(t, os.WriteFile(filepath.Join(dir, "sw_vers"), []byte(script), 0700))
+			}
+			r := Report{Runtime: "container", Platform: "darwin/arm64"}
+			runtimeCheck(t.Context(), &r)
+			require.Len(t, r.Checks, 2)
+			require.Equal(t, "host-version", r.Checks[0].Name)
+			require.Equal(t, tc.status, r.Checks[0].Status)
+			require.Equal(t, "runtime", r.Checks[1].Name)
+			require.Equal(t, Fail, r.Checks[1].Status)
+			require.Contains(t, r.Checks[1].Fix, "container system start")
+		})
+	}
+}
+
+func TestRunLocalBoundsOutputAndRedactsFailures(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("PATH", dir)
+	t.Setenv("API_KEY", "secret")
+	script := `#!/bin/sh
+test -z "$API_KEY" || exit 2
+echo "private diagnostic" >&2
+printf '%070000d' 0
+test "$1" = success
+`
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "probe"), []byte(script), 0700))
+	out, err := runLocal(t.Context(), "probe", "success")
+	require.NoError(t, err)
+	require.Equal(t, strings.Repeat("0", probeOutputLimit), string(out))
+	out, err = runLocal(t.Context(), "probe", "failure")
+	require.Nil(t, out)
+	require.EqualError(t, err, "local probe failed")
+}
 
 func TestAppleProbeReportsOnlyMatchedSupportedVersions(t *testing.T) {
 	dir := t.TempDir()

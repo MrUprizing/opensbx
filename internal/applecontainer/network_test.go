@@ -1,10 +1,46 @@
 package applecontainer
 
 import (
+	"errors"
+	"io"
 	"net"
 	"reflect"
+	"syscall"
 	"testing"
+
+	"github.com/stretchr/testify/require"
+	"opensbx/internal/runtimeio"
 )
+
+func TestPortReservationFailureAbortsBeforeIntentAndNativeCreate(t *testing.T) {
+	for _, network := range []string{"tcp4", "udp4"} {
+		t.Run(network, func(t *testing.T) {
+			r := &scriptedRunner{t: t, run: func(args []string, _ io.Reader, out, _ io.Writer) error {
+				require.True(t, cacheInventory(args, out, "node:24"), "unexpected native call %v", args)
+				return nil
+			}}
+			c, repo := testClient(t, r)
+			denied := errors.New("loopback bind denied")
+			c.listenConfig.Control = func(proto, address string, _ syscall.RawConn) error {
+				require.Equal(t, "127.0.0.1:0", address)
+				if proto == network {
+					return denied
+				}
+				return nil
+			}
+			req := runtimeio.CreateSandboxRequest{Image: "node:24", Ports: []string{"80/tcp", "53/udp"}}
+			_, err := c.Create(t.Context(), req)
+			require.ErrorIs(t, err, denied)
+			require.Len(t, r.calls, 1)
+			ops, err := repo.Operations("container")
+			require.NoError(t, err)
+			require.Empty(t, ops)
+			rows, err := repo.FindAll()
+			require.NoError(t, err)
+			require.Empty(t, rows)
+		})
+	}
+}
 
 func TestResourceArgumentValidationAndLoopbackPortReservations(t *testing.T) {
 	ports, err := normalizePorts([]string{"3000", "3000/tcp", "53/udp"})
@@ -30,7 +66,7 @@ func TestResourceArgumentValidationAndLoopbackPortReservations(t *testing.T) {
 			t.Errorf("invalid environment key %q accepted", invalid)
 		}
 	}
-	mapping, release, err := reservePorts([]string{"3000/tcp", "53/udp"})
+	mapping, release, err := reservePorts([]string{"3000/tcp", "53/udp"}, &net.ListenConfig{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -65,7 +101,7 @@ func TestPortBoundsAndDuplicateLimitsFailClosed(t *testing.T) {
 }
 
 func TestReservePortsAllocatesAndReleasesLoopbackTCPAndUDPLeases(t *testing.T) {
-	ports, release, err := reservePorts([]string{"3000/tcp", "53/udp"})
+	ports, release, err := reservePorts([]string{"3000/tcp", "53/udp"}, &net.ListenConfig{})
 	if err != nil {
 		t.Fatal(err)
 	}

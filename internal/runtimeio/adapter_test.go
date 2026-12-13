@@ -508,6 +508,9 @@ func TestProvisionedAdoptionChecksContextAndImageIdentityAndRecoveryDoesNotResur
 	if err := transaction.Adopt(canceled, identity); !errors.Is(err, context.Canceled) {
 		t.Fatalf("canceled adoption error=%v", err)
 	}
+	if err := transaction.Recover(canceled, identity, errors.New("discard failed")); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled recovery error=%v", err)
+	}
 	if err := transaction.Adopt(context.Background(), sandbox.Provenance{Root: "sha256:other", Manifest: identity.Manifest}); err == nil || !strings.Contains(err.Error(), "image identity mismatch") {
 		t.Fatalf("mismatched image adoption error=%v", err)
 	}
@@ -537,6 +540,9 @@ func (e operationErrorEngine) GetNetwork(context.Context, string) (SandboxNetwor
 func (e operationErrorEngine) Routing(context.Context, string) (RoutingState, error) {
 	return RoutingState{}, e.err
 }
+func (e operationErrorEngine) ListCommands(context.Context, string) ([]CommandDetail, error) {
+	return nil, e.err
+}
 
 func TestAdapterPropagatesNativeOperationErrorsWithoutChangingTheirIdentity(t *testing.T) {
 	adapter, engine, _, repo := newAdapterFixture(t)
@@ -553,6 +559,7 @@ func TestAdapterPropagatesNativeOperationErrorsWithoutChangingTheirIdentity(t *t
 		{"inspect", func() error { _, err := adapter.Inspect(context.Background(), id); return err }},
 		{"network", func() error { _, err := adapter.GetNetwork(context.Background(), id); return err }},
 		{"routing", func() error { _, err := adapter.Routing(context.Background(), id); return err }},
+		{"commands", func() error { _, err := adapter.ListCommands(t.Context(), id); return err }},
 	}
 	for _, tc := range checks {
 		t.Run(tc.name, func(t *testing.T) {
@@ -711,6 +718,10 @@ func TestAdapterMapsListAndInspectOwnershipAndRejectsMalformedNativeSnapshots(t 
 		t.Fatalf("native list failure=%v, want original error", err)
 	}
 	engine.listErr = nil
+	engine.listRows[0].Ports = []string{"bad"}
+	if items, err := adapter.List(t.Context()); err == nil || items != nil {
+		t.Fatalf("accepted malformed native inventory: items=%+v err=%v", items, err)
+	}
 	engine.inspectRow = &SandboxDetail{ID: engine.nativeID, Status: "running", Running: true, Ports: []string{"bad"}}
 	if _, err := adapter.Inspect(context.Background(), public); err == nil {
 		t.Fatal("malformed native inspect port accepted")

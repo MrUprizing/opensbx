@@ -72,3 +72,32 @@ func TestQuotaRequiresSupportedStorageAndConfirmedSize(t *testing.T) {
 	cfg.StorageOpt = nil
 	require.ErrorIs(t, verifySecurity(inspected, p), sandbox.ErrUnsupported)
 }
+
+func TestConstrainedGuestRequiresEveryRequestedSetting(t *testing.T) {
+	policy := sandbox.SecurityPolicy{Network: "none", ReadOnly: true, DropAllCapabilities: true, NoNewPrivileges: true, TmpMiB: 16}
+	cfg := &container.HostConfig{}
+	applySecurity(cfg, policy)
+	require.Equal(t, "rw,nosuid,nodev,noexec,size=16m,mode=1777", cfg.Tmpfs["/tmp"])
+	require.Equal(t, []string{"ALL"}, cfg.CapDrop)
+	require.Equal(t, []string{"no-new-privileges=true"}, cfg.SecurityOpt)
+	require.True(t, cfg.NetworkMode.IsNone())
+	for _, tc := range []struct {
+		name   string
+		change func(*container.HostConfig)
+	}{
+		{"privileged", func(h *container.HostConfig) { h.Privileged = true }},
+		{"published ports", func(h *container.HostConfig) { h.PublishAllPorts = true }},
+		{"capabilities", func(h *container.HostConfig) { h.CapDrop = nil }},
+		{"privilege escalation", func(h *container.HostConfig) { h.SecurityOpt = nil }},
+		{"temporary storage", func(h *container.HostConfig) { h.Tmpfs = nil }},
+		{"bind mount", func(h *container.HostConfig) { h.Binds = []string{"/data:/data"} }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			host := *cfg
+			info := container.InspectResponse{Config: &container.Config{}, HostConfig: &host}
+			require.NoError(t, verifySecurity(info, policy))
+			tc.change(&host)
+			require.ErrorIs(t, verifySecurity(info, policy), sandbox.ErrUnsupported)
+		})
+	}
+}

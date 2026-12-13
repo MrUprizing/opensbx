@@ -29,6 +29,17 @@ func mcpJSONResource(uri string, value any, err error) (*mcp.ReadResourceResult,
 	}}}, nil
 }
 
+func markdownResource(uri, text string) mcp.ResourceHandler {
+	return func(_ context.Context, req *mcp.ReadResourceRequest) (*mcp.ReadResourceResult, error) {
+		if req.Params.URI != uri {
+			return nil, mcp.ResourceNotFoundError(req.Params.URI)
+		}
+		return &mcp.ReadResourceResult{Contents: []*mcp.ResourceContents{{
+			URI: uri, MIMEType: "text/markdown", Text: text,
+		}}}, nil
+	}
+}
+
 func addMCPContext(server *mcp.Server, d *facade) {
 	server.AddResource(&mcp.Resource{
 		Name: "system-capabilities", URI: "opensbx://system/capabilities", MIMEType: "application/json",
@@ -54,39 +65,23 @@ func addMCPContext(server *mcp.Server, d *facade) {
 		return mcpJSONResource(req.Params.URI, detail, err)
 	})
 
+	const howItWorks = "opensbx://docs/how-it-works"
 	server.AddResource(&mcp.Resource{
 		Name:        "opensbx-how-it-works",
 		Title:       "Opensbx MCP: How It Works",
 		Description: "Operational model and best practices for using Opensbx tools",
-		URI:         "opensbx://docs/how-it-works",
+		URI:         howItWorks,
 		MIMEType:    "text/markdown",
-	}, func(_ context.Context, req *mcp.ReadResourceRequest) (*mcp.ReadResourceResult, error) {
-		if req.Params.URI != "opensbx://docs/how-it-works" {
-			return nil, mcp.ResourceNotFoundError(req.Params.URI)
-		}
-		return &mcp.ReadResourceResult{Contents: []*mcp.ResourceContents{{
-			URI:      req.Params.URI,
-			MIMEType: "text/markdown",
-			Text:     mcpHowItWorksDoc(),
-		}}}, nil
-	})
+	}, markdownResource(howItWorks, mcpHowItWorksDoc()))
 
+	const quickstart = "opensbx://docs/quickstart"
 	server.AddResource(&mcp.Resource{
 		Name:        "opensbx-quickstart",
 		Title:       "Opensbx MCP: Quickstart",
 		Description: "Fast workflow and command templates for common tasks",
-		URI:         "opensbx://docs/quickstart",
+		URI:         quickstart,
 		MIMEType:    "text/markdown",
-	}, func(_ context.Context, req *mcp.ReadResourceRequest) (*mcp.ReadResourceResult, error) {
-		if req.Params.URI != "opensbx://docs/quickstart" {
-			return nil, mcp.ResourceNotFoundError(req.Params.URI)
-		}
-		return &mcp.ReadResourceResult{Contents: []*mcp.ResourceContents{{
-			URI:      req.Params.URI,
-			MIMEType: "text/markdown",
-			Text:     mcpQuickstartDoc(),
-		}}}, nil
-	})
+	}, markdownResource(quickstart, mcpQuickstartDoc()))
 
 	addMCPPrompts(server)
 }

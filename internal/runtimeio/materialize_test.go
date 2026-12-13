@@ -9,9 +9,24 @@ import (
 
 	"opensbx/internal/sandbox"
 
+	v1 "github.com/google/go-containerregistry/pkg/v1"
 	"github.com/google/go-containerregistry/pkg/v1/empty"
 	"github.com/stretchr/testify/require"
 )
+
+type damagedImage struct {
+	v1.Image
+	manifestErr, configErr error
+}
+
+func (i damagedImage) Digest() (v1.Hash, error) {
+	if i.manifestErr != nil {
+		return v1.Hash{}, i.manifestErr
+	}
+	return i.Image.Digest()
+}
+
+func (i damagedImage) ConfigName() (v1.Hash, error) { return v1.Hash{}, i.configErr }
 
 type blockingCache struct {
 	NativeCache
@@ -62,6 +77,7 @@ func TestVerificationSharesOnlyLiveIdenticalRequests(t *testing.T) {
 		cancel()
 		require.ErrorIs(t, <-canceled, context.Canceled)
 		require.EqualValues(t, 3, validations.Load())
+		require.ErrorIs(t, <-request(cancelCtx, image), context.Canceled)
 		require.EqualValues(t, 1, cache.calls.Load())
 
 		bad := image
@@ -84,11 +100,23 @@ func TestVerificationSharesOnlyLiveIdenticalRequests(t *testing.T) {
 			return nil
 		}
 		stale := request(t.Context(), changed)
+		manifestErr := errors.New("unreadable manifest")
+		configErr := errors.New("unreadable config")
+		changed = image
+		changed.Content = damagedImage{Image: empty.Image, manifestErr: manifestErr}
+		unreadableManifest := request(t.Context(), changed)
+		changed.Content = damagedImage{Image: empty.Image, configErr: configErr}
+		unreadableConfig := request(t.Context(), changed)
+		changed.Content = damagedImage{Image: empty.Image}
+		wrongConfig := request(t.Context(), changed)
 		invalidated.Store(true)
 		close(cache.release)
 		require.NoError(t, <-waiter)
 		require.NoError(t, <-joined)
 		require.ErrorIs(t, <-stale, sandbox.ErrImageNotFound)
+		require.ErrorIs(t, <-unreadableManifest, manifestErr)
+		require.ErrorIs(t, <-unreadableConfig, configErr)
+		require.ErrorContains(t, <-wrongConfig, "source identity mismatch")
 		require.NoError(t, <-different)
 		require.EqualValues(t, 3, cache.calls.Load())
 		// A later request must see a new verification failure, not a cached ID.

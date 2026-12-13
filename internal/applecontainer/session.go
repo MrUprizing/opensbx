@@ -75,7 +75,7 @@ func (c *Client) Session(ctx context.Context, id string, req sandbox.ProcessRequ
 		// Use a real pipe for interactive stdin. os/exec otherwise waits for
 		// the client's next keystroke even after the guest has exited.
 		if session.Input != nil {
-			reader, writer, pipeErr := os.Pipe()
+			reader, writer, pipeErr := c.openPipe()
 			if pipeErr != nil {
 				return 0, pipeErr
 			}
@@ -121,12 +121,36 @@ func (r cliRunner) terminal(ctx context.Context, args []string, session sandbox.
 	defer cancel(nil)
 	cmd := exec.CommandContext(ctx, r.path, args...)
 	cmd.Env = cliEnv()
-	size := func(w sandbox.Window) *pty.Winsize { return &pty.Winsize{Cols: w.Width, Rows: w.Height} }
-	master, err := pty.StartWithSize(cmd, size(session.Window))
+	master, err := pty.StartWithSize(cmd, terminalSize(session.Window))
 	if err != nil {
 		return err
 	}
 	started()
+	return attachTerminal(ctx, cancel, cmd, master, session)
+}
+
+func terminalSize(w sandbox.Window) *pty.Winsize {
+	return &pty.Winsize{Cols: w.Width, Rows: w.Height}
+}
+
+func forwardResizes(ctx context.Context, cancel context.CancelCauseFunc, master *os.File, resize <-chan sandbox.Window) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case w, ok := <-resize:
+			if !ok {
+				return
+			}
+			if err := pty.Setsize(master, terminalSize(w)); err != nil {
+				cancel(err)
+				return
+			}
+		}
+	}
+}
+
+func attachTerminal(ctx context.Context, cancel context.CancelCauseFunc, cmd *exec.Cmd, master *os.File, session sandbox.Session) error {
 	// Do not let the host line discipline echo or consume input (including
 	// EOF) while the Apple CLI is still setting up its console.
 	if _, err := term.MakeRaw(int(master.Fd())); err != nil {
@@ -153,23 +177,8 @@ func (r cliRunner) terminal(ctx context.Context, args []string, session sandbox.
 	} else {
 		_, _ = master.Write([]byte{4})
 	}
-	wg.Go(func() {
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case w, ok := <-session.Resize:
-				if !ok {
-					return
-				}
-				if err := pty.Setsize(master, size(w)); err != nil {
-					cancel(err)
-					return
-				}
-			}
-		}
-	})
-	_, err = io.Copy(session.Out, master)
+	wg.Go(func() { forwardResizes(ctx, cancel, master, session.Resize) })
+	_, err := io.Copy(session.Out, master)
 	if err != nil && !errors.Is(err, syscall.EIO) {
 		cancel(err)
 	}

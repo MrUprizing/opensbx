@@ -20,11 +20,11 @@ func TestServerProcessHelper(t *testing.T) {
 	if err != nil {
 		t.Fatalf("acquire child server lock: %v", err)
 	}
+	ctx, stop := signal.NotifyContext(t.Context(), processTerminationSignals()...)
+	defer stop()
 	if err := guard.Publish(os.Getpid()); err != nil {
 		t.Fatalf("publish child server PID: %v", err)
 	}
-	ctx, stop := signal.NotifyContext(t.Context(), processTerminationSignals()...)
-	defer stop()
 	<-ctx.Done()
 	if err := guard.Close(); err != nil {
 		t.Fatalf("release child server lock: %v", err)

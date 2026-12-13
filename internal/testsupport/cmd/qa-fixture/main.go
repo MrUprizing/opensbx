@@ -18,7 +18,7 @@ import (
 	"opensbx/internal/proxy"
 )
 
-func startFixture() (*http.Server, net.Listener, func(), error) {
+func startFixture(listen func(string, string) (net.Listener, error)) (*http.Server, net.Listener, func(), error) {
 	upstream := http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		if r.URL.Path == "/api/events" {
@@ -31,7 +31,7 @@ func startFixture() (*http.Server, net.Listener, func(), error) {
 		}
 		_, _ = fmt.Fprintf(w, "synthetic sandbox host=%s path=%s\n", r.Host, r.URL.Path)
 	})}
-	upstreamListener, err := net.Listen("tcp", "127.0.0.1:0")
+	upstreamListener, err := listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -72,7 +72,7 @@ func startFixture() (*http.Server, net.Listener, func(), error) {
 		}
 		return upstreamPort, nil
 	})
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	listener, err := listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		cleanupDB()
 		cleanupUpstream()
@@ -85,7 +85,7 @@ func startFixture() (*http.Server, net.Listener, func(), error) {
 }
 
 func main() {
-	server, listener, cleanup, err := startFixture()
+	server, listener, cleanup, err := startFixture(net.Listen)
 	if err != nil {
 		log.Fatal(err)
 	}

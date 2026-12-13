@@ -2,6 +2,7 @@ package terminaltext
 
 import (
 	"errors"
+	"io"
 	"strings"
 	"testing"
 	"unicode"
@@ -50,5 +51,8 @@ func TestLayoutWriterKeepsLayoutAndPropagatesOutputErrors(t *testing.T) {
 	want := errors.New("terminal unavailable")
 	if _, err := LayoutWriter(failedWriter{err: want}).Write([]byte("text")); !errors.Is(err, want) {
 		t.Fatalf("LayoutWriter output error = %v, want %v", err, want)
+	}
+	if n, err := LayoutWriter(failedWriter{}).Write([]byte("\x1b")); n != 0 || !errors.Is(err, io.ErrShortWrite) {
+		t.Fatalf("short write of expanded input = %d, %v", n, err)
 	}
 }

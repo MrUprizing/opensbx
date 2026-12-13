@@ -3,6 +3,7 @@ package transfer
 
 import (
 	"archive/tar"
+	"cmp"
 	"errors"
 	"fmt"
 	"io"
@@ -291,18 +292,22 @@ func extractInto(src io.Reader, root *os.Root) error {
 			return err
 		}
 		_, copyErr := io.CopyN(f, tr, h.Size)
-		closeErr := f.Close()
-		if copyErr != nil {
+		if err := cmp.Or(copyErr, f.Close()); err != nil {
 			if errors.Is(copyErr, io.EOF) || errors.Is(copyErr, io.ErrUnexpectedEOF) {
 				return invalid("truncated file content")
 			}
-			return copyErr
-		}
-		if closeErr != nil {
-			return closeErr
+			return err
 		}
 		markerStart = roundBlock(input.n)
 	}
+}
+
+func extractStage(src io.Reader, stage string) error {
+	root, err := os.OpenRoot(stage)
+	if err != nil {
+		return err
+	}
+	return cmp.Or(extractInto(src, root), root.Close())
 }
 
 // ExtractTar extracts into a private sibling stage and publishes only after the
@@ -314,24 +319,10 @@ func ExtractTar(src io.Reader, destination string) error {
 		return err
 	}
 	defer os.RemoveAll(stage)
-	root, err := os.OpenRoot(stage)
-	if err != nil {
+	if err := extractStage(src, stage); err != nil {
 		return err
 	}
-	err = extractInto(src, root)
-	closeErr := root.Close()
-	if err != nil {
-		return err
-	}
-	if closeErr != nil {
-		return closeErr
-	}
-	if _, err := os.Lstat(destination); err == nil {
-		return fmt.Errorf("destination %q already exists", destination)
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	return os.Rename(stage, destination)
+	return publishEntry(stage, destination)
 }
 
 // ExtractTarExact publishes the sole top-level tar entry at destination.
@@ -341,27 +332,17 @@ func ExtractTarExact(srcPath, destination string) error {
 		return err
 	}
 	defer os.RemoveAll(stage)
-	root, err := os.OpenRoot(stage)
-	if err != nil {
-		return err
-	}
 	f, err := os.Open(srcPath)
 	if err != nil {
-		_ = root.Close()
 		return err
 	}
-	err = extractInto(f, root)
-	closeFileErr := f.Close()
-	closeRootErr := root.Close()
-	if err != nil {
+	if err := cmp.Or(extractStage(f, stage), f.Close()); err != nil {
 		return err
 	}
-	if closeFileErr != nil {
-		return closeFileErr
-	}
-	if closeRootErr != nil {
-		return closeRootErr
-	}
+	return publishExact(stage, destination)
+}
+
+func publishExact(stage, destination string) error {
 	items, err := os.ReadDir(stage)
 	if err != nil {
 		return err
@@ -369,7 +350,10 @@ func ExtractTarExact(srcPath, destination string) error {
 	if len(items) != 1 {
 		return invalid("transfer must contain one top-level path")
 	}
-	source := filepath.Join(stage, items[0].Name())
+	return publishEntry(filepath.Join(stage, items[0].Name()), destination)
+}
+
+func publishEntry(source, destination string) error {
 	info, err := os.Lstat(source)
 	if err != nil {
 		return err

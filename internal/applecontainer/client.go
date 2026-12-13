@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
+	"os"
 	"sync"
 	"time"
 
@@ -25,6 +27,8 @@ type Client struct {
 	runner          Runner
 	repo            *database.Repository
 	now             func() time.Time
+	openPipe        func() (*os.File, *os.File, error)
+	listenConfig    net.ListenConfig
 	lifecycle       runtimeio.Lifecycle
 	mu              sync.Mutex // Guards maps and invalidator, never held during native IO.
 	pendingCommands int
@@ -39,7 +43,10 @@ func New(repo *database.Repository, runner Runner, now func() time.Time) *Client
 	if now == nil {
 		now = time.Now
 	}
-	return &Client{repo: repo.NativeView(), runner: runner, now: now, timers: make(map[string]*expiration), finished: make(map[string]string), commands: make(map[string]*runningCommand)}
+	return &Client{
+		repo: repo.NativeView(), runner: runner, now: now, openPipe: os.Pipe,
+		timers: make(map[string]*expiration), finished: make(map[string]string), commands: make(map[string]*runningCommand),
+	}
 }
 func (c *Client) SetCacheInvalidator(fn func(string)) {
 	c.mu.Lock()

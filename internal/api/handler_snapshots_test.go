@@ -21,6 +21,23 @@ type snapshotApp struct {
 	sandbox.Application
 	sandbox.Snapshots
 	calls chan sandbox.CreateOptions
+	item  sandbox.Snapshot
+}
+
+func (a snapshotApp) ListSnapshots(context.Context) ([]sandbox.Snapshot, error) {
+	return []sandbox.Snapshot{a.item}, nil
+}
+
+func (a snapshotApp) GetSnapshot(_ context.Context, ref string) (sandbox.Snapshot, error) {
+	if ref == string(a.item.ID) || ref == a.item.Name {
+		return a.item, nil
+	}
+	return sandbox.Snapshot{}, errors.Join(sandbox.ErrSnapshotNotFound, errors.New("secret storage path"))
+}
+
+func (a snapshotApp) DeleteSnapshot(ctx context.Context, ref string) error {
+	_, err := a.GetSnapshot(ctx, ref)
+	return err
 }
 
 func (a snapshotApp) RestoreSnapshot(_ context.Context, ref string, opts sandbox.CreateOptions) (sandbox.Created, error) {
@@ -51,7 +68,7 @@ func TestSnapshotContracts(t *testing.T) {
 		return res
 	}
 	session := newMCPTestSession(t, app)
-	for _, bad := range []string{`null`, `{} {}`, `{"image":"unexpected"}`, `{"resources":{"memory":8193}}`} {
+	for _, bad := range []string{`null`, `{} {}`, `{"image":"unexpected"}`, `{"resources":{"memory":8193}}`, `{"ports":["bad"]}`} {
 		require.Equal(t, 400, post("snapshots/source/restore", bad).Code)
 	}
 	require.Empty(t, app.calls)
@@ -92,5 +109,69 @@ func TestSnapshotContracts(t *testing.T) {
 			Name: "snapshot_create", Arguments: map[string]string{"sandbox_id": "source", "name": tc.name},
 		})
 		checkMCPError(t, result, err, tc.code)
+	}
+}
+
+func TestSnapshotMetadataAcrossTransports(t *testing.T) {
+	app := snapshotApp{item: sandbox.Snapshot{
+		ID: "snap-1", Name: "base", SandboxID: "sb", Size: 512, Runtime: "docker",
+		Platform: sandbox.Platform{OS: "linux", Architecture: "arm64", Variant: "v8"},
+		Security: sandbox.SecurityPolicy{Profile: "restricted", PIDs: 32, StorageMiB: 64},
+	}}
+	r := testRoutes(app)
+	session := newMCPTestSession(t, app)
+	call := func(name string, args map[string]string) string {
+		t.Helper()
+		res, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: name, Arguments: args})
+		return mcpSuccess(t, res, err)
+	}
+	w := r.request("GET", "/snapshots/base", "")
+	require.Equal(t, 200, w.Code)
+	var item models.Snapshot
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &item))
+	require.Equal(t, "snap-1", item.ID)
+	require.Equal(t, "linux/arm64/v8", item.Platform)
+	require.Equal(t, "restricted", item.Security.Profile)
+	require.Equal(t, new(int64(32)), item.Resources.PIDs)
+	require.Equal(t, new(int64(64)), item.Resources.StorageMiB)
+	id := map[string]string{"id": "snap-1"}
+	want := w.Body.String()
+	require.JSONEq(t, want, call("snapshot_get", id))
+	const uri = "opensbx://snapshots/snap-1"
+	resource, err := session.ReadResource(t.Context(), &mcp.ReadResourceParams{URI: uri})
+	require.NoError(t, err)
+	require.Len(t, resource.Contents, 1)
+	require.Equal(t, uri, resource.Contents[0].URI)
+	require.JSONEq(t, want, resource.Contents[0].Text)
+	w = r.request("GET", "/snapshots", "")
+	require.Equal(t, 200, w.Code)
+	require.JSONEq(t, `[`+want+`]`, w.Body.String())
+	require.JSONEq(t, `{"snapshots":[`+want+`]}`, call("snapshot_list", map[string]string{}))
+	w = r.request("DELETE", "/snapshots/base", "")
+	require.Equal(t, 204, w.Code)
+	require.Empty(t, w.Body.Bytes())
+	require.JSONEq(t, `{"status":"deleted"}`, call("snapshot_delete", id))
+
+	for _, ref := range []string{"missing", ".."} {
+		_, err := session.ReadResource(t.Context(), &mcp.ReadResourceParams{URI: "opensbx://snapshots/" + ref})
+		require.Error(t, err)
+		require.NotContains(t, err.Error(), "secret")
+	}
+	for _, method := range []string{"GET", "DELETE"} {
+		w = r.request(method, "/snapshots/missing", "")
+		requireAPIError(t, w, 404, "NOT_FOUND")
+		require.JSONEq(t, `{"code":"NOT_FOUND","message":"snapshot not found"}`, w.Body.String())
+	}
+}
+
+func TestSnapshotRoutesWithoutSupport(t *testing.T) {
+	r := testRoutes(&mcpDockerStub{})
+	for _, tc := range []struct{ method, path string }{
+		{"GET", "/snapshots"}, {"GET", "/snapshots/id"}, {"DELETE", "/snapshots/id"},
+		{"POST", "/sandboxes/sb/snapshots"}, {"POST", "/snapshots/id/restore"},
+	} {
+		w := r.request(tc.method, tc.path, "")
+		requireAPIError(t, w, 400, "BAD_REQUEST")
+		require.Contains(t, w.Body.String(), sandbox.ErrUnsupported.Error())
 	}
 }

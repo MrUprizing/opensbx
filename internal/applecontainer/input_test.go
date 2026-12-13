@@ -19,6 +19,8 @@ func TestExecInputBudgetIncludesAllFieldsAtExactByteAndEntryBoundaries(t *testin
 		ok   bool
 	}{
 		{name: "one executable consumes exact byte limit", req: runtimeio.ExecCommandRequest{Command: strings.Repeat("x", maxInputBytes-1)}, ok: true},
+		{name: "executable exceeds byte limit with terminator", req: runtimeio.ExecCommandRequest{Command: strings.Repeat("x", maxInputBytes)}, ok: false},
+		{name: "working directory exceeds remaining budget", req: runtimeio.ExecCommandRequest{Command: "x", Cwd: strings.Repeat("d", maxInputBytes-2)}, ok: false},
 		{name: "combined executable and argument consume exact byte limit", req: runtimeio.ExecCommandRequest{Command: strings.Repeat("c", 40000), Args: []string{strings.Repeat("a", maxInputBytes-40002)}}, ok: true},
 		{name: "combined executable and argument exceed byte limit", req: runtimeio.ExecCommandRequest{Command: strings.Repeat("c", 40000), Args: []string{strings.Repeat("a", maxInputBytes-40001)}}, ok: false},
 		{name: "command cwd and environment share byte budget", req: runtimeio.ExecCommandRequest{Command: strings.Repeat("c", 40000), Cwd: strings.Repeat("d", 25531), Env: map[string]string{"K": "v"}}, ok: false},

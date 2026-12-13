@@ -29,6 +29,15 @@ func cliFixture(t *testing.T, handler func(http.ResponseWriter, *http.Request)) 
 	return server, strings.TrimPrefix(server.URL, "http://")
 }
 
+// useCLI isolates command defaults from the developer's daemon and local state.
+func useCLI(t *testing.T, handler http.HandlerFunc) {
+	t.Helper()
+	_, addr := cliFixture(t, handler)
+	t.Setenv("ADDR", addr)
+	t.Setenv("API_KEY", "cli-fixture-key")
+	t.Setenv("OPENSBX_DATA_DIR", t.TempDir())
+}
+
 func TestSixShortAliasesIssueSameOperationsAsGroupedCommands(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
