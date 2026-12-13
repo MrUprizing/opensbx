@@ -1,0 +1,244 @@
+//go:build linux
+
+package rootfs
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"opensbx/internal/images"
+	"opensbx/internal/sandbox"
+)
+
+const maxDiskBytes = 26 << 30
+
+func diskSize(f *os.File) (int64, error) {
+	info, err := f.Stat()
+	if err != nil {
+		return 0, err
+	}
+	size := info.Size()
+	if !info.Mode().IsRegular() || size < 4096 || size > maxDiskBytes || size%4096 != 0 {
+		return 0, errors.New("invalid Firecracker disk size")
+	}
+	return size, nil
+}
+
+// Stock mke2fs only sees an empty, private disk. Import guest entries in a
+// disposable conversion VM, not through host tar or a host filesystem mount.
+func (t *tree) format(ctx context.Context, spool, disk *os.File) error {
+	// Allow for block rounding, inodes, journal and guest writes.
+	size := (t.size + t.size/8 + int64(t.entries)*4096 + (512 << 20) + 4095) &^ 4095
+	if size > maxDiskBytes {
+		return errors.New("requested Firecracker disk exceeds limit")
+	}
+	if err := disk.Truncate(size); err != nil {
+		return err
+	}
+	cmd := exec.CommandContext(ctx, "mke2fs", "-q", "-F", "-t", "ext4", "-b", "4096", "-m", "0",
+		"-N", strconv.Itoa(t.entries+32768), "-E", "lazy_journal_init=1", "--", disk.Name())
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("mke2fs: %w", err)
+	}
+	if got, err := diskSize(disk); err != nil || got != size {
+		return errors.New("mke2fs changed the requested disk size")
+	}
+	var magic [2]byte
+	if _, err := disk.ReadAt(magic[:], 1024+56); err != nil {
+		return err
+	}
+	if magic != [2]byte{0x53, 0xef} {
+		return errors.New("mke2fs did not produce an ext4 superblock")
+	}
+	stage := filepath.Dir(disk.Name())
+	archive, err := os.CreateTemp(stage, ".import-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(archive.Name())
+	defer archive.Close()
+	buf := bufio.NewWriterSize(archive, 256<<10)
+	if err := t.archive(ctx, spool, buf); err != nil {
+		return err
+	}
+	if err := buf.Flush(); err != nil {
+		return err
+	}
+	if err := spool.Close(); err != nil {
+		return err
+	}
+	_, err = convert(ctx, stage, disk.Name(), archive.Name(), false)
+	return err
+}
+
+func copyDisk(ctx context.Context, dst, src *os.File) error {
+	size, err := diskSize(src)
+	if err != nil {
+		return err
+	}
+	if reflink(dst, src) {
+		return nil
+	}
+	// Preserve holes on hosts without FICLONE (including cross-device copies).
+	if err := dst.Truncate(size); err != nil {
+		return err
+	}
+	return diskChunks(ctx, src, size, func(offset int64, data []byte) error {
+		_, err := dst.WriteAt(data, offset)
+		return err
+	})
+}
+
+func diskChunks(ctx context.Context, src *os.File, size int64, visit func(int64, []byte) error) error {
+	const chunk = 128 << 10
+	buf, zero := make([]byte, chunk), make([]byte, chunk)
+	for offset := int64(0); offset < size; {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		data, err := nextData(src, offset, size)
+		if err != nil {
+			return err
+		}
+		if data >= size {
+			break
+		}
+		offset = data / chunk * chunk
+		n := min(int64(len(buf)), size-offset)
+		if _, err := src.ReadAt(buf[:n], offset); err != nil {
+			return err
+		}
+		if !bytes.Equal(buf[:n], zero[:n]) {
+			if err := visit(offset, buf[:n]); err != nil {
+				return err
+			}
+		}
+		offset += n
+	}
+	if current, err := diskSize(src); err != nil || current != size {
+		return errors.New("disk size changed during verification")
+	}
+	return ctx.Err()
+}
+
+// Export streams a stopped, exclusively owned disk. The caller holds the
+// lifecycle lock and passes the stream to images.WriteSnapshot for repacking.
+// Journal replay is allowed only in a disposable copy of the stopped disk.
+func Export(ctx context.Context, disk string, dst io.Writer) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	info, err := os.Lstat(disk)
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return errors.New("invalid Firecracker snapshot disk")
+	}
+	src, err := os.Open(disk)
+	if err != nil {
+		return err
+	}
+	defer src.Close()
+	stage, err := os.MkdirTemp(filepath.Dir(disk), ".export-*")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(stage)
+	clone, err := os.CreateTemp(stage, ".disk-*")
+	if err != nil {
+		return err
+	}
+	defer clone.Close()
+	if err := copyDisk(ctx, clone, src); err != nil {
+		return err
+	}
+	out, err := os.CreateTemp(stage, ".tar-*")
+	if err != nil {
+		return err
+	}
+	defer out.Close()
+	if err := out.Truncate(images.MaxSnapshotBytes + 512); err != nil {
+		return err
+	}
+	n, err := convert(ctx, stage, clone.Name(), out.Name(), true)
+	if err != nil {
+		return err
+	}
+	if n > images.MaxSnapshotBytes {
+		return sandbox.ErrSnapshotTooLarge
+	}
+	if n < 1024 || n%512 != 0 {
+		return errors.New("invalid conversion archive length")
+	}
+	_, err = io.CopyN(dst, contextReader{ctx, out}, n)
+	return err
+}
+
+// The converter has no network, API socket, shared host filesystem or guest
+// agent. Only disposable files are attached. A clean VMM exit can also mean
+// a guest panic, so require the completion record written after unmount.
+func convert(ctx context.Context, stage, disk, archive string, export bool) (int64, error) {
+	mode := "import"
+	if export {
+		mode = "export"
+	}
+	result, err := os.CreateTemp(stage, ".result-*")
+	if err != nil {
+		return 0, err
+	}
+	defer os.Remove(result.Name())
+	defer result.Close()
+	if err := result.Truncate(4096); err != nil {
+		return 0, err
+	}
+	drive := func(id, name string, ro bool) map[string]any {
+		return map[string]any{"drive_id": id, "path_on_host": name, "is_read_only": ro, "is_root_device": false, "cache_type": "Writeback"}
+	}
+	config := map[string]any{
+		"boot-source":    map[string]string{"kernel_image_path": assetDir + "/kernel", "initrd_path": assetDir + "/rootfs-initramfs", "boot_args": "quiet reboot=k panic=1 pci=off opensbx." + mode},
+		"machine-config": map[string]int{"vcpu_count": 1, "mem_size_mib": 192},
+		"drives":         []map[string]any{drive("fs", disk, false), drive("tar", archive, !export), drive("result", result.Name(), false)},
+	}
+	f, err := os.CreateTemp(stage, ".vm-*")
+	if err != nil {
+		return 0, err
+	}
+	defer os.Remove(f.Name())
+	defer f.Close()
+	if err := json.NewEncoder(f).Encode(config); err != nil {
+		return 0, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+	defer cancel()
+	if err := launch(ctx, f.Name()); err != nil {
+		if ctx.Err() != nil {
+			return 0, ctx.Err()
+		}
+		return 0, fmt.Errorf("run Firecracker rootfs %s (check KVM access and rootfs-initramfs): %w", mode, err)
+	}
+	var status [64]byte
+	if _, err := result.ReadAt(status[:], 0); err != nil {
+		return 0, err
+	}
+	line, _, ok := strings.Cut(string(status[:]), "\n")
+	count, prefix := strings.CutPrefix(line, "ok ")
+	n, err := strconv.ParseInt(count, 10, 64)
+	if !ok || !prefix || err != nil || (!export && n != 0) {
+		return 0, fmt.Errorf("rootfs %s did not complete", mode)
+	}
+	return n, ctx.Err()
+}
+
+var launch = launchConverter

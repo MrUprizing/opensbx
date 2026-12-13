@@ -1,0 +1,39 @@
+#!/bin/busybox sh
+# PID 1 of an offline, single-use conversion VM. No program or library
+# from the guest filesystem is ever executed. The third disk starts empty.
+set -eu -o pipefail
+export PATH=/bin
+trap 'busybox reboot -f' EXIT
+busybox mount -t devtmpfs devtmpfs /dev
+busybox mount -t proc proc /proc
+tries=0
+while [ ! -b /dev/vda ] || [ ! -b /dev/vdb ] || [ ! -b /dev/vdc ]; do
+  tries=$((tries+1))
+  [ "$tries" -lt 100 ] || exit 1
+  busybox sleep 0.02
+done
+case " $(busybox cat /proc/cmdline) " in
+  *" opensbx.import "*)
+    busybox mount -t ext4 -o rw,nodev,nosuid,noexec /dev/vda /rootfs
+    # Prepare mount points before extraction, including for a read-only
+    # scratch image. No image-controlled paths exist at this point.
+    busybox rmdir /rootfs/lost+found
+    busybox mkdir -p /rootfs/dev /rootfs/proc /rootfs/sys /rootfs/etc
+    busybox mkdir -m 1777 /rootfs/tmp
+    busybox touch /rootfs/etc/resolv.conf
+    /bin/tar --numeric-owner --xattrs --xattrs-include=security.capability \
+      --delay-directory-restore -xpf /dev/vdb -C /rootfs
+    size=0
+    ;;
+  *" opensbx.export "*)
+    busybox mount -t ext4 -o ro,nodev,nosuid,noexec /dev/vda /rootfs
+    size=$(/bin/tar --numeric-owner --xattrs --xattrs-include=security.capability \
+      -cf - -C /rootfs . | busybox head -c 4294967808 | busybox tee /dev/vdb | busybox wc -c) ||
+      [ "$size" -gt 4294967296 ]
+    ;;
+  *) exit 1 ;;
+esac
+busybox umount /rootfs
+busybox sync
+printf 'ok %s\n' "$size" >/dev/vdc
+busybox sync
