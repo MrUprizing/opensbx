@@ -22,6 +22,7 @@ import (
 	"strings"
 
 	v1 "github.com/google/go-containerregistry/pkg/v1"
+	"golang.org/x/sync/errgroup"
 	"golang.org/x/sys/unix"
 
 	"opensbx/internal/runtimeio"
@@ -193,8 +194,12 @@ func Clone(ctx context.Context, cacheDir, ref, dest string) (v1.Config, error) {
 	if err := copyDisk(ctx, tmp, src); err != nil {
 		return zero, err
 	}
+	// No more writes: overlap the durability barrier with reading back the
+	// private clone. Join both operations before closing or publishing it.
+	synced := make(chan error, 1)
+	go func() { synced <- tmp.Sync() }()
 	got, err := seal(ctx, key, id, raw, tmp)
-	if err != nil {
+	if err := errors.Join(err, <-synced); err != nil {
 		return zero, err
 	}
 	if !hmac.Equal([]byte(proof), []byte(got)) {
@@ -202,9 +207,6 @@ func Clone(ctx context.Context, cacheDir, ref, dest string) (v1.Config, error) {
 	}
 	var cfg v1.ConfigFile
 	if err := json.Unmarshal(raw, &cfg); err != nil {
-		return zero, err
-	}
-	if err := tmp.Sync(); err != nil {
 		return zero, err
 	}
 	if err := ctx.Err(); err != nil {
@@ -330,15 +332,28 @@ func seal(ctx context.Context, key []byte, id string, config []byte, disk *os.Fi
 	}
 	mac := hmac.New(sha256.New, key)
 	fmt.Fprintf(mac, "%s:%x:%d:", id, sha256.Sum256(config), size)
-	// Size and the ordered (offset, nonzero chunk) records uniquely encode
-	// every byte, independently of the physical hole layout of the clone.
-	err = diskChunks(ctx, disk, size, func(offset int64, data []byte) error {
-		mac.Write(binary.BigEndian.AppendUint64(nil, uint64(offset)))
-		mac.Write(data)
-		return nil
-	})
-	if err != nil {
+	// Stripe consecutive chunks across four SHA-256 streams so even densely
+	// packed data near the start of a sparse disk can be verified in parallel.
+	// Lane count and digest order are part of the rootfs-v3 proof format.
+	var sums [4][]byte
+	group, work := errgroup.WithContext(ctx)
+	for lane := range sums {
+		group.Go(func() error {
+			h := sha256.New()
+			err := diskChunks(work, disk, size, int64(lane), int64(len(sums)), func(offset int64, data []byte) error {
+				h.Write(binary.BigEndian.AppendUint64(nil, uint64(offset)))
+				h.Write(data)
+				return nil
+			})
+			sums[lane] = h.Sum(nil)
+			return err
+		})
+	}
+	if err := group.Wait(); err != nil {
 		return "", err
+	}
+	for _, sum := range sums {
+		mac.Write(sum)
 	}
 	return hex.EncodeToString(mac.Sum(nil)), ctx.Err()
 }

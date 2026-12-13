@@ -22,6 +22,20 @@ const (
 	Version = "1.18.0"
 )
 
+// MachineConfig requests transparent huge pages for both jailed and conversion
+// VMs. Firecracker requires 2 MiB alignment for this hint; never round up RAM
+// or require a preallocated hugetlb pool.
+func MachineConfig(cpus int, memoryMiB int64) map[string]any {
+	cfg := map[string]any{"vcpu_count": cpus, "mem_size_mib": memoryMiB}
+	if memoryMiB%2 == 0 {
+		mode, err := os.ReadFile("/sys/kernel/mm/transparent_hugepage/enabled")
+		if err == nil && (strings.Contains(string(mode), "[madvise]") || strings.Contains(string(mode), "[always]")) {
+			cfg["huge_pages"] = "Transparent"
+		}
+	}
+	return cfg
+}
+
 func Check(ctx context.Context) (string, error) {
 	if err := runtimechoice.CheckFirecrackerHost(runtime.GOOS + "/" + runtime.GOARCH); err != nil {
 		return "", err

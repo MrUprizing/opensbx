@@ -82,7 +82,18 @@ func TestFirecrackerIntegration(t *testing.T) {
 	}
 	require.Equal(t, "a b", run(`test ! -e /isolated; test ! -e /sys/class/net/eth0; printf %s "$DEMO"`))
 	opts.Security = sandbox.SecurityOptions{Profile: "restricted"}
+	// Odd MiB sizes must boot without Firecracker's 2 MiB-aligned THP hint.
+	opts.Resources.MemoryMB = 257
 	require.Equal(t, "restricted", run(`if touch /forbidden 2>/dev/null; then exit 1; fi; touch /tmp/write; grep -Eq '^NoNewPrivs:[[:space:]]+1' /proc/self/status; printf restricted`))
+	// Verify that the guest itself terminates the VMM. Normal removal can
+	// mask a halted x86 guest by forcibly reclaiming its cgroup.
+	start = time.Now()
+	_ = shutdownGuest(ctx, host.Jail(row.NativeID)+"/guest.sock")
+	require.Eventually(t, func() bool {
+		state, err := client.backend.state(ctx, row.NativeID, row.AttemptToken)
+		return err == nil && state == "stopped"
+	}, 5*time.Second, 10*time.Millisecond)
+	t.Log("guest shutdown through VMM exit", time.Since(start))
 	require.NoError(t, app.Remove(ctx, created.ID))
 	require.NoDirExists(t, host.Jail(row.NativeID))
 	require.NoDirExists(t, "/sys/fs/cgroup/opensbx/"+row.NativeID)

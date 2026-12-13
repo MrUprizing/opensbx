@@ -59,6 +59,9 @@ func connectGuest(ctx context.Context, socket string) (*guestConn, error) {
 func configureGuest(ctx context.Context, socket string, config gp.Config) error {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
+	// The transport can reject CONNECT just before PID 1 starts listening.
+	// Retry promptly during normal boot, then back off for slow guests.
+	delay := 2 * time.Millisecond
 	for {
 		g, err := connectGuest(ctx, socket)
 		if err == nil {
@@ -69,7 +72,8 @@ func configureGuest(ctx context.Context, socket string, config gp.Config) error 
 		select {
 		case <-ctx.Done():
 			return fmt.Errorf("waiting for guest: %w (%v)", ctx.Err(), err)
-		case <-time.After(40 * time.Millisecond):
+		case <-time.After(delay):
+			delay = min(2*delay, 40*time.Millisecond)
 		}
 	}
 }
