@@ -6,15 +6,30 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"runtime"
 	"strings"
 )
+
+// CheckFirecrackerHost applies the same host requirements to startup and doctor.
+func CheckFirecrackerHost(platform string) error {
+	if platform != "linux/amd64" && platform != "linux/arm64" {
+		return fmt.Errorf("runtime Firecracker requires Linux on amd64 or arm64 (host: %s)", platform)
+	}
+	return nil
+}
 
 // Select keeps terminal detection and input injectable. EOF selects Docker;
 // cancellation aborts startup. Noninteractive processes never read input.
 func Select(ctx context.Context, explicit, goos string, tty bool, in io.Reader, out io.Writer) (string, error) {
 	if explicit != "" {
-		if explicit != "docker" && explicit != "container" {
-			return "", fmt.Errorf("invalid runtime %q: choose docker or container", explicit)
+		switch explicit {
+		case "docker", "container":
+		case "firecracker":
+			if err := CheckFirecrackerHost(goos + "/" + runtime.GOARCH); err != nil {
+				return "", err
+			}
+		default:
+			return "", fmt.Errorf("invalid runtime %q: choose docker, container or firecracker", explicit)
 		}
 		return explicit, nil
 	}
