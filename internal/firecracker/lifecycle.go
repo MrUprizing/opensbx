@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"golang.org/x/sys/unix"
 	"opensbx/internal/database"
 	"opensbx/internal/firecracker/host"
 	"opensbx/internal/runtimeio"
@@ -67,15 +68,16 @@ func (c *Client) Create(ctx context.Context, req runtimeio.CreateSandboxRequest)
 		}
 	}()
 	m := &instance{Request: r, Image: req.Image, BootOperation: op.ID}
-	config, err := c.clone(ctx, filepath.Join(c.dir, "rootfs"), req.Image, c.disk(id), func(staged string) error {
+	disk, err := c.clone(ctx, filepath.Join(c.dir, "rootfs"), req.Image, c.disk(id), func(staged *os.File) error {
 		return c.backend.start(ctx, m, staged, true)
 	})
 	if err != nil {
 		return result, err
 	}
-	m.Guest.Env = append(config.Env, req.Env...)
-	m.Guest.WorkingDir, m.Guest.User, m.Guest.Security = config.WorkingDir, config.User, req.Security
-	if err = c.finishBoot(ctx, m, c.disk(id)); err != nil {
+	defer disk.File.Close()
+	m.Guest.Env = append(disk.Config.Env, req.Env...)
+	m.Guest.WorkingDir, m.Guest.User, m.Guest.Security = disk.Config.WorkingDir, disk.Config.User, req.Security
+	if err = c.finishBoot(ctx, m, disk.File); err != nil {
 		return result, err
 	}
 	row := database.Sandbox{ID: op.PublicID, Name: op.PublicID, NativeID: id, AttemptToken: r.Token, RuntimeKind: kind,
@@ -95,7 +97,7 @@ func (c *Client) Create(ctx context.Context, req runtimeio.CreateSandboxRequest)
 	return runtimeio.CreateSandboxResponse{ID: id, Name: id, Ports: req.Ports}, nil
 }
 
-func (c *Client) finishBoot(ctx context.Context, m *instance, newDisk string) error {
+func (c *Client) finishBoot(ctx context.Context, m *instance, newDisk *os.File) error {
 	id := m.Request.ID
 	if err := c.backend.configure(ctx, m, newDisk); err != nil {
 		return err
@@ -176,10 +178,15 @@ func (c *Client) start(ctx context.Context, id, action string) (result runtimeio
 	}
 	c.changed(id)
 	m.BootOperation = op.ID
-	if err = c.backend.start(ctx, m, c.disk(id), false); err != nil {
+	disk, err := os.OpenFile(c.disk(id), os.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
+	if err != nil {
 		return result, err
 	}
-	if err = c.finishBoot(ctx, m, ""); err != nil {
+	defer disk.Close()
+	if err = c.backend.start(ctx, m, disk, false); err != nil {
+		return result, err
+	}
+	if err = c.finishBoot(ctx, m, nil); err != nil {
 		return result, err
 	}
 	if err = c.repo.CompleteOperation(*op, m.Ports, &deadline); err != nil {

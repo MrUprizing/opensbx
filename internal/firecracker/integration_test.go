@@ -9,15 +9,16 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
-	v1 "github.com/google/go-containerregistry/pkg/v1"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/sys/unix"
 	"opensbx/internal/database"
 	"opensbx/internal/firecracker/host"
+	"opensbx/internal/firecracker/rootfs"
 	"opensbx/internal/images"
 	"opensbx/internal/runtimeio"
 	"opensbx/internal/sandbox"
@@ -61,6 +62,7 @@ func TestFirecrackerIntegration(t *testing.T) {
 		}
 	}()
 	require.FileExists(t, client.disk(row.NativeID))
+	checkDiskAccess(t, client, row.NativeID, false)
 	require.NoError(t, app.WriteFile(ctx, created.ID, "/isolated", "retained"))
 	require.NoError(t, app.Pause(ctx, created.ID))
 	require.NoError(t, app.Resume(ctx, created.ID))
@@ -68,6 +70,7 @@ func TestFirecrackerIntegration(t *testing.T) {
 	_, err = app.Restart(ctx, created.ID)
 	require.NoError(t, err)
 	t.Log("restart", time.Since(start))
+	checkDiskAccess(t, client, row.NativeID, false)
 	data, err := app.ReadFile(ctx, created.ID, "/isolated")
 	require.NoError(t, err)
 	require.Equal(t, "retained", data)
@@ -80,8 +83,23 @@ func TestFirecrackerIntegration(t *testing.T) {
 		t.Log("cached boot, command and teardown", time.Since(start), out.String())
 		return out.String()
 	}
-	require.Equal(t, "a b", run(`test ! -e /isolated; test ! -e /sys/class/net/eth0; printf %s "$DEMO"`))
+	require.Equal(t, "a b", run(`test ! -e /isolated; test ! -e /sys/class/net/eth0; grep -Eq '^Seccomp:[[:space:]]+2$' /proc/self/status; printf %s "$DEMO"`))
 	opts.Security = sandbox.SecurityOptions{Profile: "restricted"}
+	restricted, err := app.Create(ctx, opts)
+	require.NoError(t, err)
+	defer func() {
+		if t.Failed() {
+			_ = app.Remove(context.Background(), restricted.ID)
+		}
+	}()
+	ro, err := repo.FindByID(string(restricted.ID))
+	require.NoError(t, err)
+	require.NotNil(t, ro)
+	checkDiskAccess(t, client, ro.NativeID, true)
+	_, err = app.Restart(ctx, restricted.ID)
+	require.NoError(t, err)
+	checkDiskAccess(t, client, ro.NativeID, true)
+	require.NoError(t, app.Remove(ctx, restricted.ID))
 	// Odd MiB sizes must boot without Firecracker's 2 MiB-aligned THP hint.
 	opts.Resources.MemoryMB = 257
 	require.Equal(t, "restricted", run(`if touch /forbidden 2>/dev/null; then exit 1; fi; touch /tmp/write; grep -Eq '^NoNewPrivs:[[:space:]]+1' /proc/self/status; printf restricted`))
@@ -108,6 +126,29 @@ func TestFirecrackerIntegration(t *testing.T) {
 	require.Empty(t, entries)
 }
 
+func checkDiskAccess(t *testing.T, client *Client, id string, readOnly bool) {
+	t.Helper()
+	path := client.disk(id)
+	info, err := os.Stat(path)
+	require.NoError(t, err)
+	mounted, err := os.Stat(host.Jail(id) + "/disk")
+	require.NoError(t, err)
+	require.True(t, os.SameFile(info, mounted))
+	var fs unix.Statfs_t
+	require.NoError(t, unix.Statfs(host.Jail(id)+"/disk", &fs))
+	require.Equal(t, readOnly, fs.Flags&unix.ST_RDONLY != 0)
+	acl, err := exec.Command("getfacl", "-ncp", path).Output()
+	require.NoError(t, err)
+	perm := "rw-"
+	if readOnly {
+		perm = "r--"
+	}
+	uid := (host.Request{ID: id}).UID()
+	require.Contains(t, string(acl), "user:"+strconv.Itoa(uid)+":"+perm+"\n")
+	require.Contains(t, string(acl), "group::---\n")
+	require.Contains(t, string(acl), "other::---\n")
+}
+
 // Exercise the launcher and the agent independently of the registry and OCI
 // formatter. The only input to mke2fs here is the host's trusted busybox-static.
 func TestFirecrackerOfflineBoot(t *testing.T) {
@@ -124,20 +165,22 @@ func TestFirecrackerOfflineBoot(t *testing.T) {
 			Path string `json:"path_on_host"`
 		} `json:"drives"`
 	}
-	client.clone = func(_ context.Context, _, _, disk string, prepare func(string) error) (v1.Config, error) {
+	client.clone = func(_ context.Context, _, _, disk string, prepare func(*os.File) error) (rootfs.Disk, error) {
 		failedID = filepath.Base(filepath.Dir(disk))
 		staged := disk + ".test"
-		if err := os.WriteFile(staged, nil, 0600); err != nil {
-			return v1.Config{}, err
+		f, err := os.OpenFile(staged, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600)
+		if err != nil {
+			return rootfs.Disk{}, err
 		}
-		if err := prepare(staged); err != nil {
-			return v1.Config{}, err
+		defer f.Close()
+		if err := prepare(f); err != nil {
+			return rootfs.Disk{}, err
 		}
 		_, aclErr = unix.Getxattr(staged, "system.posix_acl_access", nil)
 		if err := api(ctx, host.Jail(failedID)+"/api.sock", "GET", "/vm/config", "", &config); err != nil {
-			return v1.Config{}, err
+			return rootfs.Disk{}, err
 		}
-		return v1.Config{}, io.ErrUnexpectedEOF
+		return rootfs.Disk{}, io.ErrUnexpectedEOF
 	}
 	_, err := client.Create(ctx, testRequest())
 	require.ErrorIs(t, err, io.ErrUnexpectedEOF)
@@ -149,7 +192,7 @@ func TestFirecrackerOfflineBoot(t *testing.T) {
 	require.NoDirExists(t, "/sys/fs/cgroup/opensbx/"+failedID)
 	require.NoDirExists(t, "/run/opensbx-fcnet/"+failedID)
 
-	client.clone = func(ctx context.Context, _, _, disk string, prepare func(string) error) (v1.Config, error) {
+	client.clone = func(ctx context.Context, _, _, disk string, prepare func(*os.File) error) (rootfs.Disk, error) {
 		dir := t.TempDir()
 		for _, sub := range []string{"dev", "proc", "sys", "etc", "tmp", "bin"} {
 			require.NoError(t, os.Mkdir(filepath.Join(dir, sub), 0755))
@@ -162,7 +205,7 @@ func TestFirecrackerOfflineBoot(t *testing.T) {
 		require.NoError(t, os.WriteFile(disk, nil, 0600))
 		require.NoError(t, os.Truncate(disk, 128<<20))
 		require.NoError(t, exec.CommandContext(ctx, "mke2fs", "-q", "-F", "-t", "ext4", "-d", dir, disk).Run())
-		return v1.Config{}, prepare(disk)
+		return testDisk(disk, prepare)
 	}
 	req := testRequest()
 	req.Ports = []string{"8080/tcp", "8080/udp"}

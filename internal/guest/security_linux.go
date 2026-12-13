@@ -92,3 +92,20 @@ func blockVsock() error {
 	}
 	return nil
 }
+
+// Exercise the installed filter on the actual workload thread, after the same
+// credential changes used for exec. Never connect to a peer or create a ring.
+func verifyWorkloadFilter() error {
+	fd, err := unix.Socket(unix.AF_VSOCK, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
+	if err == nil {
+		unix.Close(fd)
+	}
+	if !errors.Is(err, unix.EPERM) {
+		return errors.New("workload vsock filter not enforced")
+	}
+	// Invalid arguments would fail with EINVAL/EFAULT without the filter.
+	if _, _, errno := unix.Syscall(unix.SYS_IO_URING_SETUP, 0, 0, 0); errno != unix.EPERM {
+		return errors.New("workload io_uring filter not enforced")
+	}
+	return nil
+}

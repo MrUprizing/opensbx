@@ -232,7 +232,7 @@ func runPayload() error {
 		return err
 	}
 	if p.Request.Kind == "probe" {
-		return nil
+		return verifyWorkloadFilter()
 	}
 	if p.Config.WorkingDir != "" {
 		if err := os.Chdir(p.Config.WorkingDir); err != nil {

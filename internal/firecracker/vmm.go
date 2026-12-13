@@ -21,7 +21,7 @@ import (
 
 type vmm struct{}
 
-func (vmm) start(ctx context.Context, m *instance, disk string, preparing bool) error {
+func (vmm) start(ctx context.Context, m *instance, disk *os.File, preparing bool) error {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	action := "launch"
@@ -37,20 +37,15 @@ func (vmm) start(ctx context.Context, m *instance, disk string, preparing bool) 
 	return nil
 }
 
-func (vmm) configure(ctx context.Context, m *instance, newDisk string) error {
+func (vmm) configure(ctx context.Context, m *instance, newDisk *os.File) error {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	if newDisk != "" {
-		f, err := os.Open(newDisk)
-		if err != nil {
-			return err
-		}
-		defer f.Close()
-		if err := host.GrantDisk(ctx, m.Request, f); err != nil {
+	if newDisk != nil {
+		if err := host.GrantDisk(ctx, m.Request, newDisk); err != nil {
 			return err
 		}
 	}
-	if err := configureGuest(ctx, host.Jail(m.Request.ID), m.Guest, newDisk != ""); err != nil {
+	if err := configureGuest(ctx, host.Jail(m.Request.ID), m.Guest, newDisk != nil); err != nil {
 		return fmt.Errorf("guest initialization: %w", err)
 	}
 	return nil
@@ -130,6 +125,6 @@ func (v vmm) remove(ctx context.Context, id, token string) error {
 			time.Sleep(10 * time.Millisecond)
 		}
 	}
-	_, err := host.Run(ctx, "remove", host.Request{ID: id, Token: token}, "")
+	_, err := host.Run(ctx, "remove", host.Request{ID: id, Token: token}, nil)
 	return err
 }

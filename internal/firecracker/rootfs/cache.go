@@ -150,11 +150,17 @@ func (s *source) build(ctx context.Context, cacheDir string, key []byte) (string
 	return s.key + "." + proof, nil
 }
 
+// Disk retains the authenticated inode until the caller finishes attaching it.
+type Disk struct {
+	File   *os.File
+	Config v1.Config
+}
+
 // Clone publishes a verified private disk without replacing an existing path.
 // While the disk is staged, prepare may pin its inode but must boot with a
-// separate empty drive. Both operations finish before publication or rollback.
-func Clone(ctx context.Context, cacheDir, ref, dest string, prepare func(string) error) (v1.Config, error) {
-	var zero v1.Config
+// separate empty drive. The caller must close File on success.
+func Clone(ctx context.Context, cacheDir, ref, dest string, prepare func(*os.File) error) (Disk, error) {
+	var zero Disk
 	if err := ctx.Err(); err != nil {
 		return zero, err
 	}
@@ -190,10 +196,15 @@ func Clone(ctx context.Context, cacheDir, ref, dest string, prepare func(string)
 	if err != nil {
 		return zero, err
 	}
-	defer os.Remove(tmp.Name())
-	defer tmp.Close()
+	published := false
+	defer func() {
+		if !published {
+			tmp.Close()
+			os.Remove(tmp.Name())
+		}
+	}()
 	var group errgroup.Group
-	group.Go(func() error { return prepare(tmp.Name()) })
+	group.Go(func() error { return prepare(tmp) })
 	group.Go(func() error { return verifyCopy(ctx, tmp, src, key, id, raw, proof) })
 	if err := group.Wait(); err != nil {
 		return zero, err
@@ -210,7 +221,16 @@ func Clone(ctx context.Context, cacheDir, ref, dest string, prepare func(string)
 	if err := unix.Renameat2(unix.AT_FDCWD, tmp.Name(), unix.AT_FDCWD, dest, unix.RENAME_NOREPLACE); err != nil {
 		return zero, err
 	}
-	return cfg.Config, nil
+	verified, err := tmp.Stat()
+	if err != nil {
+		return zero, err
+	}
+	current, err := os.Lstat(dest)
+	if err != nil || !os.SameFile(verified, current) {
+		return zero, errors.New("published Firecracker disk identity changed")
+	}
+	published = true
+	return Disk{File: tmp, Config: cfg.Config}, nil
 }
 
 func verifyCopy(ctx context.Context, tmp, src *os.File, key []byte, id string, raw []byte, proof string) error {

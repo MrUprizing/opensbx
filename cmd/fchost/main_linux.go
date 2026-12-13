@@ -1,4 +1,4 @@
-// Command fchost runs one privileged operation for an OpenSBX operator.
+// Command fchost runs a privileged jail operation or an unprivileged converter.
 // Install a root-owned build; never install it setuid.
 package main
 
@@ -27,7 +27,10 @@ func main() {
 }
 
 func run() error {
-	if os.Geteuid() != 0 || len(os.Args) != 3 {
+	if len(os.Args) == 3 && os.Args[1] == "convert" {
+		return convert(os.Args[2])
+	}
+	if os.Geteuid() != 0 || len(os.Args) != 2 {
 		return errors.New("expected privileged launcher operation")
 	}
 	owner, err := strconv.Atoi(os.Getenv("SUDO_UID"))
@@ -45,9 +48,13 @@ func run() error {
 		return err
 	}
 	unix.Umask(0022)
-	var req host.Request
-	if err := json.Unmarshal([]byte(os.Args[2]), &req); err != nil {
+	if err := probe.CheckJailBase(host.Base); err != nil {
 		return err
+	}
+	if os.Args[1] != "remove" {
+		if err := probe.CheckKit(); err != nil {
+			return err
+		}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 	defer cancel()
@@ -56,6 +63,9 @@ func run() error {
 		return fmt.Errorf("cgroup v2 required: %w", err)
 	}
 	if os.Args[1] == "check" {
+		if _, err := probe.LandlockABI(); err != nil {
+			return err
+		}
 		f, err := os.OpenFile("/dev/kvm", os.O_RDWR, 0)
 		if err != nil {
 			return err
@@ -65,6 +75,13 @@ func run() error {
 			return fmt.Errorf("KVM API version %d: %v", v, err)
 		}
 		return json.NewEncoder(os.Stdout).Encode(result)
+	}
+	req, disk, err := host.Receive(0, os.Args[1] == "launch" || os.Args[1] == "prepare")
+	if err != nil {
+		return err
+	}
+	if disk != nil {
+		defer disk.Close()
 	}
 	if !host.ValidID(req.ID) || !host.ValidID(req.Token) {
 		return errors.New("invalid jail identity")
@@ -83,7 +100,7 @@ func run() error {
 		if err := req.Validate(); err != nil {
 			return err
 		}
-		result, err = launch(ctx, req, owner, os.Args[1] == "prepare")
+		result, err = launch(ctx, req, owner, os.Args[1] == "prepare", disk)
 	case "remove":
 		err = remove(ctx, req, owner)
 	default:
@@ -95,13 +112,20 @@ func run() error {
 	return json.NewEncoder(os.Stdout).Encode(result)
 }
 
-func launch(ctx context.Context, r host.Request, owner int, preparing bool) (fcnet.Config, error) {
+func launch(ctx context.Context, r host.Request, owner int, preparing bool, disk *os.File) (fcnet.Config, error) {
 	var network fcnet.Config
 	var st unix.Stat_t
-	if err := unix.Fstat(0, &st); err != nil {
+	if err := unix.Fstat(int(disk.Fd()), &st); err != nil {
 		return network, err
 	}
-	if st.Mode&unix.S_IFMT != unix.S_IFREG || int(st.Uid) != owner || st.Nlink != 1 || (!preparing && st.Size < 4096) || st.Mode&0111 != 0 {
+	mode := uint32(0600)
+	if !preparing {
+		mode = 0660 // ACL mask for the VMM
+		if r.ReadOnly {
+			mode = 0640
+		}
+	}
+	if st.Mode&unix.S_IFMT != unix.S_IFREG || int(st.Uid) != owner || st.Nlink != 1 || (!preparing && st.Size < 4096) || st.Mode&07777 != mode {
 		return network, errors.New("expected private disk owned by operator")
 	}
 	dir := host.Base + "/firecracker/" + r.ID
@@ -136,8 +160,13 @@ func launch(ctx context.Context, r host.Request, owner int, preparing bool) (fcn
 	if err := os.WriteFile(root+"/disk", nil, 0600); err != nil {
 		return network, err
 	}
-	if err := unix.Mount("/proc/self/fd/0", root+"/disk", "", unix.MS_BIND, ""); err != nil {
+	if err := unix.Mount(fmt.Sprintf("/proc/self/fd/%d", disk.Fd()), root+"/disk", "", unix.MS_BIND, ""); err != nil {
 		return network, err
+	}
+	if r.ReadOnly {
+		if err := unix.Mount("", root+"/disk", "", unix.MS_BIND|unix.MS_REMOUNT|unix.MS_RDONLY|unix.MS_NODEV|unix.MS_NOSUID|unix.MS_NOEXEC, ""); err != nil {
+			return network, err
+		}
 	}
 	// During creation the private disk may still be copying. Only expose a
 	// separate zero-capacity drive until the daemon authenticates the clone.

@@ -76,7 +76,7 @@ func snapshot(t *testing.T) (sandbox.Image, []byte) {
 	return img, b
 }
 
-func noBoot(string) error { return nil }
+func noBoot(*os.File) error { return nil }
 
 func TestMaterializeAndCloneBindSourceAndPrivateBytes(t *testing.T) {
 	formatter := tool(t, "mke2fs", fakeFormatter)
@@ -102,23 +102,34 @@ func TestMaterializeAndCloneBindSourceAndPrivateBytes(t *testing.T) {
 	require.ErrorIs(t, err, sandbox.ErrUnsupported)
 
 	dest := filepath.Join(t.TempDir(), "private.ext4")
-	_, err = Clone(ctx, dir, ref, dest, func(string) error { return io.ErrClosedPipe })
+	_, err = Clone(ctx, dir, ref, dest, func(*os.File) error { return io.ErrClosedPipe })
 	require.ErrorIs(t, err, io.ErrClosedPipe)
 	require.NoFileExists(t, dest)
 	entries, err := os.ReadDir(filepath.Dir(dest))
 	require.NoError(t, err)
 	require.Empty(t, entries)
-	var pinned os.FileInfo
-	cfg, err := Clone(ctx, dir, ref, dest, func(path string) error {
-		var statErr error
-		pinned, statErr = os.Stat(path)
-		return statErr
+	_, err = Clone(ctx, dir, ref, dest, func(f *os.File) error {
+		if err := os.Rename(f.Name(), f.Name()+".moved"); err != nil {
+			return err
+		}
+		return os.WriteFile(f.Name(), []byte("replacement"), 0600)
+	})
+	require.ErrorContains(t, err, "identity changed")
+	require.NoError(t, os.Remove(dest))
+	var pinned *os.File
+	clone, err := Clone(ctx, dir, ref, dest, func(f *os.File) error {
+		pinned = f
+		return nil
 	})
 	require.NoError(t, err)
-	require.Equal(t, []string{"/hello"}, cfg.Cmd)
+	require.Same(t, pinned, clone.File)
+	require.Equal(t, []string{"/hello"}, clone.Config.Cmd)
+	verified, err := clone.File.Stat()
+	require.NoError(t, err)
+	require.NoError(t, clone.File.Close())
 	info, err := os.Stat(dest)
 	require.NoError(t, err)
-	require.True(t, os.SameFile(pinned, info), "the jail must pin the inode that passed verification")
+	require.True(t, os.SameFile(verified, info), "the jail must pin the inode that passed verification")
 	require.Equal(t, os.FileMode(0600), info.Mode().Perm())
 	require.NoError(t, os.WriteFile(dest, []byte("private mutation"), 0600))
 	again, err := Materialize(ctx, dir, img)
@@ -312,8 +323,9 @@ func TestLinuxFormatter(t *testing.T) {
 	t.Logf("hit=%s", time.Since(start))
 	start = time.Now()
 	dest := filepath.Join(t.TempDir(), "test.ext4")
-	_, err = Clone(t.Context(), dir, ref, dest, noBoot)
+	clone, err := Clone(t.Context(), dir, ref, dest, noBoot)
 	require.NoError(t, err)
+	require.NoError(t, clone.File.Close())
 	t.Logf("clone=%s", time.Since(start))
 	out, err := exec.CommandContext(t.Context(), "debugfs", "-R", "cat /hello", dest).Output()
 	require.NoError(t, err)
@@ -351,8 +363,9 @@ func TestLinuxFormatter(t *testing.T) {
 	ref, err = Materialize(t.Context(), dir, restored)
 	require.NoError(t, err)
 	dest = filepath.Join(t.TempDir(), "restored.ext4")
-	_, err = Clone(t.Context(), dir, ref, dest, noBoot)
+	clone, err = Clone(t.Context(), dir, ref, dest, noBoot)
 	require.NoError(t, err)
+	require.NoError(t, clone.File.Close())
 	out, err = exec.CommandContext(t.Context(), "debugfs", "-R", "cat /hello", dest).Output()
 	require.NoError(t, err)
 	require.Equal(t, strings.Repeat("x", 47), string(out))

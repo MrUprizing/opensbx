@@ -15,6 +15,7 @@ import (
 	v1 "github.com/google/go-containerregistry/pkg/v1"
 	"github.com/stretchr/testify/require"
 	"opensbx/internal/database"
+	"opensbx/internal/firecracker/rootfs"
 	"opensbx/internal/runtimeio"
 	"opensbx/internal/sandbox"
 )
@@ -28,7 +29,7 @@ type testMachine struct {
 	bootError, removeError error
 }
 
-func (v *testMachine) start(_ context.Context, m *instance, _ string, _ bool) error {
+func (v *testMachine) start(_ context.Context, m *instance, _ *os.File, _ bool) error {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	v.starts++
@@ -43,7 +44,7 @@ func (v *testMachine) start(_ context.Context, m *instance, _ string, _ bool) er
 	}
 	return nil
 }
-func (v *testMachine) configure(_ context.Context, _ *instance, _ string) error {
+func (v *testMachine) configure(_ context.Context, _ *instance, _ *os.File) error {
 	return v.bootError
 }
 func (v *testMachine) state(_ context.Context, id, token string) (string, error) {
@@ -93,14 +94,28 @@ func testClient(t *testing.T) (*Client, *testMachine) {
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, sql.Close()) })
 	v := &testMachine{tokens: map[string]string{}, states: map[string]string{}}
-	c := newClient(database.NewRepository(db), dir, v, func(_ context.Context, _, _, disk string, prepare func(string) error) (v1.Config, error) {
+	c := newClient(database.NewRepository(db), dir, v, func(_ context.Context, _, _, disk string, prepare func(*os.File) error) (rootfs.Disk, error) {
 		if err := os.WriteFile(disk, []byte("private disk"), 0600); err != nil {
-			return v1.Config{}, err
+			return rootfs.Disk{}, err
 		}
-		return v1.Config{WorkingDir: "/work", User: "1000"}, prepare(disk)
+		d, err := testDisk(disk, prepare)
+		d.Config = v1.Config{WorkingDir: "/work", User: "1000"}
+		return d, err
 	})
 	t.Cleanup(func() { c.Shutdown(context.Background()) })
 	return c, v
+}
+
+func testDisk(path string, prepare func(*os.File) error) (rootfs.Disk, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return rootfs.Disk{}, err
+	}
+	if err := prepare(f); err != nil {
+		f.Close()
+		return rootfs.Disk{}, err
+	}
+	return rootfs.Disk{File: f}, nil
 }
 
 func testRequest() runtimeio.CreateSandboxRequest {
