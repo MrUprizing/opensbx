@@ -60,6 +60,7 @@ type harness struct {
 	logs                                              []*lockedLog
 	http                                              *http.Client
 	owned                                             map[string]string // public -> native, retained after API deletion
+	jailTokens                                        map[string]string
 	cache                                             string
 	snapshotCaches                                    map[string]bool
 	baseline                                          map[string]bool
@@ -71,7 +72,7 @@ func newHarness(t *testing.T) *harness {
 	if runtimeName == "" {
 		runtimeName = "docker"
 	}
-	require.Contains(t, []string{"docker", "container"}, runtimeName)
+	require.Contains(t, []string{"docker", "container", "firecracker"}, runtimeName)
 	base := t.TempDir()
 	bin := strings.TrimSpace(os.Getenv("OPENSBX_E2E_BINARY"))
 	h := &harness{root: filepath.Join(base, "state"), bin: bin, runtime: runtimeName,

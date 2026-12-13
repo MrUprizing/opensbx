@@ -34,7 +34,8 @@ opensbx start
 ```
 
 The server starts in the background and binds to `127.0.0.1:18089` by default.
-Use `opensbx start -runtime container` to select Apple Container, or `-addr` to
+Use `opensbx start -runtime container` to select Apple Container,
+`opensbx start --runtime firecracker` on a [prepared KVM host](firecracker.md), or `-addr` to
 change the address. Stop the server with `opensbx stop`. See [runtime setup](runtimes.md).
 The server binds to loopback only. API, MCP, Swagger and sandbox app URLs share this listener.
 
@@ -78,10 +79,10 @@ With a prepared image, choose the controls at creation. Inspect the policy with
 # No external network or published ports; keep the usual writable root.
 opensbx create node:22 --network none
 
-# Docker with task limits: all restricted controls, tightened to 64 tasks.
+# Firecracker or Docker with task limits: restricted, tightened to 64 tasks.
 opensbx create node:22 --profile restricted --pids-limit 64
 
-# Individual controls supported by Docker and Apple Container.
+# Individual controls supported across runtimes.
 opensbx create node:22 --network none --read-only --drop-all-capabilities
 ```
 
@@ -208,7 +209,7 @@ counts, mode and last use. All warm commands support `--json`.
 
 With `--prewarm`, the daemon starts with one spare per recent image. After a
 burst of overlapping creations it can prepare up to **four spares per image
-on Docker** or **two on Apple Container** for the next burst. A smaller burst
+on Docker** or **two on Apple Container or Firecracker** for the next burst. A smaller burst
 reduces the target by at most one. For example, four simultaneous Docker
 requests can raise the target to four; a later isolated request brings it
 down to three. Learned counts reset on restart.
@@ -225,10 +226,10 @@ automatic image when necessary. Targets do not expire with inactivity.
 | --- | ---: | --- |
 | Docker with `runc` and CPU, memory and swap limits | 3 | 0.25 CPU and 256 MiB. OpenSBX raises the limits and verifies them before assignment. Requests below either minimum use normal creation. |
 | Other Docker configurations | 3 | Only the default 1 CPU and 1 GiB size is eligible. |
-| Apple Container | 1 | The last successful eligible size for the image. A different size uses normal creation and replaces the reserve for next time. |
+| Apple Container or Firecracker | 1 | The last successful eligible size for the image. A different size uses normal creation and replaces the reserve for next time. |
 
 For example, `opensbx run node:22-alpine --cpus 2 --memory 2GiB -- node --version`
-can use a smaller Docker reserve. On Apple Container, a new manual target starts
+can use a smaller Docker reserve. On Apple Container or Firecracker, a new manual target starts
 at 1 CPU and 1 GiB unless there is already a target for the image. Changing the
 size preserves the requested manual count.
 
@@ -370,7 +371,8 @@ also use direct execution. Shell-created variables not explicitly configured are
 not a byte-for-byte environment snapshot guarantee. No external guest utilities
 or host-native helpers are installed or required.
 
-Apple retains its existing guest identity handshake. Both runtimes' `/proc`
+Firecracker's agent captures a guest pidfd and verifies the process start time
+before signaling. Apple retains its guest identity handshake. Docker and Apple's `/proc`
 start-time checks narrow but do not eliminate the guest-local check-to-kill/PID-reuse
 race; they are not a host isolation guarantee. After refusal/failure, inspect/wait
 explicitly or choose a sandbox lifecycle action deliberately, never as an automatic
@@ -404,9 +406,9 @@ Logs default to a snapshot; `--follow/-f` consumes retained NDJSON records.
 `--json --follow` is rejected (use a JSON snapshot or raw follow). Logs exist only
 while the current server retains them; history surviving a restart does not imply
 old logs remain available. Retention is bounded **per command, per stream**:
-Docker retains a **1 MiB tail each of stdout and stderr**, and Apple a **256 KiB
+Docker retains a **1 MiB tail each of stdout and stderr**, and Apple and Firecracker a **256 KiB
 tail each**. Docker normally evicts completed in-memory commands after five minutes;
-Apple retains up to 128 tracked commands and can evict completed ones to make room.
+Apple and Firecracker retain up to 128 tracked commands and can evict completed ones to make room.
 Snapshot endpoints return only these bounded tails, not a promise of complete
 history; an overwritten tail can begin inside a multibyte character.
 
@@ -536,7 +538,7 @@ blobs. Pull is always explicit; create never downloads or starts a runtime.
 | `OPENSBX_DATA_DIR` / `-data-dir` | `~/.local/share/opensbx` | Image catalog and runtime state |
 | `LOG_FILE` / `-log-file` | `opensbx.log` | Server log file |
 | `API_KEY` | automatic | Override the generated management token on the daemon and CLI |
-| `-runtime` | Docker | `docker` or `container` (Apple) |
+| `-runtime` | Docker | `docker`, `container` (Apple) or `firecracker` (Linux KVM) |
 | `--isolation` | `default` | `gvisor` requires Docker with `runsc` registered; guest writes may disappear on stop |
 | `--minimum-profile` | `compatible` | `restricted` requires every existing and new sandbox to meet that profile |
 

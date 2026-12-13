@@ -9,6 +9,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -35,10 +37,18 @@ func (h *harness) preflight(t *testing.T) {
 		h.platform = strings.TrimSpace(string(b))
 		h.platform = strings.ReplaceAll(h.platform, "aarch64", "arm64")
 		h.platform = strings.ReplaceAll(h.platform, "x86_64", "amd64")
-	} else {
+	} else if h.runtime == "container" {
 		b, err := h.native("system", "status")
 		require.NoError(t, err, "Apple container must already be running: %s", b)
 		h.platform = "linux/arm64"
+	} else {
+		require.Equal(t, "linux", runtime.GOOS, "Firecracker E2E requires Linux")
+		require.Contains(t, []string{"amd64", "arm64"}, runtime.GOARCH, "Firecracker E2E requires Linux amd64 or arm64")
+		binary := "/usr/local/lib/opensbx/firecracker/firecracker"
+		info, err := os.Stat(binary)
+		require.NoError(t, err, "Firecracker binary from the prepared host")
+		require.True(t, info.Mode().IsRegular() && info.Mode().Perm()&0111 != 0, "Firecracker binary must be executable")
+		h.platform = "linux/" + runtime.GOARCH
 	}
 	require.Contains(t, []string{"linux/amd64", "linux/arm64"}, h.platform)
 	var err error
@@ -56,7 +66,7 @@ func (h *harness) imageRefs() (map[string]bool, error) {
 		for _, ref := range strings.Fields(string(b)) {
 			refs[ref] = true
 		}
-	} else {
+	} else if h.runtime == "container" {
 		b, err := h.native("image", "list", "--format", "json")
 		if err != nil {
 			return nil, fmt.Errorf("list Apple image refs: %w: %s", err, b)
@@ -89,7 +99,7 @@ func (h *harness) inventory() (map[string]string, error) {
 			}
 			states[fields[0]] = fields[1]
 		}
-	} else {
+	} else if h.runtime == "container" {
 		b, err := h.native("list", "--all", "--format", "json")
 		if err != nil {
 			return nil, fmt.Errorf("Apple inventory: %w: %s", err, b)
@@ -106,6 +116,26 @@ func (h *harness) inventory() (map[string]string, error) {
 				return nil, fmt.Errorf("invalid Apple inventory entry")
 			}
 			states[entry.Configuration.ID] = entry.Status.State
+		}
+	} else {
+		instances := filepath.Join(h.data, "runtimes", "firecracker", "instances")
+		entries, err := os.ReadDir(instances)
+		if err != nil && !os.IsNotExist(err) {
+			return nil, fmt.Errorf("Firecracker instance inventory: %w", err)
+		}
+		for _, entry := range entries {
+			if entry.IsDir() {
+				// Independently check whether the jailer's per-VM cgroup has
+				// processes, even when the management daemon is down.
+				states[entry.Name()] = "stopped"
+				data, err := os.ReadFile(filepath.Join("/sys/fs/cgroup/opensbx", entry.Name(), "cgroup.events"))
+				if err != nil && !os.IsNotExist(err) {
+					return nil, err
+				}
+				if strings.Contains(string(data), "populated 1") {
+					states[entry.Name()] = "running"
+				}
+			}
 		}
 	}
 	return states, nil
@@ -143,6 +173,25 @@ func (h *harness) captureOwnership() error {
 		if !strings.HasPrefix(row.ID, "sbx-") || row.NativeID == "" {
 			return fmt.Errorf("invalid identity in isolated database: %q", row.ID)
 		}
+		if h.runtime == "firecracker" {
+			if matched, _ := regexp.MatchString(`^[0-9a-f]{32}$`, row.NativeID); !matched {
+				return fmt.Errorf("invalid Firecracker native identity %q", row.NativeID)
+			}
+			if h.jailTokens == nil {
+				h.jailTokens = make(map[string]string)
+			}
+			h.jailTokens[row.NativeID] = row.AttemptToken
+			cache := filepath.Join(h.data, "runtimes", "firecracker", "rootfs")
+			if info, err := os.Stat(cache); err != nil || !info.IsDir() {
+				return fmt.Errorf("Firecracker rootfs cache is missing: %v", err)
+			}
+			instance := filepath.Join(h.data, "runtimes", "firecracker", "instances", row.NativeID)
+			for _, file := range []string{"metadata.json", "rootfs.ext4"} {
+				if info, err := os.Stat(filepath.Join(instance, file)); err != nil || !info.Mode().IsRegular() {
+					return fmt.Errorf("Firecracker instance %s missing regular %s: %v", row.NativeID, file, err)
+				}
+			}
+		}
 		h.owned[row.ID] = row.NativeID
 		if row.BaseManifest != "" {
 			if err := h.trackSnapshotCache(row.ImageManifest); err != nil {
@@ -154,6 +203,9 @@ func (h *harness) captureOwnership() error {
 }
 
 func (h *harness) trackSnapshotCache(digest string) error {
+	if h.runtime == "firecracker" {
+		return nil
+	}
 	ref, err := applecontainer.CacheReference(digest)
 	if err != nil {
 		return err
@@ -232,6 +284,12 @@ func (h *harness) cleanup(t *testing.T) {
 				if h.runtime == "container" {
 					args = []string{"delete", "--force", id}
 				}
+				if h.runtime == "firecracker" {
+					// The launcher must verify the durable owner token and stop
+					// the cgroup before removing any mount or jail.
+					h.removeJail(t, id)
+					continue
+				}
 				b, err := h.native(args...)
 				if err != nil {
 					t.Errorf("fallback removal %s: %v: %s", id, err, b)
@@ -245,6 +303,17 @@ func (h *harness) cleanup(t *testing.T) {
 				if _, exists := states[id]; exists {
 					t.Errorf("test-owned sandbox remains in runtime: %s", id)
 				}
+			}
+		}
+	}
+	if h.runtime == "firecracker" {
+		for _, nativeID := range h.owned {
+			jail := filepath.Join("/srv/opensbx/firecracker", nativeID)
+			if _, err := os.Lstat(jail); err == nil {
+				t.Errorf("API cleanup left Firecracker jail %s", nativeID)
+				h.removeJail(t, nativeID)
+			} else if !os.IsNotExist(err) {
+				t.Errorf("verify Firecracker jail cleanup %s: %v", nativeID, err)
 			}
 		}
 	}
@@ -265,6 +334,10 @@ func (h *harness) cleanup(t *testing.T) {
 			args := []string{"image", "rm", ref}
 			if h.runtime == "container" {
 				args = []string{"image", "delete", ref}
+			} else if h.runtime == "firecracker" {
+				// Firecracker's immutable rootfs cache is scoped to this
+				// harness's data directory and is removed with that directory.
+				continue
 			}
 			b, err := h.native(args...)
 			if err != nil {
@@ -276,7 +349,7 @@ func (h *harness) cleanup(t *testing.T) {
 			}
 		}
 	}
-	if h.baseline != nil {
+	if h.baseline != nil && h.runtime != "firecracker" {
 		refs, err := h.imageRefs()
 		if err != nil {
 			t.Errorf("verify preserved native image references: %v", err)

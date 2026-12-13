@@ -10,7 +10,7 @@ go test ./...
 go test -race ./...
 go vet ./...
 go vet -race ./...
-go vet -tags='integration,appleintegration,e2e,performance' ./...
+go vet -tags='integration,appleintegration,firecrackerintegration,e2e,performance' ./...
 go build ./...
 git diff --check
 ```
@@ -47,7 +47,7 @@ commit SHA and uses the Go version in `go.mod`. It defines:
   zero targets fails the job. Targets are discovered, then run individually for
   10s (60s on schedule). Scheduled checks also shuffle and repeat sensitive
   runtime/client/proxy/domain package tests under race instrumentation.
-- [Real-process E2E](e2e/README.md) on Docker Linux amd64 and, when
+- [Real-process E2E](e2e/README.md) on Docker and Firecracker Linux amd64 and, when
   `OPENSBX_APPLE_RUNNER` is configured, Apple macOS 26+ arm64.
   Each native job runs the GoReleaser-produced **CGO-disabled package**
   first, then a complementary daemon built with
@@ -152,11 +152,21 @@ instruments the harness, **not** a separately packaged child executable:
 ```sh
 go test -tags=e2e ./e2e -run '^TestEndToEnd$' -count=1 -v -timeout=12m
 OPENSBX_E2E_RUNTIME=container go test -tags=e2e ./e2e -run '^TestEndToEnd$' -count=1 -v -timeout=12m
+OPENSBX_E2E_RUNTIME=firecracker go test -tags=e2e ./e2e -run '^TestEndToEnd$' -count=1 -v -timeout=12m
 ```
 
-See [E2E prerequisites, scenarios and cleanup guarantees](e2e/README.md). Apple
-requires its native runtime prerequisites; neither local command installs a
-runtime. The CI Apple job requires an ephemeral arm64 runner, installs signed Apple
+See [E2E prerequisites, scenarios and cleanup guarantees](e2e/README.md).
+Prepare the [Firecracker host](docs/firecracker.md) before running Linux KVM
+tests. On a dedicated machine, run these sequentially as the operator:
+
+```sh
+OPENSBX_TEST_MKE2FS=1 go test ./internal/firecracker/rootfs -run '^TestLinuxFormatter$' -count=1 -v
+go test -tags=firecrackerintegration ./internal/firecracker -run '^TestFirecracker(OfflineBoot|Integration)$' -count=1 -v
+```
+
+The offline test uses the distribution's static BusyBox. The service test
+pulls `alpine:3.22`. CI also runs a root-only network integration test before
+the two daemon E2E variants. The CI Apple job requires an ephemeral arm64 runner, installs signed Apple
 Container 1.7.1, prepares the recommended kernel and vminit, and stops the
 ephemeral runtime afterward.
 
@@ -217,7 +227,7 @@ The generated `docs.go`, `swagger.json` and `swagger.yaml` are served at
 
 Release maintainers create and push a version tag (for example, `v1.2.0`). The
 `release.yml` workflow first calls the same reusable verification on the exact
-tag commit SHA. Publication requires both Docker E2E variants and, when configured,
+tag commit SHA. Publication requires both Docker and Firecracker E2E variants and, when configured,
 both Apple Container variants. It does not trust an unrelated main-branch run.
 Only the publishing job has `contents: write`; verification has read permission.
 GoReleaser `v2.14.1` builds and publishes binaries and checksums to GitHub Releases;

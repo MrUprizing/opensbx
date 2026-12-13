@@ -15,6 +15,18 @@ builds:
     goarch:
       - amd64
       - arm64
+  - id: fc-host
+    main: ./cmd/fchost
+    binary: opensbx-fchost
+    env: [CGO_ENABLED=0]
+    goos: [linux]
+    goarch: [amd64, arm64]
+  - id: fc-guest
+    main: ./cmd/guest
+    binary: opensbx-guest
+    env: [CGO_ENABLED=0]
+    goos: [linux]
+    goarch: [amd64, arm64]
 
 archives:
   - id: default
@@ -30,6 +42,16 @@ archives:
       - goos: windows
         formats:
           - zip
+  - id: firecracker
+    ids: [fc-host, fc-guest]
+    name_template: "opensbx-firecracker_{{ .Version }}_linux_{{ .Arch }}"
+    formats: [tar.gz]
+    files:
+      - LICENSE
+      - docs/firecracker.md
+      - scripts/setup-firecracker.sh
+      - internal/firecracker/rootfs/init
+      - internal/firecracker/rootfs/setup.sh
 
 checksum:
   name_template: checksums.txt

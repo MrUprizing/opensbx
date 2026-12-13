@@ -19,7 +19,7 @@ checked that each ready sandbox was consumed. The command below runs the
 full reserve test.
 
 With the [live prerequisites](#live-prerequisites), run separately for each
-runtime (`docker` or `container`):
+runtime (`docker`, `container` or `firecracker`):
 
 ```sh
 OPENSBX_E2E_RUNTIME=docker go test -tags='e2e performance' ./e2e \
@@ -159,7 +159,8 @@ OPENSBX_E2E_LOCAL_REGISTRY=1 go test -tags=e2e ./e2e \
   -run '^TestEndToEnd$/(ImagesPullExportImport|SnapshotAndClone)$' -count=1 -v -timeout=12m
 ```
 
-Set `OPENSBX_E2E_RUNTIME=container` for Apple. Use a normal daemon for timing.
+Set `OPENSBX_E2E_RUNTIME=container` for Apple or `OPENSBX_E2E_RUNTIME=firecracker`
+on a [prepared KVM host](firecracker.md). Use a normal daemon for timing.
 Capture includes export, compression, verification and publication. A clone
 includes a new capture and sandbox startup. Restore uses the existing snapshot
 after the daemon restarts; native caches may already be warm. The reported size
@@ -231,7 +232,7 @@ use direct collection to customize a run.
 
 | Variable | Default | Meaning / bounds |
 | --- | --- | --- |
-| `OPENSBX_E2E_RUNTIME` | `docker` | `docker` or `container` |
+| `OPENSBX_E2E_RUNTIME` | `docker` | `docker`, `container` or `firecracker` |
 | `OPENSBX_PERF_PROFILE` | `custom` | `custom`, `quick`, `standard`, `full` or `stress` |
 | `OPENSBX_PERF_MAX_SANDBOXES` | `4` | 2–100; concurrent batches in `full` and `stress` only |
 | `OPENSBX_PERF_ITERATIONS` | `3` | 1–20 lifecycle and exec/log samples |

@@ -12,12 +12,20 @@ import (
 )
 
 func (h *harness) isolationPolicy(t *testing.T) {
+	restricted := h.runtime == "docker" || h.runtime == "firecracker"
 	h.api(t, "POST", "/v1/sandboxes/secure", map[string]any{
 		"image": importedImage, "security": map[string]string{"network": "none"}, "ports": []string{"8080"},
 	}, 400, nil)
 	args := []string{"create", importedImage, "--quiet"}
-	if h.runtime == "docker" {
-		h.checkWritableQuota(t)
+	if restricted {
+		if h.runtime == "docker" {
+			h.checkWritableQuota(t)
+		} else {
+			body := h.api(t, "POST", "/v1/sandboxes/secure", map[string]any{
+				"image": importedImage, "resources": map[string]int{"storage_mib": 32},
+			}, 400, nil)
+			require.Contains(t, string(body), "writable-layer quota")
+		}
 		args = append(args, "--profile", "restricted")
 	} else {
 		h.api(t, "POST", "/v1/sandboxes/secure", map[string]any{
@@ -46,7 +54,7 @@ grep -Eq '^[^ ]+ / [^ ]+ ro(,| )' /proc/mounts
 grep -Eq ' /tmp tmpfs .*size=65536k' /proc/mounts
 echo ok >/tmp/writable
 `
-	if h.runtime == "docker" {
+	if restricted {
 		require.Equal(t, "restricted", detail.Security.Profile)
 		require.True(t, detail.Security.NoNewPrivileges)
 		require.Equal(t, int64(64), detail.Security.TmpMiB)
@@ -64,7 +72,7 @@ test "$(cat /sys/fs/cgroup/pids.max 2>/dev/null || cat /sys/fs/cgroup/pids/pids.
 	verify()
 	h.api(t, "POST", path+"/restart", nil, 200, nil)
 	verify()
-	if h.runtime == "docker" {
+	if restricted {
 		h.api(t, "POST", path+"/pause", nil, 200, nil)
 		h.api(t, "POST", path+"/resume", nil, 200, nil)
 		verify()
@@ -84,7 +92,7 @@ test "$(cat /sys/fs/cgroup/pids.max 2>/dev/null || cat /sys/fs/cgroup/pids/pids.
 		verify()
 	}
 	h.api(t, "DELETE", path, nil, 204, nil)
-	if h.runtime == "docker" {
+	if restricted {
 		require.NoError(t, h.stop())
 		h.start(t)
 	}

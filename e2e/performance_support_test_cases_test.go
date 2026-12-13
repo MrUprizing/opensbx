@@ -55,6 +55,10 @@ func TestPerformanceSettingsAcceptBoundedOverrides(t *testing.T) {
 	if got.runtime != "container" || got.iterations != 2 || got.commandHistory != 12 || got.rate != 7 || got.duration != 1500*time.Millisecond || got.maxVUs != 8 || got.requestTimeout != 1500*time.Millisecond {
 		t.Fatalf("settings = %+v", got)
 	}
+	firecracker, err := parsePerformanceSettings(map[string]string{"OPENSBX_E2E_RUNTIME": "firecracker"})
+	if err != nil || firecracker.runtime != "firecracker" {
+		t.Fatalf("Firecracker performance runtime = %q, err=%v", firecracker.runtime, err)
+	}
 }
 
 func TestPerformanceStatisticsAreStableAndEmptyIsUnavailable(t *testing.T) {

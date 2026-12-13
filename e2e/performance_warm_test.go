@@ -62,17 +62,23 @@ func TestPrewarmPerformance(t *testing.T) {
 			closeDB()
 			require.NoError(t, err)
 			require.NoError(t, h.captureOwnership())
-			stats, err := h.native("stats", "--no-stream", "--format", "json", row.NativeID)
-			require.NoError(t, err)
-			if h.runtime == "docker" {
-				var usage struct{ MemUsage, CPUPerc string }
-				require.NoError(t, json.Unmarshal(stats, &usage))
-				t.Logf("idle guest memory=%s cpu=%s", usage.MemUsage, usage.CPUPerc)
+			if h.runtime == "firecracker" {
+				states, err := h.inventory()
+				require.NoError(t, err)
+				require.Equal(t, "running", states[row.NativeID])
 			} else {
-				var usage []struct{ MemoryUsageBytes uint64 }
-				require.NoError(t, json.Unmarshal(stats, &usage))
-				require.Len(t, usage, 1)
-				t.Logf("idle guest memory=%d bytes", usage[0].MemoryUsageBytes)
+				stats, err := h.native("stats", "--no-stream", "--format", "json", row.NativeID)
+				require.NoError(t, err)
+				if h.runtime == "docker" {
+					var usage struct{ MemUsage, CPUPerc string }
+					require.NoError(t, json.Unmarshal(stats, &usage))
+					t.Logf("idle guest memory=%s cpu=%s", usage.MemUsage, usage.CPUPerc)
+				} else {
+					var usage []struct{ MemoryUsageBytes uint64 }
+					require.NoError(t, json.Unmarshal(stats, &usage))
+					require.Len(t, usage, 1)
+					t.Logf("idle guest memory=%d bytes", usage[0].MemoryUsageBytes)
+				}
 			}
 		}
 		var create, first, total, refill []time.Duration

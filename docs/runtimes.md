@@ -1,18 +1,20 @@
 # Runtimes
 
 OpenSBX uses one local runtime per server process. The REST API and MCP interface
-are the same for both supported backends.
+are the same across backends.
 
 | Runtime | Supported host | Requirements and notes |
 | --- | --- | --- |
 | Docker | Linux, macOS, Windows | Local Docker daemon already running; default backend |
 | Apple container | Apple Silicon, macOS 26+ | Matching `container` CLI and service versions: 1.7.1 or 1.4.1; `linux/arm64` images only |
+| [Firecracker](firecracker.md) | Linux amd64 or arm64 | KVM, cgroup v2 and the matching OpenSBX Firecracker kit; native-architecture Linux images |
 
 Select the backend when starting the server (it runs in the background):
 
 ```sh
 opensbx start -runtime docker
 opensbx start -runtime container
+opensbx start -runtime firecracker
 opensbx stop
 ```
 
@@ -51,12 +53,14 @@ Published ports may require macOS **Local Network** permission for
 
 ## Runtime differences
 
-- Docker with `runc` and Apple Container support [filesystem snapshots and
+- Docker with `runc`, Firecracker and Apple Container support [filesystem snapshots and
   clones](snapshots.md) of stopped sandboxes. With [gVisor](gvisor.md), copy
   out changes while the sandbox is running: stopping can discard them.
 - Apple requires managed `linux/arm64` images and supports whole CPUs from 1 to 4;
   fractional CPU limits and pause/resume are not available there.
-- Docker supports fractional CPUs. The `restricted` profile requires Docker
+- Firecracker supports 1–4 whole CPUs, 128–8192 MiB RAM, pause/resume and
+  exact-size prewarming. An initramfs agent runs commands on demand.
+- Docker supports fractional CPUs. The `restricted` profile requires Firecracker or Docker
   with PID limits. Writable-layer quotas require `overlay2` on XFS with project
   quotas and are disabled for gVisor. Apple Container can combine `--network none`, `--read-only` and
   `--drop-all-capabilities` but rejects the full `restricted` profile.
@@ -73,7 +77,7 @@ Published ports may require macOS **Local Network** permission for
   startup command and native stop grace period.
 - App ports are published on loopback. Sandbox URLs route app traffic; they do not
   expose the management API through the sandbox host.
-- OpenSBX does not automatically adopt images from either runtime's native cache.
+- OpenSBX does not automatically adopt images from a runtime's native cache.
   Prepare images with `opensbx image pull` or import an OCI archive.
 
 Containers provide isolation but are not a complete security boundary against all
