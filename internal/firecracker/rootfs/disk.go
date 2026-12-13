@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"opensbx/internal/firecracker/probe"
 	"opensbx/internal/images"
 	"opensbx/internal/sandbox"
 )
@@ -94,16 +95,19 @@ func copyDisk(ctx context.Context, dst, src *os.File) error {
 	if err := dst.Truncate(size); err != nil {
 		return err
 	}
-	return diskChunks(ctx, src, size, func(offset int64, data []byte) error {
+	return diskChunks(ctx, src, size, 0, 1, func(offset int64, data []byte) error {
 		_, err := dst.WriteAt(data, offset)
 		return err
 	})
 }
 
-func diskChunks(ctx context.Context, src *os.File, size int64, visit func(int64, []byte) error) error {
+// Visit every lanes-th chunk starting at lane. SEEK_DATA can skip entire
+// strides of holes, but the next data may belong to a different lane.
+func diskChunks(ctx context.Context, src *os.File, size, lane, lanes int64, visit func(int64, []byte) error) error {
 	const chunk = 128 << 10
+	stride := lanes * chunk
 	buf, zero := make([]byte, chunk), make([]byte, chunk)
-	for offset := int64(0); offset < size; {
+	for offset := lane * chunk; offset < size; offset += stride {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -114,7 +118,10 @@ func diskChunks(ctx context.Context, src *os.File, size int64, visit func(int64,
 		if data >= size {
 			break
 		}
-		offset = data / chunk * chunk
+		offset += (data - offset) / stride * stride
+		if data >= offset+chunk {
+			continue
+		}
 		n := min(int64(len(buf)), size-offset)
 		if _, err := src.ReadAt(buf[:n], offset); err != nil {
 			return err
@@ -124,7 +131,6 @@ func diskChunks(ctx context.Context, src *os.File, size int64, visit func(int64,
 				return err
 			}
 		}
-		offset += n
 	}
 	if current, err := diskSize(src); err != nil || current != size {
 		return errors.New("disk size changed during verification")
@@ -208,7 +214,7 @@ func convert(ctx context.Context, stage, disk, archive string, export bool) (int
 	}
 	config := map[string]any{
 		"boot-source":    map[string]string{"kernel_image_path": assetDir + "/kernel", "initrd_path": assetDir + "/rootfs-initramfs", "boot_args": "quiet reboot=k panic=1 pci=off opensbx." + mode},
-		"machine-config": map[string]int{"vcpu_count": 1, "mem_size_mib": 192},
+		"machine-config": probe.MachineConfig(1, 192),
 		"drives":         []map[string]any{drive("fs", disk, false), drive("tar", archive, !export), drive("result", result.Name(), false)},
 	}
 	f, err := os.CreateTemp(stage, ".vm-*")

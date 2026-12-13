@@ -82,7 +82,18 @@ func TestFirecrackerIntegration(t *testing.T) {
 	}
 	require.Equal(t, "a b", run(`test ! -e /isolated; test ! -e /sys/class/net/eth0; printf %s "$DEMO"`))
 	opts.Security = sandbox.SecurityOptions{Profile: "restricted"}
+	// Odd MiB sizes must boot without Firecracker's 2 MiB-aligned THP hint.
+	opts.Resources.MemoryMB = 257
 	require.Equal(t, "restricted", run(`if touch /forbidden 2>/dev/null; then exit 1; fi; touch /tmp/write; grep -Eq '^NoNewPrivs:[[:space:]]+1' /proc/self/status; printf restricted`))
+	// Verify that the guest itself terminates the VMM. Normal removal can
+	// mask a halted x86 guest by forcibly reclaiming its cgroup.
+	start = time.Now()
+	_ = shutdownGuest(ctx, host.Jail(row.NativeID)+"/guest.sock")
+	require.Eventually(t, func() bool {
+		state, err := client.backend.state(ctx, row.NativeID, row.AttemptToken)
+		return err == nil && state == "stopped"
+	}, 5*time.Second, 10*time.Millisecond)
+	t.Log("guest shutdown through VMM exit", time.Since(start))
 	require.NoError(t, app.Remove(ctx, created.ID))
 	require.NoDirExists(t, host.Jail(row.NativeID))
 	require.NoDirExists(t, "/sys/fs/cgroup/opensbx/"+row.NativeID)
@@ -104,7 +115,41 @@ func TestFirecrackerOfflineBoot(t *testing.T) {
 	defer cancel()
 	client, _ := testClient(t)
 	client.backend = vmm{}
-	client.clone = func(ctx context.Context, _, _, disk string) (v1.Config, error) {
+	// Simulate a failed clone after the VMM is already running. The staged
+	// inode must still be private and rollback must reclaim the empty VM.
+	var failedID string
+	var aclErr error
+	var config struct {
+		Drives []struct {
+			Path string `json:"path_on_host"`
+		} `json:"drives"`
+	}
+	client.clone = func(_ context.Context, _, _, disk string, prepare func(string) error) (v1.Config, error) {
+		failedID = filepath.Base(filepath.Dir(disk))
+		staged := disk + ".test"
+		if err := os.WriteFile(staged, nil, 0600); err != nil {
+			return v1.Config{}, err
+		}
+		if err := prepare(staged); err != nil {
+			return v1.Config{}, err
+		}
+		_, aclErr = unix.Getxattr(staged, "system.posix_acl_access", nil)
+		if err := api(ctx, host.Jail(failedID)+"/api.sock", "GET", "/vm/config", "", &config); err != nil {
+			return v1.Config{}, err
+		}
+		return v1.Config{}, io.ErrUnexpectedEOF
+	}
+	_, err := client.Create(ctx, testRequest())
+	require.ErrorIs(t, err, io.ErrUnexpectedEOF)
+	require.ErrorIs(t, aclErr, unix.ENODATA)
+	require.Len(t, config.Drives, 1)
+	require.Equal(t, "/empty", config.Drives[0].Path)
+	require.NoDirExists(t, host.Jail(failedID))
+	require.NoDirExists(t, client.path(failedID))
+	require.NoDirExists(t, "/sys/fs/cgroup/opensbx/"+failedID)
+	require.NoDirExists(t, "/run/opensbx-fcnet/"+failedID)
+
+	client.clone = func(ctx context.Context, _, _, disk string, prepare func(string) error) (v1.Config, error) {
 		dir := t.TempDir()
 		for _, sub := range []string{"dev", "proc", "sys", "etc", "tmp", "bin"} {
 			require.NoError(t, os.Mkdir(filepath.Join(dir, sub), 0755))
@@ -116,7 +161,8 @@ func TestFirecrackerOfflineBoot(t *testing.T) {
 		require.NoError(t, os.WriteFile(dir+"/bin/busybox", bin, 0755))
 		require.NoError(t, os.WriteFile(disk, nil, 0600))
 		require.NoError(t, os.Truncate(disk, 128<<20))
-		return v1.Config{}, exec.CommandContext(ctx, "mke2fs", "-q", "-F", "-t", "ext4", "-d", dir, disk).Run()
+		require.NoError(t, exec.CommandContext(ctx, "mke2fs", "-q", "-F", "-t", "ext4", "-d", dir, disk).Run())
+		return v1.Config{}, prepare(disk)
 	}
 	req := testRequest()
 	req.Ports = []string{"8080/tcp", "8080/udp"}

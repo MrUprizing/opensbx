@@ -49,14 +49,17 @@ func mountSystem(readOnly bool) error {
 		}
 	}
 	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); {
-		if _, err := os.Stat("/dev/vda"); err == nil {
+		// A virtio capacity change is asynchronous. Wait for the real drive
+		// before attempting to mount a zero-capacity placeholder.
+		size, err := os.ReadFile("/sys/class/block/vda/size")
+		if _, statErr := os.Stat("/dev/vda"); statErr == nil && err == nil && string(size) != "0\n" {
 			flags := uintptr(unix.MS_NODEV | unix.MS_NOSUID)
 			if readOnly {
 				flags |= unix.MS_RDONLY
 			}
 			return mount("/dev/vda", rootfs, "ext4", flags, "")
 		}
-		time.Sleep(20 * time.Millisecond)
+		time.Sleep(time.Millisecond)
 	}
 	return errors.New("missing guest root disk /dev/vda")
 }

@@ -79,11 +79,44 @@ to require all [restricted controls](security.md#runtime-support).
 `--isolation gvisor`, `--legacy-db`, fractional CPUs and writable-layer
 quotas are rejected. Choose 1–4 vCPUs and 128–8192 MiB RAM.
 
+## Boot performance
+
+On hosts where `/sys/kernel/mm/transparent_hugepage/enabled` selects
+`[madvise]` or `[always]`, OpenSBX requests [transparent huge pages](https://github.com/firecracker-microvm/firecracker/blob/v1.18.0/docs/hugepages.md)
+for the conversion VM and sandboxes with an even number of MiB. This is a
+per-VM hint, with no reserved page pool or host policy change. Odd sizes
+keep the exact requested RAM and use the default page policy. The benefit
+can be especially large on nested KVM.
+
+For fresh sandboxes the kernel boots from the trusted initramfs while
+OpenSBX prepares the private disk. Firecracker starts with a separate
+zero-capacity drive. The jail pins the staging inode, but its VMM gets
+access only after the clone passes verification and is synced and published.
+Once PID 1 is listening, OpenSBX [replaces the empty drive](https://github.com/firecracker-microvm/firecracker/blob/v1.18.0/docs/api_requests/patch-block.md)
+before requesting any guest mounts. A failed replacement aborts creation.
+Restarts boot directly from the existing private disk.
+
+On reflink-capable filesystems such as XFS and Btrfs, keep the disk cache
+and instances on the same filesystem to allow copy-on-write clones.
+Otherwise OpenSBX copies the sparse disk. Both paths verify the private
+copy. Reflinks save copying and disk space, but verifying a new inode
+can still require reading its data.
+
+The native disk cache uses a versioned proof. The first creation after
+upgrading from the v2 development cache rebuilds the disk from the local
+OCI catalog. Existing private disks are independent of this cache. To
+compare cached creation with a ready reserve, run the [single-use reserve
+benchmark](performance.md#single-use-reserve-comparison) with the matching
+CLI and host kit.
+
 ## Lifecycle and isolation
 
 - Images come from the shared, explicitly populated OCI catalog. The
   adapter verifies layers and the local cache, applies whiteouts and gives
-  each sandbox a private ext4 clone. The daemon never mounts the guest
+  each sandbox a private ext4 clone. Both the cached disk and its clone
+  are authenticated: four parallel SHA-256 streams cover the positions
+  and contents of nonzero chunks, and an HMAC binds the ordered digests,
+  disk size, configuration and image identity. The daemon never mounts the guest
   filesystem on the host. The boot agent uses the OCI environment, working
   directory and user but does not start the image entrypoint or CMD.
 - Jailer creates a PID namespace and a cgroup at

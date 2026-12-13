@@ -56,20 +56,31 @@ func connectGuest(ctx context.Context, socket string) (*guestConn, error) {
 	return g, nil
 }
 
-func configureGuest(ctx context.Context, socket string, config gp.Config) error {
+func configureGuest(ctx context.Context, jail string, config gp.Config, attach bool) error {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
+	// The transport can reject CONNECT just before PID 1 starts listening.
+	// Retry promptly during normal boot, then back off for slow guests.
+	delay := 2 * time.Millisecond
 	for {
-		g, err := connectGuest(ctx, socket)
+		g, err := connectGuest(ctx, jail+"/guest.sock")
 		if err == nil {
 			defer g.Close()
+			// PID 1 is listening but cannot mount or access the root drive
+			// before configure. Only now switch from the empty placeholder.
+			if attach {
+				if err := api(ctx, jail+"/api.sock", "PATCH", "/drives/rootfs", `{"drive_id":"rootfs","path_on_host":"/disk"}`, nil); err != nil {
+					return fmt.Errorf("attach verified rootfs: %w", err)
+				}
+			}
 			_, err = g.call(gp.Frame{Kind: "configure", Config: &config}, "ok")
 			return err
 		}
 		select {
 		case <-ctx.Done():
 			return fmt.Errorf("waiting for guest: %w (%v)", ctx.Err(), err)
-		case <-time.After(40 * time.Millisecond):
+		case <-time.After(delay):
+			delay = min(2*delay, 40*time.Millisecond)
 		}
 	}
 }
