@@ -55,7 +55,7 @@ done
 sudo install -m 0755 host "$dir/host"
 sudo install -m 0644 kernel initramfs "$dir/"
 bash "$source_dir/internal/firecracker/rootfs/setup.sh"
-sudo "$dir/host" check '{}'
+sudo "$dir/host" check
 if [[ ! -r /dev/kvm || ! -w /dev/kvm ]]; then
   echo "Grant the OpenSBX operator KVM access for offline disk conversion and start a new login session." >&2
   exit 1

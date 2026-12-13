@@ -16,7 +16,7 @@ func (h *harness) removeJail(t *testing.T, id string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	req := host.Request{ID: id, Token: h.jailTokens[id]}
-	if _, err := host.Run(ctx, "remove", req, ""); err != nil {
+	if _, err := host.Run(ctx, "remove", req, nil); err != nil {
 		t.Errorf("remove Firecracker jail %s: %v", id, err)
 		return
 	}

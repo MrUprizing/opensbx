@@ -37,7 +37,12 @@ func launchConverter(ctx context.Context, config string) error {
 	if os.Geteuid() == 0 {
 		return errors.New("run the converter as an unprivileged operator with KVM access")
 	}
-	cmd := exec.CommandContext(ctx, assetDir+"/firecracker", "--no-api", "--config-file", config)
+	if err := probe.CheckKit(); err != nil {
+		return err
+	}
+	// The helper applies a per-process Landlock allowlist, then execs the VMM.
+	// Conversion never uses sudo and never accepts a privileged invocation.
+	cmd := exec.CommandContext(ctx, probe.Helper, "convert", config)
 	cmd.Env = []string{}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL}
 	var diagnostic converterLog

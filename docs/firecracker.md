@@ -9,7 +9,9 @@ Docker remains the default.
 
 Use Linux amd64 or arm64 with hardware virtualization exposed through
 `/dev/kvm`, cgroup v2 (`cpu`, `memory` and `cgroup.kill`), `/dev/net/tun`,
-network namespaces, bridge conntrack and a local filesystem with POSIX ACLs.
+network namespaces, bridge conntrack, a local filesystem with POSIX ACLs
+and **Landlock ABI 3 or newer** enabled on the host (Linux 6.2+ or a
+backport). This requirement applies to the host, not the bundled guest kernel.
 Inside a VM the outer hypervisor must expose nested virtualization. The
 guest image must match the host architecture. Reserve UIDs and GIDs
 1000000000–1268435455 for the jailer. Each live jail reserves one unique ID.
@@ -27,7 +29,13 @@ Start a new login session after changing groups. The operator needs direct
 read/write access to `/dev/kvm` for offline disk conversion. Check with
 `test -r /dev/kvm && test -w /dev/kvm`. The converter has no network, API
 socket or attached host directory. It runs trusted GNU tar and BusyBox in
-a separate, short-lived VM with only disposable block devices.
+a separate, short-lived VM with only disposable block devices. The converter
+runs without `sudo`. Before executing Firecracker it sets `no_new_privs`
+and applies a Landlock file allowlist for the VMM binary, `/dev/kvm`, kernel,
+converter initramfs, generated configuration and three conversion files.
+The input archive is read-only. A separate seccomp filter blocks socket
+creation, connections and io_uring in the host converter process. A failed
+restriction aborts conversion.
 
 Install the regular OpenSBX CLI. Download `opensbx-firecracker_VERSION_linux_ARCH.tar.gz`
 for the **same version** from [Releases](https://github.com/MrUprizing/opensbx/releases),
@@ -44,7 +52,10 @@ Firecracker and Jailer v1.18.0 release and Linux 6.1.155 kernel. It packs
 the static OpenSBX guest agent and the distribution's static BusyBox into
 an initramfs. It installs root-owned assets in
 `/usr/local/lib/opensbx/firecracker/` and reserves `/srv/opensbx/` for jails.
-Stop the daemon and its VMs before replacing these assets.
+Stop the daemon and its VMs before replacing these assets. Upgrade the CLI
+and kit together: the launcher protocol has changed. The kit files and
+parent directories must be root-owned, without symlinks or write access
+for group or others. The helper also checks the jail directory hierarchy.
 
 Run the HTTP daemon as the ordinary operator. It needs non-interactive
 `sudo` access to the fixed, root-owned helper. For a dedicated host, an
@@ -57,7 +68,10 @@ sbxoperator ALL=(root) NOPASSWD: /usr/local/lib/opensbx/firecracker/host
 
 The operator is trusted to allocate host resources. Keep the installation,
 jail hierarchy and their parents under administrative control. The helper
-is not setuid. It receives an open disk descriptor and validates the operator,
+is not setuid. The daemon passes the request, including the ownership
+token, over a private Unix socket on standard input, not as command-line
+arguments. The `sudo` policy must preserve that socket. The helper receives
+an open disk descriptor on the same channel and validates the operator,
 disk type, limits and native identity. It never accepts a path to a program,
 kernel, initramfs or arbitrary host mount from the API.
 
@@ -92,6 +106,9 @@ For fresh sandboxes the kernel boots from the trusted initramfs while
 OpenSBX prepares the private disk. Firecracker starts with a separate
 zero-capacity drive. The jail pins the staging inode, but its VMM gets
 access only after the clone passes verification and is synced and published.
+Verification, the jail mount and the ACL grant use the same open file.
+For read-only guests the VMM gets read access only, and its disk bind mount
+is also read-only. Stopping the sandbox revokes that access before UID reuse.
 Once PID 1 is listening, OpenSBX [replaces the empty drive](https://github.com/firecracker-microvm/firecracker/blob/v1.18.0/docs/api_requests/patch-block.md)
 before requesting any guest mounts. A failed replacement aborts creation.
 Restarts boot directly from the existing private disk.
@@ -127,7 +144,8 @@ CLI and host kit.
 - PID 1 runs the agent outside the workload PID namespace. It checks a
   pidfd and process start time before signaling. Workloads run without
   new privileges, with a restricted capability set and a seccomp filter
-  blocking guest access to vsock and io_uring. A configured PID limit
+  blocking guest access to vsock and io_uring. The startup probe checks both
+  restrictions on the workload thread before accepting commands. A configured PID limit
   counts workload threads, including command launch helpers. Very small
   limits can prevent the startup probe from succeeding.
 - Default networking uses a per-VM namespace, TAP, bridge and sandboxed
@@ -147,7 +165,7 @@ CLI and host kit.
 
 ## Troubleshooting
 
-Check `sudo -n /usr/local/lib/opensbx/firecracker/host check '{}'` as the
+Check `sudo -n /usr/local/lib/opensbx/firecracker/host check` as the
 operator for KVM access. `doctor` reports the architecture, installed
 version and missing artifacts. If a jail cannot be authenticated or an
 orphaned cgroup remains, recovery retains the intent. Inspect the daemon

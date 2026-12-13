@@ -16,7 +16,6 @@ import (
 	"sync"
 	"time"
 
-	v1 "github.com/google/go-containerregistry/pkg/v1"
 	"opensbx/internal/database"
 	"opensbx/internal/firecracker/host"
 	"opensbx/internal/firecracker/probe"
@@ -44,11 +43,11 @@ type Client struct {
 	clone              cloneFunc
 }
 
-type cloneFunc func(context.Context, string, string, string, func(string) error) (v1.Config, error)
+type cloneFunc func(context.Context, string, string, string, func(*os.File) error) (rootfs.Disk, error)
 
 type machine interface {
-	start(context.Context, *instance, string, bool) error
-	configure(context.Context, *instance, string) error
+	start(context.Context, *instance, *os.File, bool) error
+	configure(context.Context, *instance, *os.File) error
 	state(context.Context, string, string) (string, error)
 	patch(context.Context, string, string) error
 	remove(context.Context, string, string) error
@@ -58,7 +57,7 @@ func New(ctx context.Context, repo *database.Repository, dataDir string) (*Clien
 	if _, err := probe.Check(ctx); err != nil {
 		return nil, err
 	}
-	if _, err := host.Run(ctx, "check", host.Request{}, ""); err != nil {
+	if _, err := host.Run(ctx, "check", host.Request{}, nil); err != nil {
 		return nil, err
 	}
 	dir, err := filepath.Abs(filepath.Join(dataDir, "runtimes", kind))
