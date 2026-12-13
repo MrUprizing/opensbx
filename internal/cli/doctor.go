@@ -24,10 +24,10 @@ func newDoctorCommand(streams streams) *cobra.Command {
 		GroupID: "daemon", Annotations: map[string]string{"management": "true"}, Args: cobra.NoArgs,
 		Example: "  opensbx doctor --runtime docker --data-dir ~/.local/share/opensbx\n  opensbx doctor --json",
 	}
-	cmd.Flags().String("runtime", "docker", "Expected runtime: docker or container")
+	cmd.Flags().String("runtime", "docker", "Expected runtime: "+runtimeChoices)
 	cmd.Flags().String("data-dir", config.DefaultDataDir(), "Local image catalog and server state")
-	cmd.Flags().String("legacy-db", "", "Explicit legacy execution database to inspect")
-	_ = cmd.RegisterFlagCompletionFunc("runtime", fixedCompletions("docker", "container"))
+	cmd.Flags().String("legacy-db", "", "Explicit legacy execution database to inspect (Docker or Apple Container only)")
+	_ = cmd.RegisterFlagCompletionFunc("runtime", completeRuntime)
 	_ = cmd.MarkFlagDirname("data-dir")
 	_ = cmd.MarkFlagFilename("legacy-db")
 	cmd.RunE = func(cmd *cobra.Command, _ []string) error {

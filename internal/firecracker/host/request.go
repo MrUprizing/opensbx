@@ -1,0 +1,106 @@
+//go:build linux
+
+// Package host defines the narrow interface to the privileged Linux launcher.
+package host
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+
+	"opensbx/internal/firecracker/fcnet"
+	"opensbx/internal/firecracker/probe"
+	"opensbx/internal/sandbox"
+)
+
+const Base = "/srv/opensbx"
+
+type Request struct {
+	ID, Token         string
+	CPUs              int
+	Memory            int64
+	ReadOnly, Network bool
+	Ports             []string
+}
+
+func ValidID(id string) bool {
+	_, err := hex.DecodeString(id)
+	return len(id) == 32 && err == nil && strings.ToLower(id) == id
+}
+
+func (r Request) Validate() error {
+	if !ValidID(r.ID) || !ValidID(r.Token) {
+		return errors.New("invalid microVM identity")
+	}
+	if r.CPUs < 1 || r.CPUs > 4 || r.Memory < 128 || r.Memory > 8192 {
+		return errors.New("invalid microVM size")
+	}
+	if len(r.Ports) > 128 || !r.Network && len(r.Ports) > 0 {
+		return errors.New("invalid microVM port configuration")
+	}
+	_, err := sandbox.ParsePorts(r.Ports)
+	return err
+}
+
+func Jail(id string) string { return filepath.Join(Base, "firecracker", id, "root") }
+
+// Marker lets the unprivileged daemon authenticate a live jail before using
+// either socket without exposing the cleanup token in the readable marker.
+func Marker(owner int, id, token string) string {
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(fmt.Sprintf("%d:%s:%s", owner, id, token))))
+}
+
+// The operator reserves this high UID range for the VMMs. The launcher also
+// reserves each UID exclusively for the lifetime of its jail.
+func (r Request) UID() int {
+	n, _ := strconv.ParseUint(r.ID[:7], 16, 32)
+	return 1_000_000_000 + int(n)
+}
+
+// Run passes an already open private disk, never a caller-controlled path.
+func Run(ctx context.Context, action string, request Request, disk string) (fcnet.Config, error) {
+	var network fcnet.Config
+	data, err := json.Marshal(request)
+	if err != nil {
+		return network, err
+	}
+	args := []string{probe.Helper, action, string(data)}
+	if os.Geteuid() != 0 {
+		args = append([]string{"/usr/bin/sudo", "-n", "--"}, args...)
+	}
+	cmd := exec.CommandContext(ctx, args[0], args[1:]...)
+	if action == "launch" {
+		if err := request.Validate(); err != nil {
+			return network, err
+		}
+		file, err := os.OpenFile(disk, os.O_RDWR, 0)
+		if err != nil {
+			return network, err
+		}
+		defer file.Close()
+		acl := exec.CommandContext(ctx, "setfacl", "-m", fmt.Sprintf("u:%d:rw", request.UID()), "/proc/self/fd/0")
+		acl.Stdin = file
+		if out, err := acl.CombinedOutput(); err != nil {
+			return network, fmt.Errorf("grant VMM disk access: %w: %s", err, out)
+		}
+		cmd.Stdin = file
+	}
+	out, err := cmd.Output()
+	if err != nil {
+		var exit *exec.ExitError
+		if errors.As(err, &exit) {
+			return network, fmt.Errorf("firecracker %s: %w: %s", action, err, strings.TrimSpace(string(exit.Stderr)))
+		}
+		return network, err
+	}
+	err = json.Unmarshal(out, &network)
+	return network, err
+}

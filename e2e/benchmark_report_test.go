@@ -111,7 +111,7 @@ func readBenchmarkRuns(dir string) (map[string]*benchmarkGroup, error) {
 			return nil, err
 		}
 		name := r.Runtime.Name
-		if name != "docker" && name != "container" {
+		if name != "docker" && name != "container" && name != "firecracker" {
 			return nil, fmt.Errorf("%s: missing or invalid runtime", entry.Name())
 		}
 		if groups[name] == nil {
@@ -332,6 +332,8 @@ func (g *benchmarkGroup) markdown(md *strings.Builder) {
 	title := "Docker " + r.Version
 	if r.Name == "container" {
 		title = "Apple Container " + strings.TrimPrefix(r.Version, "container CLI version ")
+	} else if r.Name == "firecracker" {
+		title = "Firecracker " + strings.TrimPrefix(r.Version, "Firecracker ")
 	}
 	fmt.Fprintf(md, "\n## %s\n\n%s · %s %s/%s · %d logical CPUs · %.1f GiB RAM · %s\n\n", title, e.CPU, e.OS, e.OSVersion, e.Architecture, e.LogicalCPUs, float64(e.MemoryBytes)/(1<<30), e.GoVersion)
 	fmt.Fprintf(md, "- Revision `%s` (%s), binary SHA-256 `%s`.\n- `%s` · `%s`.\n", e.Revision, state, e.BinarySHA256, r.SourceImage, r.Digest)

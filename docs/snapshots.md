@@ -41,6 +41,7 @@ resources:
 | --- | --- | --- |
 | Docker with `runc` | Docker Engine filesystem export | Root filesystem and base image configuration |
 | Apple Container | `container export` | Linux arm64 root filesystem and base image configuration |
+| Firecracker | Offline export of the private ext4 disk | Filesystem and base image configuration, without guest RAM, running processes or the initramfs |
 | Docker with gVisor | Unsupported | Guest writes can be discarded on stop or restart; copy files out first |
 
 Check `availability.snapshots` in `GET /v1/capabilities` or MCP

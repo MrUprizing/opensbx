@@ -11,7 +11,7 @@ internal/sandbox: runtime, process, filesystem and cache contracts
         |
 internal/runtimeio: native IDs, ownership and runtime records
         |
-Docker engine client or Apple container CLI
+Docker engine client, Apple container CLI or Firecracker launcher + vsock
 ```
 
 ```text
@@ -85,6 +85,10 @@ Standalone image CLI -> internal/images (no server/runtime required)
   adapter-specific persistence details out of the service.
 - `internal/images` manages a shared OCI catalog independent of the selected
   runtime's native image cache.
+- `internal/firecracker` owns private ext4 clones and per-sandbox VMMs. The
+  daemon calls `cmd/fchost` for privileged setup and cleanup. `cmd/guest`
+  runs as PID 1 in the microVM; `internal/guestprotocol` frames command,
+  file and stats operations over vsock. See [the host boundary](firecracker.md).
 
 When adding behavior, start at the layer that owns it: HTTP or MCP conversion in
 `internal/api`, shared policy in `internal/service`, runtime-specific behavior in
@@ -92,7 +96,7 @@ the relevant adapter, and OCI image operations in `internal/images`.
 
 ## Invariants
 
-- The public REST/MCP contract is independent of Docker and Apple identifiers.
+- The public REST/MCP contract is independent of native runtime identifiers.
 - `internal/service` resolves the daemon minimum, requested profile, overrides
   and runtime capabilities before materialization. Runtime adapters translate
   the resulting value, check the native configuration and persist the versioned
@@ -167,7 +171,7 @@ guest-local kernel check-to-kill/PID-reuse race and never target descendants as 
 Neither observation failure nor local capture overflow authorizes a sandbox/server
 kill. See [Docker helper protocol](docker-command-identity.md) for fixture contracts.
 
-Log retention remains bounded (Docker 1MiB/stream, Apple 256KiB/stream). A streaming
+Log retention remains bounded (Docker 1MiB/stream, Apple and Firecracker 256KiB/stream). A streaming
 reader that missed output returns `sandbox.ErrLogTruncated` before reading any
 overwritten tail. API log readers emit available chunks up to32KiB, retaining only
 an incomplete UTF-8 suffix. Truncation/source failures become `{type:"error",data}`
@@ -202,18 +206,18 @@ On supported Docker `runc` hosts, the idle size is 0.25 CPU and 256 MiB.
 Before the ownership update, `ContainerUpdate` raises CPU, RAM and combined
 RAM + swap limits. A second inspect must confirm the limits, policy, owner,
 PID, start time and restart count. Warnings and ambiguous outcomes reject
-the guest. Apple Container requires an exact size match and learns a new
+the guest. Apple Container and Firecracker require an exact size match and learn a new
 size only after successful creation.
 
 For each compatible image, the daemon tracks overlapping creations, including
 reserve hits. When the last caller finishes, the peak concurrency, capped by
-successful creations and the runtime limit (four on Docker, two on Apple),
+successful creations and the runtime limit (four on Docker, two on Apple or Firecracker),
 sets the next automatic target. It shrinks by at most one per burst. Failed
 bursts do not train it. Of eight slots, manual counts are allocated first,
 then one per automatic image, then extra slots by most recent use.
 
 The least recently used automatic image yields to new targets (three images
-on Docker, one on Apple Container). The 24-hour watchdog applies to individual
+on Docker, one on Apple Container or Firecracker). The 24-hour watchdog applies to individual
 guests. Every five seconds the daemon checks for macOS warning/critical
 pressure or Linux `MemAvailable` below 5% of `MemTotal`. It cancels automatic
 fills and releases idle automatic guests while retaining the targets. Thirty
@@ -226,7 +230,7 @@ History never restores manual target counts or extends a sandbox's lifetime.
 
 ## Lifecycle concurrency
 
-Both adapters use `runtimeio.Lifecycle`. A mutation takes shared admission and
+All adapters use `runtimeio.Lifecycle`. A mutation takes shared admission and
 then a cancelable lock for its native ID. The key stays registered until its
 last owner or waiter leaves. Commands hold it through registration, not guest
 execution or log streaming. An accepted creation holds admission before the

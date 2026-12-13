@@ -134,6 +134,7 @@ func TestParseIsolation(t *testing.T) {
 	}{
 		{nil, "", "default"},
 		{[]string{"--runtime", "container"}, "container", "default"},
+		{[]string{"--runtime", "firecracker"}, "firecracker", "default"},
 		{[]string{"--isolation", "gvisor"}, "docker", "gvisor"},
 	} {
 		cfg, err := Parse(tc.args)
@@ -141,7 +142,11 @@ func TestParseIsolation(t *testing.T) {
 			t.Fatalf("Parse(%v) = %+v, %v", tc.args, cfg, err)
 		}
 	}
-	for _, args := range [][]string{{"--isolation", "runsc"}, {"--isolation="}, {"--runtime", "container", "--isolation", "gvisor"}} {
+	for _, args := range [][]string{
+		{"--isolation", "runsc"}, {"--isolation="},
+		{"--runtime", "container", "--isolation", "gvisor"},
+		{"--runtime", "firecracker", "--isolation", "gvisor"},
+	} {
 		if _, err := Parse(args); err == nil || !strings.Contains(err.Error(), "--isolation") {
 			t.Fatalf("Parse(%v) error = %v", args, err)
 		}

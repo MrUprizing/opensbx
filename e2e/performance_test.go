@@ -225,8 +225,12 @@ func performanceRuntimeVersion(t *testing.T, h *harness) string {
 	var err error
 	if h.runtime == "docker" {
 		output, err = h.native("version", "--format", "{{.Server.Version}}")
-	} else {
+	} else if h.runtime == "container" {
 		output, err = h.native("--version")
+	} else {
+		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+		defer cancel()
+		output, err = exec.CommandContext(ctx, "/usr/local/lib/opensbx/firecracker/firecracker", "--version").Output()
 	}
 	require.NoError(t, err, "read runtime version")
 	return strings.TrimSpace(string(output))

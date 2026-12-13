@@ -9,7 +9,8 @@ manage files, and expose app ports on your local machine.
 
 ## Quick start
 
-Start a local [Docker or Apple Container runtime](docs/runtimes.md).
+Choose a local [runtime](docs/runtimes.md): Docker, Apple Container or
+[Firecracker on Linux with KVM](docs/firecracker.md).
 On Linux or macOS, install the [latest CLI release](https://github.com/MrUprizing/opensbx/releases/latest):
 
 ```sh
@@ -70,8 +71,8 @@ For configuration, image import/export, completion, MCP and migration, see
 OpenSBX uses `compatible` by default so development servers, package installs
 and builds work without extra flags. Guests can write to their filesystem and
 reach the network, including local services. Use `--network none` for offline
-work, or `opensbx create node:22 --profile restricted` on Docker with PID
-limits for a read-only root and additional isolation.
+work, or `opensbx create node:22 --profile restricted` on Firecracker or Docker
+with PID limits for a read-only root and additional isolation.
 
 The CLI authenticates automatically. Direct REST and MCP clients need a
 [management token](docs/security.md#management-authentication).

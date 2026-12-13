@@ -1,0 +1,231 @@
+//go:build linux
+
+package firecracker
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log"
+	"os"
+	"time"
+
+	"golang.org/x/sys/unix"
+	"opensbx/internal/database"
+	"opensbx/internal/firecracker/host"
+	"opensbx/internal/runtimeio"
+)
+
+func validateIntent(op database.Operation) error {
+	if op.RuntimeKind != kind || !host.ValidID(op.NativeID) || !host.ValidID(op.Token) {
+		return errors.New("invalid Firecracker intent identity")
+	}
+	switch op.Kind {
+	case "create", "stop", "delete":
+	case "start", "restart":
+		if op.Deadline == nil {
+			return errors.New("missing absolute start deadline")
+		}
+	default:
+		return fmt.Errorf("unknown Firecracker intent %q", op.Kind)
+	}
+	return nil
+}
+
+func (c *Client) Recover(ctx context.Context) error {
+	s := runtimeio.StartupRecovery{Runtime: kind, Now: time.Now, Validate: validateIntent, Retry: c.retry,
+		Schedule: c.schedule, Reconcile: c.reconcile, Stop: c.stopLocked}
+	return s.Run(ctx, &c.lifecycle, c.repo)
+}
+
+func (c *Client) retry(op database.Operation) {
+	c.recovery.ScheduleOperation(op, &c.lifecycle, c.repo, c.reconcile, &c.attempts)
+}
+
+func (c *Client) reconcile(ctx context.Context, op database.Operation) error {
+	if err := validateIntent(op); err != nil {
+		return err
+	}
+	repo := c.repo.WithContext(ctx)
+	if err := repo.ValidateOperation(op); err != nil {
+		return err
+	}
+	id := op.NativeID
+	defer c.changed(id)
+	var m *instance
+	deleting := op.Kind == "delete" || op.Kind == "create"
+	if !deleting {
+		row, err := c.owned(id)
+		if err != nil {
+			return err
+		}
+		m, err = c.load(row)
+		if err != nil {
+			return err
+		}
+		if op.Kind == "start" || op.Kind == "restart" {
+			// A response lost after guest readiness can be completed without
+			// replaying the start. Otherwise roll the partial boot back to stopped.
+			state, err := c.backend.state(ctx, id, op.Token)
+			if err != nil {
+				return runtimeio.DeferRecovery(err)
+			}
+			if state == "running" && m.BootOperation == op.ID {
+				if err := repo.CompleteOperation(op, m.Ports, op.Deadline); err != nil {
+					return err
+				}
+				c.schedule(id, *op.Deadline, time.Until(*op.Deadline))
+				return nil
+			}
+		}
+	}
+	if err := c.removeNative(ctx, id, op.Token); err != nil {
+		return runtimeio.DeferRecovery(err)
+	}
+	if deleting {
+		if err := os.RemoveAll(c.path(id)); err != nil {
+			return runtimeio.DeferRecovery(err)
+		}
+		if err := repo.DeleteOperation(op); err != nil {
+			return err
+		}
+		c.attempts.Delete(id)
+	} else {
+		if m.Finished == "" {
+			m.Finished = time.Now().UTC().Format(time.RFC3339Nano)
+		}
+		if err := c.save(m); err != nil {
+			return err
+		}
+		if err := repo.CompleteOperation(op, nil, nil); err != nil {
+			return err
+		}
+	}
+	c.clearTimer(id)
+	return nil
+}
+
+func (c *Client) removeNative(ctx context.Context, id, token string) error {
+	// The VMM already has its disk open. Revoke the ACL before the helper
+	// releases the UID, including on recovery of a partially launched jail.
+	// A failed clone or an interrupted delete may have no disk at all.
+	if err := revokeDiskAccess(c.disk(id)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return c.backend.remove(ctx, id, token)
+}
+
+func revokeDiskAccess(path string) error {
+	f, err := os.OpenFile(path, os.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	var st unix.Stat_t
+	if err := unix.Fstat(int(f.Fd()), &st); err != nil {
+		return err
+	}
+	if st.Mode&unix.S_IFMT != unix.S_IFREG || int(st.Uid) != os.Geteuid() || st.Nlink != 1 {
+		return errors.New("expected private Firecracker disk")
+	}
+	// Removing the ACL alone would leave its mask as the group mode bits.
+	if err := f.Chmod(0600); err != nil {
+		return err
+	}
+	err = unix.Fremovexattr(int(f.Fd()), "system.posix_acl_access")
+	if errors.Is(err, unix.ENODATA) || errors.Is(err, unix.ENOTSUP) {
+		return nil
+	}
+	return err
+}
+
+func (c *Client) clearTimer(id string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if t := c.timers[id]; t != nil {
+		t.Stop()
+		delete(c.timers, id)
+	}
+}
+
+func (c *Client) schedule(id string, deadline time.Time, delay time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if t := c.timers[id]; t != nil {
+		t.Stop()
+	}
+	if c.lifecycle.Closing() {
+		return
+	}
+	key := "firecracker:ttl:" + id + ":" + randomID()
+	c.timers[id] = time.AfterFunc(delay, func() {
+		c.recovery.Schedule(key, func(ctx context.Context) error {
+			unlock, err := c.lifecycle.Lock(ctx, id)
+			if err != nil {
+				return err
+			}
+			defer unlock()
+			row, err := c.repo.WithContext(ctx).FindByNativeID(id)
+			if err != nil || row == nil || row.ExpiresAt == nil || !row.ExpiresAt.Equal(deadline) {
+				return err
+			}
+			if time.Now().Before(deadline) {
+				c.schedule(id, deadline, time.Until(deadline))
+				return nil
+			}
+			if err := c.repo.RequireIdle(kind, id); err != nil {
+				return err
+			}
+			action := "stop"
+			if row.Ephemeral {
+				action = "delete"
+			}
+			return c.finish(ctx, id, action)
+		})
+		_ = c.recovery.Run(context.Background(), key)
+	})
+}
+
+func (c *Client) Shutdown(ctx context.Context) {
+	c.recovery.Stop()
+	leave, err := c.lifecycle.Shutdown(ctx)
+	if err != nil {
+		log.Printf("Firecracker shutdown: %v", err)
+		return
+	}
+	defer leave()
+	for id := range c.timers {
+		c.clearTimer(id)
+	}
+	rows, err := c.repo.FindAll()
+	if err != nil {
+		log.Printf("Firecracker shutdown inventory: %v", err)
+		return
+	}
+	for _, row := range rows {
+		if ctx.Err() != nil {
+			return
+		}
+		if row.RuntimeKind != kind {
+			continue
+		}
+		id := row.NativeID
+		op, err := c.repo.Pending(kind, id)
+		if err == nil && op != nil {
+			err = c.reconcile(ctx, *op)
+			if err == nil && (op.Kind == "delete" || op.Kind == "create" || op.Kind == "stop") {
+				continue
+			}
+		}
+		if err == nil {
+			action := "stop"
+			if row.Ephemeral {
+				action = "delete"
+			}
+			err = c.finish(ctx, id, action)
+		}
+		if err != nil {
+			log.Printf("Firecracker shutdown %s: %v", id, err)
+		}
+	}
+}

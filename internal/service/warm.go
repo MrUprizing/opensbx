@@ -125,8 +125,12 @@ func (p *warmManager) notifyLocked() {
 	p.changed = make(chan struct{})
 }
 
+func (p *warmManager) fixedSizeVM() bool {
+	return p.app.caps.Runtime == "container" || p.app.caps.Runtime == "firecracker"
+}
+
 func (p *warmManager) autoLimit() int {
-	if p.app.caps.Runtime == "container" {
+	if p.fixedSizeVM() {
 		return 1
 	}
 	return 3
@@ -136,7 +140,7 @@ func (p *warmManager) idleSize(request sandbox.ResourceLimits) sandbox.ResourceL
 	switch {
 	case p.app.caps.ElasticWarm:
 		return sandbox.ResourceLimits{CPUs: 0.25, MemoryMB: 256}
-	case p.app.caps.Runtime == "container":
+	case p.fixedSizeVM():
 		return request.WithDefaults()
 	default:
 		return sandbox.ResourceLimits{}.WithDefaults()
@@ -189,7 +193,7 @@ func (p *warmManager) used(key sandbox.WarmImage) {
 	}
 	g := p.targets[key.Ref]
 	if g != nil && g.key != key {
-		// A differently sized Apple VM cannot be resized. Keep a confirmed
+		// A differently sized VM cannot be resized. Keep a confirmed
 		// manual count when replacing the same image, never across a retag.
 		previous := g.key
 		previous.Resources = key.Resources

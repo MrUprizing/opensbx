@@ -14,6 +14,7 @@ import (
 
 	moby "github.com/moby/moby/client"
 	"opensbx/internal/applecontainer"
+	"opensbx/internal/runtimechoice"
 )
 
 const probeOutputLimit = 64 << 10
@@ -67,6 +68,21 @@ func appleContainerCheck(ctx context.Context, r *Report) {
 		return
 	}
 	r.Add("runtime", Pass, "Apple container service running; client/server version "+version, "")
+}
+
+func firecrackerCheck(ctx context.Context, r *Report, check func(context.Context) (string, error)) {
+	if err := runtimechoice.CheckFirecrackerHost(r.Platform); err != nil {
+		r.Add("runtime-host", Fail, err.Error(), "use Docker or run on Linux amd64/arm64")
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	version, err := check(ctx)
+	if err != nil {
+		r.Add("runtime", Fail, "Firecracker is not ready: "+err.Error(), "check the Firecracker installation and KVM access")
+		return
+	}
+	r.Add("runtime", Pass, "Firecracker version "+version, "")
 }
 
 func dockerCheck(ctx context.Context, r *Report) {

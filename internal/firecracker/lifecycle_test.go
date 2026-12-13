@@ -1,0 +1,302 @@
+//go:build linux
+
+package firecracker
+
+import (
+	"context"
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
+	"sync"
+	"testing"
+	"time"
+
+	v1 "github.com/google/go-containerregistry/pkg/v1"
+	"github.com/stretchr/testify/require"
+	"opensbx/internal/database"
+	"opensbx/internal/runtimeio"
+	"opensbx/internal/sandbox"
+)
+
+// A separate inventory survives simulated daemon crashes. Recording the token
+// here, not in the fixture database, catches mutations against foreign jails.
+type testMachine struct {
+	mu                     sync.Mutex
+	tokens, states         map[string]string
+	starts                 int
+	bootError, removeError error
+}
+
+func (v *testMachine) start(_ context.Context, m *instance, _ string) error {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	v.starts++
+	id := m.Request.ID
+	if v.tokens[id] != "" {
+		return errors.New("two VMMs for one disk")
+	}
+	v.tokens[id], v.states[id] = m.Request.Token, "running"
+	m.Ports = map[string]string{}
+	for _, p := range m.Request.Ports {
+		m.Ports[p] = "49152"
+	}
+	return v.bootError
+}
+func (v *testMachine) state(_ context.Context, id, token string) (string, error) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.tokens[id] == "" {
+		return "stopped", nil
+	}
+	if v.tokens[id] != token {
+		return "", errors.New("foreign VMM")
+	}
+	return v.states[id], nil
+}
+func (v *testMachine) patch(_ context.Context, id, target string) error {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	switch target {
+	case "Paused":
+		v.states[id] = "paused"
+	case "Resumed":
+		v.states[id] = "running"
+	default:
+		return errors.New("bad state")
+	}
+	return nil
+}
+func (v *testMachine) remove(_ context.Context, id, token string) error {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.removeError != nil {
+		return v.removeError
+	}
+	if owner := v.tokens[id]; owner != "" && owner != token {
+		return errors.New("foreign VMM")
+	}
+	delete(v.tokens, id)
+	return nil
+}
+
+func testClient(t *testing.T) (*Client, *testMachine) {
+	t.Helper()
+	dir := t.TempDir()
+	require.NoError(t, os.Mkdir(filepath.Join(dir, "instances"), 0700))
+	db, err := database.Open(filepath.Join(dir, "test.db"))
+	require.NoError(t, err)
+	sql, err := db.DB()
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, sql.Close()) })
+	v := &testMachine{tokens: map[string]string{}, states: map[string]string{}}
+	c := newClient(database.NewRepository(db), dir, v, func(_ context.Context, _, _, disk string) (v1.Config, error) {
+		return v1.Config{WorkingDir: "/work", User: "1000"}, os.WriteFile(disk, []byte("private disk"), 0600)
+	})
+	t.Cleanup(func() { c.Shutdown(context.Background()) })
+	return c, v
+}
+
+func testRequest() runtimeio.CreateSandboxRequest {
+	return runtimeio.CreateSandboxRequest{Image: "image-ref", Security: sandbox.SecurityPolicy{Version: 1, Profile: "compatible", Network: "default"}, Ports: []string{"80/tcp"}}
+}
+
+func TestPersistentLifecycleAndRouting(t *testing.T) {
+	c, v := testClient(t)
+	ctx := sandbox.WithCreationID(t.Context(), "sbx-demo")
+	var invalidations int
+	c.SetCacheInvalidator(func(string) { invalidations++ })
+	created, err := c.Create(ctx, testRequest())
+	require.NoError(t, err)
+	id := created.ID
+	list, err := c.List(ctx)
+	require.NoError(t, err)
+	require.Len(t, list, 1)
+	require.Equal(t, id, list[0].ID)
+	require.Equal(t, "sbx-demo", list[0].Name)
+	network, err := c.GetNetwork(ctx, id)
+	require.NoError(t, err)
+	require.Equal(t, "49152", network.PortsMap[network.MainPort])
+	_, err = c.Start(ctx, id)
+	require.ErrorIs(t, err, sandbox.ErrAlreadyRunning)
+	_, err = c.ExportRootFS(ctx, id, io.Discard)
+	require.ErrorIs(t, err, sandbox.ErrSnapshotConflict)
+	require.NoError(t, c.Pause(ctx, id))
+	require.ErrorIs(t, c.Pause(ctx, id), sandbox.ErrAlreadyPaused)
+	route, err := c.Routing(ctx, id)
+	require.NoError(t, err)
+	require.False(t, route.Running)
+	_, err = c.guestSocket(ctx, id)
+	require.ErrorIs(t, err, sandbox.ErrNotRunning)
+	require.NoError(t, c.Resume(ctx, id))
+	require.ErrorIs(t, c.Resume(ctx, id), sandbox.ErrNotPaused)
+	_, err = c.guestSocket(ctx, id)
+	require.NoError(t, err)
+	require.NoError(t, c.RenewExpiration(ctx, id, 300))
+	d, err := c.Inspect(ctx, id)
+	require.NoError(t, err)
+	require.WithinDuration(t, time.Now().Add(300*time.Second), *d.ExpiresAt, 2*time.Second)
+	require.NoError(t, c.Stop(ctx, id))
+	require.ErrorIs(t, c.Stop(ctx, id), sandbox.ErrAlreadyStopped)
+	require.ErrorIs(t, c.Pause(ctx, id), sandbox.ErrNotRunning)
+	d, err = c.Inspect(ctx, id)
+	require.NoError(t, err)
+	require.False(t, d.Running)
+	require.Nil(t, d.ExpiresAt)
+	require.NotEmpty(t, d.FinishedAt)
+	_, err = c.Start(ctx, id)
+	require.NoError(t, err)
+	_, err = c.Restart(ctx, id)
+	require.NoError(t, err)
+	require.Equal(t, 3, v.starts)
+	require.NoError(t, c.Remove(ctx, id))
+	require.NoDirExists(t, c.path(id))
+	require.Positive(t, invalidations)
+	require.ErrorIs(t, c.Remove(ctx, id), sandbox.ErrNotFound)
+	ops, err := c.repo.Operations(kind)
+	require.NoError(t, err)
+	require.Empty(t, ops)
+}
+
+func TestFailedBootRetainsExactCompensation(t *testing.T) {
+	c, v := testClient(t)
+	v.bootError = errors.New("agent unavailable")
+	v.removeError = errors.New("host unavailable")
+	ctx := t.Context()
+	_, err := c.Create(ctx, testRequest())
+	require.ErrorIs(t, err, v.bootError)
+	require.ErrorIs(t, err, v.removeError)
+	ops, err := c.repo.Operations(kind)
+	require.NoError(t, err)
+	require.Len(t, ops, 1)
+	op := ops[0]
+	v.removeError = nil
+	v.tokens[op.NativeID] = "other"
+	require.ErrorContains(t, c.recovery.Run(ctx, op.ID), "foreign VMM")
+	require.DirExists(t, c.path(op.NativeID))
+	v.tokens[op.NativeID] = op.Token
+	require.NoError(t, c.recovery.Run(ctx, op.ID))
+	require.NoDirExists(t, c.path(op.NativeID))
+	require.Empty(t, v.tokens)
+}
+
+func TestRecoveryDoesNotReplayInterruptedRestart(t *testing.T) {
+	c, v := testClient(t)
+	ctx := t.Context()
+	created, err := c.Create(ctx, testRequest())
+	require.NoError(t, err)
+	id := created.ID
+	until := time.Now().Add(time.Hour)
+	op, err := c.repo.BeginOperation(kind, id, "restart", &until)
+	require.NoError(t, err)
+	row, err := c.owned(id)
+	require.NoError(t, err)
+	m, err := c.load(row)
+	require.NoError(t, err)
+	m.BootOperation = op.ID
+	require.NoError(t, c.save(m))
+	require.NoError(t, c.Recover(ctx))
+	d, err := c.Inspect(ctx, id)
+	require.NoError(t, err)
+	require.True(t, d.Running)
+	require.True(t, d.ExpiresAt.Equal(until))
+	_, err = c.repo.BeginOperation(kind, id, "restart", &until)
+	require.NoError(t, err)
+	require.NoError(t, c.Recover(ctx))
+	d, err = c.Inspect(ctx, id)
+	require.NoError(t, err)
+	require.False(t, d.Running)
+	require.Equal(t, 1, v.starts)
+}
+
+func TestRecoveryRevokesDiskAccessBeforeReleasingJail(t *testing.T) {
+	c, v := testClient(t)
+	ctx := t.Context()
+	created, err := c.Create(ctx, testRequest())
+	require.NoError(t, err)
+	id := created.ID
+	disk := c.disk(id)
+	require.NoError(t, os.Chmod(disk, 0660))
+	op, err := c.repo.BeginOperation(kind, id, "stop", nil)
+	require.NoError(t, err)
+	v.removeError = errors.New("helper unavailable")
+	require.ErrorIs(t, c.reconcile(ctx, *op), v.removeError)
+	require.Contains(t, v.tokens, id)
+	info, err := os.Stat(disk)
+	require.NoError(t, err)
+	require.Equal(t, os.FileMode(0600), info.Mode().Perm())
+	v.removeError = nil
+	require.NoError(t, c.Recover(ctx))
+	require.NotContains(t, v.tokens, id)
+	require.FileExists(t, disk)
+}
+
+func TestRecoveryExpiresPersistentAndDeletesEphemeral(t *testing.T) {
+	c, _ := testClient(t)
+	ctx := t.Context()
+	req := testRequest()
+	persistent, err := c.Create(ctx, req)
+	require.NoError(t, err)
+	expired := time.Now().Add(-time.Minute)
+	require.NoError(t, c.repo.SetDeadline(persistent.ID, kind, &expired))
+	req.Ephemeral = true
+	run, err := c.Create(ctx, req)
+	require.NoError(t, err)
+	require.NoError(t, c.Recover(ctx))
+	require.NoDirExists(t, c.path(run.ID))
+	d, err := c.Inspect(ctx, persistent.ID)
+	require.NoError(t, err)
+	require.False(t, d.Running)
+	require.Nil(t, d.ExpiresAt)
+}
+
+func TestWarmClaimIsPrivateExactSizeAndSingleUse(t *testing.T) {
+	c, _ := testClient(t)
+	ctx := sandbox.WithCreationID(t.Context(), "public")
+	req := testRequest()
+	req.Warm, req.Ephemeral, req.Ports = true, true, nil
+	created, err := c.Create(ctx, req)
+	require.NoError(t, err)
+	items, err := c.List(ctx)
+	require.NoError(t, err)
+	require.Empty(t, items)
+	id := created.ID
+	row, err := c.owned(id)
+	require.NoError(t, err)
+	row.ImageRoot, row.ImageManifest = "root", "manifest"
+	require.NoError(t, c.AdoptCreation(ctx, *row))
+	action := runtimeio.WarmAction{ID: "public", Claim: true, TTL: time.Minute, Image: sandbox.WarmImage{
+		Root: "root", Manifest: "manifest", Policy: req.Security, Resources: sandbox.ResourceLimits{}.WithDefaults()}}
+	require.ErrorIs(t, c.HandleWarm(ctx, id, action), sandbox.ErrNotRunning)
+	action.Resources = action.Image.Resources
+	require.NoError(t, c.HandleWarm(ctx, id, action))
+	require.ErrorIs(t, c.HandleWarm(ctx, id, action), sandbox.ErrNotFound)
+	items, err = c.List(ctx)
+	require.NoError(t, err)
+	require.Len(t, items, 1)
+	require.WithinDuration(t, time.Now().Add(time.Minute), *items[0].ExpiresAt, time.Second)
+}
+
+func TestLiveExpirationAndRenewal(t *testing.T) {
+	c, _ := testClient(t)
+	ctx := t.Context()
+	req := testRequest()
+	req.Timeout = 1
+	renewed, err := c.Create(ctx, req)
+	require.NoError(t, err)
+	require.NoError(t, c.RenewExpiration(ctx, renewed.ID, 300))
+	persistent, err := c.Create(ctx, req)
+	require.NoError(t, err)
+	req.Ephemeral = true
+	run, err := c.Create(ctx, req)
+	require.NoError(t, err)
+	require.Eventually(t, func() bool {
+		d, err := c.Inspect(ctx, persistent.ID)
+		_, runErr := c.Inspect(ctx, run.ID)
+		return err == nil && !d.Running && d.ExpiresAt == nil && errors.Is(runErr, sandbox.ErrNotFound)
+	}, 5*time.Second, 25*time.Millisecond)
+	d, err := c.Inspect(ctx, renewed.ID)
+	require.NoError(t, err)
+	require.True(t, d.Running)
+	require.NoDirExists(t, c.path(run.ID))
+}

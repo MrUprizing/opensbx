@@ -19,6 +19,7 @@ import (
 	"opensbx/internal/config"
 	"opensbx/internal/database"
 	"opensbx/internal/docker"
+	"opensbx/internal/firecracker"
 	"opensbx/internal/images"
 	"opensbx/internal/localauth"
 	"opensbx/internal/logging"
@@ -128,29 +129,21 @@ func runServer(args []string) (result error) {
 	}
 	defer pool.Close()
 	repo := database.NewRepository(db)
-	var dc interface {
-		runtimeio.Engine
-		runtimeio.NativeCache
-		SetCacheInvalidator(func(string))
-		Shutdown(context.Context)
-		Recover(context.Context) error
-	}
-	if choice == "container" {
+	var dc runtimeio.Backend
+	checkCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	switch choice {
+	case "container":
 		client := applecontainer.New(repo, appleRunner, nil)
-		checkCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 		err = client.Ping(checkCtx)
-		cancel()
-		if err != nil {
-			return fmt.Errorf("runtime validation failed: %w", err)
-		}
 		dc = client
-	} else {
-		checkCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	case "firecracker":
+		dc, err = firecracker.New(checkCtx, repo, cfg.DataDir)
+	case "docker":
 		dc, err = docker.NewWithIsolation(checkCtx, repo, cfg.Isolation)
-		cancel()
-		if err != nil {
-			return fmt.Errorf("runtime validation failed: %w", err)
-		}
+	}
+	cancel()
+	if err != nil {
+		return fmt.Errorf("runtime validation failed: %w", err)
 	}
 	log.Printf("sandbox runtime: %s (database: %s)", choice, dbPath)
 

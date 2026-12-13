@@ -2,7 +2,8 @@
 
 This suite compiles `cmd/api`, launches the resulting binary as a separate
 process, and drives its public REST and MCP interfaces over a real loopback
-listener. Runtime operations use actual Docker containers or Apple containers.
+listener. Runtime operations use actual Docker containers, Apple containers or
+Firecracker microVMs.
 The `e2e` build tag keeps these tests out of `go test ./...`.
 
 CI packages the release archive with GoReleaser, verifies and installs the native artifact,
@@ -10,7 +11,7 @@ and runs this suite against that exact executable with a race-instrumented
 harness. The packaged daemon uses `CGO_ENABLED=0`: `go test -race` does **not**
 instrument that child. CI then builds a complementary daemon with
 `CGO_ENABLED=1 go build -race` and runs the suite again using `OPENSBX_E2E_BINARY`,
-sequentially after packaged-run cleanup. Docker is always required. Setting
+sequentially after packaged-run cleanup. Docker and Firecracker are required. Setting
 `OPENSBX_APPLE_RUNNER` adds a required Apple Container job on an ephemeral
 [virtualization-capable macOS runner](../CONTRIBUTING.md#real-process-end-to-end-tests)
 with the pinned signed runtime and kernel prerequisites.
@@ -44,6 +45,23 @@ OPENSBX_E2E_RUNTIME=container \
 go test -tags=e2e ./e2e -run '^TestEndToEnd$' -count=1 -v -timeout=12m
 ```
 
+Linux amd64/arm64 with a [prepared Firecracker host](../docs/firecracker.md):
+
+```sh
+OPENSBX_E2E_RUNTIME=firecracker \
+go test -tags=e2e ./e2e -run '^TestEndToEnd$' -count=1 -v -timeout=12m
+```
+
+Firecracker runs require Linux amd64/arm64, Firecracker v1.18.0 at
+`/usr/local/lib/opensbx/firecracker/firecracker`, kernel and network
+prerequisites, registry access to pull `node:25-alpine`, and `curl`. Owned
+instances are checked through the isolated
+`runtimes/firecracker/instances` directory because Firecracker has no native
+inventory CLI; lifecycle state is verified independently through `cgroup.events`
+and REST. Fallback cleanup uses the privileged helper and exact creation token.
+The managed rootfs
+cache is scoped to the isolated data directory.
+
 Requirements: the project's Go toolchain, runtime CLI, running local runtime,
 `curl` with `.localhost` support, and registry access to pull `node:25-alpine`.
 The suite never silently skips a missing prerequisite. Use the same local Docker
@@ -71,7 +89,7 @@ image. Use an isolated Docker daemon for that case.
 The separate `TestPerformance` requires both `e2e` and `performance` tags and uses
 a native Go HTTP load generator. See [performance documentation](../docs/performance.md)
 for exact commands, bounded settings, report interpretation and sequential
-Docker/Apple runs without race instrumentation. Use
+Docker/Apple/Firecracker runs without race instrumentation. Use
 `scripts/benchmark.sh --profile quick --runtime docker` from the repository root
 to generate a local report. See [benchmark results](../docs/benchmarks.md). Ordinary
 E2E runs do not execute live performance tests.

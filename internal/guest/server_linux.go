@@ -1,0 +1,153 @@
+//go:build linux
+
+package guest
+
+import (
+	"errors"
+	"io"
+	"os"
+	"sync"
+	"time"
+
+	"golang.org/x/sys/unix"
+	gp "opensbx/internal/guestprotocol"
+	"opensbx/internal/sandbox"
+)
+
+type agent struct {
+	mu                        sync.Mutex
+	attempted, ready, closing bool
+	config                    gp.Config
+	user                      credentials
+	cgroup                    *os.File
+	launch                    chan launch
+	init                      *identity
+	commands                  map[string]*command
+}
+
+// Run is the sole entry point of the static /init executable.
+func Run() error {
+	if len(os.Args) == 2 {
+		switch os.Args[1] {
+		case "launch":
+			return runPayload()
+		case "reap":
+			return reap()
+		}
+	}
+	if os.Getpid() != 1 {
+		return errors.New("guest agent requires PID 1")
+	}
+	fd, err := unix.Socket(unix.AF_VSOCK, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
+	if err != nil {
+		return err
+	}
+	defer unix.Close(fd)
+	if err := unix.Bind(fd, &unix.SockaddrVM{CID: unix.VMADDR_CID_ANY, Port: gp.Port}); err != nil {
+		return err
+	}
+	if err := unix.Listen(fd, 64); err != nil {
+		return err
+	}
+	a := &agent{commands: make(map[string]*command)}
+	slots := make(chan struct{}, gp.MaxCommands+64)
+	for {
+		n, addr, err := unix.Accept4(fd, unix.SOCK_CLOEXEC|unix.SOCK_NONBLOCK)
+		if errors.Is(err, unix.EINTR) || errors.Is(err, unix.ECONNABORTED) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		peer, ok := addr.(*unix.SockaddrVM)
+		if !ok || peer.CID != unix.VMADDR_CID_HOST {
+			_ = unix.Close(n)
+			continue
+		}
+		select {
+		case slots <- struct{}{}:
+			go func(f *os.File) {
+				defer func() { <-slots }()
+				defer f.Close()
+				_ = f.SetDeadline(time.Now().Add(15 * time.Second))
+				req, err := gp.Read(f)
+				if err == nil {
+					err = a.handle(f, req)
+				}
+				if err != nil {
+					_ = gp.Write(f, gp.Failure(err))
+				}
+			}(os.NewFile(uintptr(n), "vsock"))
+		default:
+			_ = unix.Close(n)
+		}
+	}
+}
+
+func (a *agent) handle(f *os.File, req gp.Frame) error {
+	a.mu.Lock()
+	switch {
+	case a.closing:
+		a.mu.Unlock()
+		return errors.New("guest shutting down")
+	case req.Kind == "configure":
+		defer a.mu.Unlock()
+		if a.attempted || req.Config == nil {
+			return sandbox.ErrInvalidInput
+		}
+		a.attempted = true
+		if err := a.configure(*req.Config); err != nil {
+			return err
+		}
+		a.ready = true
+		return gp.Write(f, gp.Frame{Kind: "ok"})
+	case req.Kind == "shutdown":
+		a.closing = true
+		a.mu.Unlock()
+		if a.init != nil {
+			_ = a.init.signal(int(unix.SIGKILL))
+		}
+		unix.Sync()
+		_ = gp.Write(f, gp.Frame{Kind: "ok"})
+		_ = f.Close()
+		return unix.Reboot(unix.LINUX_REBOOT_CMD_POWER_OFF)
+	case !a.ready:
+		a.mu.Unlock()
+		return errors.New("guest not configured")
+	}
+	a.mu.Unlock()
+	switch req.Kind {
+	case "stats":
+		s, err := sampleStats()
+		if err != nil {
+			return err
+		}
+		return gp.Write(f, gp.Frame{Kind: "stats", Stats: &s})
+	case "read", "write", "delete", "list":
+		data, err := a.file(req)
+		if err != nil {
+			return err
+		}
+		return gp.Write(f, gp.Frame{Kind: "file", Data: data})
+	case "exec", "session":
+		if err := gp.ValidateProcess(req.Process); err != nil {
+			return err
+		}
+		if req.Kind == "session" {
+			return a.session(f, req)
+		}
+		return a.exec(f, req)
+	default:
+		return a.query(f, req)
+	}
+}
+
+func disconnected(f *os.File) <-chan struct{} {
+	ch := make(chan struct{})
+	go func() {
+		defer close(ch)
+		var b [1]byte
+		_, _ = io.ReadFull(f, b[:])
+	}()
+	return ch
+}

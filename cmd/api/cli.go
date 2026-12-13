@@ -18,6 +18,7 @@ import (
 	"opensbx/internal/applecontainer"
 	"opensbx/internal/cli"
 	"opensbx/internal/config"
+	"opensbx/internal/firecracker/probe"
 	"opensbx/internal/processctl"
 	"opensbx/internal/runtimechoice"
 
@@ -54,9 +55,14 @@ func startServer(args []string, out io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("could not select a runtime: %w", err)
 	}
-	if choice == "container" {
+	switch choice {
+	case "container":
 		if _, err := applecontainer.Resolve(ctx); err != nil {
 			return fmt.Errorf("runtime: Apple Container is not ready: %w", err)
+		}
+	case "firecracker":
+		if _, err := probe.Check(ctx); err != nil {
+			return fmt.Errorf("runtime: Firecracker is not ready: %w", err)
 		}
 	}
 	if pid, running, err := processctl.Running(cfg.DataDir); err != nil {

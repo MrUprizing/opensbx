@@ -42,8 +42,8 @@ func parsePerformanceSettings(values map[string]string) (performanceSettings, er
 	if value := values["OPENSBX_E2E_RUNTIME"]; value != "" {
 		s.runtime = value
 	}
-	if s.runtime != "docker" && s.runtime != "container" {
-		return s, fmt.Errorf("OPENSBX_E2E_RUNTIME must be docker or container")
+	if s.runtime != "docker" && s.runtime != "container" && s.runtime != "firecracker" {
+		return s, fmt.Errorf("OPENSBX_E2E_RUNTIME must be docker, container or firecracker")
 	}
 	for _, item := range []struct {
 		key      string

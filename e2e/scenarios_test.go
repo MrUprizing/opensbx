@@ -94,7 +94,7 @@ func (h *harness) images(t *testing.T) {
 	if h.runtime == "container" {
 		h.cache, err = applecontainer.CacheReference(artifact.Manifest.Digest.String())
 		require.NoError(t, err)
-	} else if !h.baseline[h.cache] {
+	} else if h.runtime == "docker" && !h.baseline[h.cache] {
 		// Untagging our new cache could also delete a pre-existing dangling config.
 		// Refuse that ambiguous ownership case before native materialization.
 		config, err := artifact.Image.ConfigName()
@@ -414,7 +414,7 @@ func (h *harness) sandboxWorkflow(t *testing.T) {
 	for _, path := range []string{"/", "/v1/health", "/swagger/index.html", "/v1/mcp"} {
 		expectApp(t, sb.URL+path, sb.ID+"|"+path)
 	}
-	if h.runtime == "docker" {
+	if h.runtime == "docker" || h.runtime == "firecracker" {
 		h.api(t, "POST", "/v1/sandboxes/"+sb.ID+"/pause", nil, 200, nil)
 		h.api(t, "POST", "/v1/sandboxes/"+sb.ID+"/resume", nil, 200, nil)
 		expectApp(t, sb.URL+"/", sb.ID+"|/")

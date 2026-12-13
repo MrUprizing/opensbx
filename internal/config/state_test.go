@@ -11,18 +11,12 @@ import (
 func TestExecutionPathSeparatesRuntimeDatabases(t *testing.T) {
 	dataDir := t.TempDir()
 	cfg := &Config{DataDir: dataDir}
-	dockerPath, err := cfg.ExecutionPath("docker")
-	if err != nil {
-		t.Fatal(err)
-	}
-	containerPath, err := cfg.ExecutionPath("container")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if dockerPath == containerPath || filepath.Base(dockerPath) != "sandbox.db" || filepath.Base(containerPath) != "sandbox.db" || filepath.Base(filepath.Dir(dockerPath)) != "docker" || filepath.Base(filepath.Dir(containerPath)) != "container" {
-		t.Fatalf("runtime DB paths docker=%q container=%q", dockerPath, containerPath)
-	}
-	for _, path := range []string{filepath.Dir(dockerPath), filepath.Dir(containerPath)} {
+	for _, name := range []string{"docker", "container", "firecracker"} {
+		db, err := cfg.ExecutionPath(name)
+		path := filepath.Join(dataDir, "runtimes", name)
+		if err != nil || db != filepath.Join(path, "sandbox.db") {
+			t.Fatalf("ExecutionPath(%q) = %q, %v", name, db, err)
+		}
 		info, err := os.Stat(path)
 		if err != nil {
 			t.Fatal(err)
@@ -70,6 +64,12 @@ func TestExecutionPathRequiresExistingRuntimeMatchedRegularLegacyFile(t *testing
 	}
 	if _, err := (&Config{LegacyDB: dockerDB}).ExecutionPath("container"); err == nil {
 		t.Fatal("Docker database accepted for container runtime")
+	}
+	if cfg, err := Parse([]string{"--runtime", "firecracker", "--legacy-db", dockerDB}); cfg != nil || err == nil || !strings.Contains(err.Error(), "--legacy-db") {
+		t.Fatalf("Firecracker legacy options: %+v, %v", cfg, err)
+	}
+	if path, err := (&Config{LegacyDB: dockerDB}).ExecutionPath("firecracker"); path != "" || err == nil {
+		t.Fatalf("Firecracker accepted Docker database: %q, %v", path, err)
 	}
 	if _, err := (&Config{LegacyDB: filepath.Join(work, "missing", "sandbox.db")}).ExecutionPath("docker"); !os.IsNotExist(err) {
 		t.Fatal("missing legacy database accepted")

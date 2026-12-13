@@ -17,6 +17,7 @@ import (
 
 	"opensbx/internal/api"
 	"opensbx/internal/database"
+	"opensbx/internal/firecracker/probe"
 	"opensbx/internal/processctl"
 
 	"github.com/stretchr/testify/require"
@@ -153,6 +154,30 @@ func TestServerStartupFailures(t *testing.T) {
 				require.NotNil(t, op)
 			}
 		})
+	}
+}
+
+func TestFirecrackerRejectsUnavailableHostWithoutDockerFallback(t *testing.T) {
+	if _, err := probe.Check(t.Context()); err == nil {
+		t.Skip("Firecracker prerequisites are installed")
+	}
+	engine := dockerFixture(t, "linux")
+	for _, prefix := range [][]string{nil, {"start"}} {
+		dir := t.TempDir()
+		addr := reserveTCPAddress(t)
+		args := append(prefix, "--runtime", "firecracker", "--addr", addr)
+		out, err := mainCommand(t, dir, engine, args...).CombinedOutput()
+		require.Error(t, err)
+		if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" && runtime.GOARCH != "arm64" {
+			require.Contains(t, string(out), "Firecracker requires Linux")
+			require.NoDirExists(t, filepath.Join(dir, "data", "runtimes"))
+		} else if len(prefix) == 0 {
+			require.Contains(t, string(out), "runtime validation failed")
+		} else {
+			require.Contains(t, string(out), "Firecracker is not ready")
+		}
+		require.NoDirExists(t, filepath.Join(dir, "data", "runtimes", "docker"))
+		assertListenerReleased(t, addr)
 	}
 }
 

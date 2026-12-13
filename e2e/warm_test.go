@@ -106,7 +106,7 @@ func (h *harness) prewarming(t *testing.T) {
 		return idle(1)[0]
 	}
 	limits := &models.ResourceLimits{CPUs: 1, Memory: 1024}
-	if elastic || h.runtime == "container" {
+	if elastic || h.runtime == "container" || h.runtime == "firecracker" {
 		limits.CPUs, limits.Memory = 2, 768
 	}
 	require.Equal(t, "ok", cli("run", importedImage, "--cpus", fmt.Sprint(limits.CPUs), "--memory", fmt.Sprintf("%dMiB", limits.Memory), "--", "echo", "ok"))

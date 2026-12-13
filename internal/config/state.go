@@ -1,10 +1,13 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 )
+
+var errFirecrackerLegacyDB = errors.New("--legacy-db is not supported with --runtime firecracker")
 
 // ExecutionPath never silently moves/adopts a working-directory database.
 // Explicit legacy mode retains its original file, IDs and command foreign keys.
@@ -14,6 +17,9 @@ func (c *Config) ExecutionPath(runtime string) (string, error) {
 		name = "sandbox-container.db"
 	}
 	if c.LegacyDB != "" {
+		if runtime == "firecracker" {
+			return "", errFirecrackerLegacyDB
+		}
 		if filepath.Base(c.LegacyDB) != name {
 			return "", fmt.Errorf("legacy database for %s must be named %s; select its original runtime", runtime, name)
 		}

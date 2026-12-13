@@ -76,6 +76,9 @@ func (s *Service) provision(ctx context.Context, opts sandbox.CreateOptions, eph
 	if !s.caps.FractionalCPU && math.Trunc(opts.Resources.CPUs) != opts.Resources.CPUs {
 		return sandbox.Created{}, fmt.Errorf("%w: fractional CPUs", sandbox.ErrUnsupported)
 	}
+	if s.caps.Runtime == "firecracker" && opts.Resources.WithDefaults().MemoryMB < 128 {
+		return sandbox.Created{}, fmt.Errorf("%w: Firecracker requires at least 128 MiB of memory", sandbox.ErrInvalidInput)
+	}
 	var image sandbox.Image
 	if pinned != nil {
 		image = *pinned

@@ -2,10 +2,10 @@
 
 OpenSBX is a local, single-operator service. The default `compatible` profile
 lets development servers, builds and package installs use the network and a
-writable root without extra flags on either runtime. Management authentication
+writable root without extra flags. Management authentication
 controls who can operate the daemon; it does not restrict guest traffic.
 
-Use `--network none` to disconnect a guest on either runtime. On Docker with
+Use `--network none` to disconnect a guest. On Firecracker or Docker with
 PID limits, choose `--profile restricted` for code that can also run with a
 read-only root. To enforce it for every sandbox, [set a daemon minimum](#require-a-minimum).
 Unsupported controls fail creation; there is no automatic fallback to a weaker profile.
@@ -51,7 +51,7 @@ See [gVisor](gvisor.md) for the optional Docker isolation mechanism and
 The controls limit what guest processes can reach, change and consume. Trust
 the host, runtime, daemon, local state directory and anyone with management
 access. Docker containers share the Linux kernel of the host or Docker VM.
-Apple Container runs Linux guests in lightweight VMs. Neither protects against
+Apple Container and Firecracker run Linux guests in lightweight VMs. No runtime protects against
 every kernel, hypervisor or runtime flaw. Keep those components up to date.
 
 - The token grants management of **all** local sandboxes; there is no per-user
@@ -117,15 +117,15 @@ avoid unaccounted writable storage.
 
 ## Runtime support
 
-| Control | Docker (Linux) | Apple Container 1.7.1 / 1.4.1 |
-| --- | --- | --- |
-| Network `none` | Yes | Yes |
-| Read-only root and bounded `/tmp` | Yes | Yes |
-| Drop all capabilities | Yes | Yes |
-| No new privileges on exec | Yes | Rejected |
-| Sandbox-wide task limit | Requires PID cgroup support | Rejected |
-| Writable-layer quota | `overlay2` on XFS with project quotas, except gVisor | Rejected |
-| Full `restricted` profile | Requires PID cgroup support | Rejected |
+| Control | Docker (Linux) | Apple Container 1.7.1 / 1.4.1 | [Firecracker](firecracker.md) |
+| --- | --- | --- | --- |
+| Network `none` | Yes | Yes | No NIC |
+| Read-only root and bounded `/tmp` | Yes | Yes | Yes |
+| Drop all capabilities | Yes | Yes | Yes |
+| No new privileges on exec | Yes | Rejected | Always enforced |
+| Sandbox-wide task limit | Requires PID cgroup support | Rejected | Guest workload cgroup |
+| Writable-layer quota | `overlay2` on XFS with project quotas, except gVisor | Rejected | Rejected |
+| Full `restricted` profile | Requires PID cgroup support | Rejected | Yes |
 
 With [gVisor](gvisor.md), the Docker PID cgroup also covers the runtime's
 own tasks. Exhausting it can stop the sandbox and discard guest writes.

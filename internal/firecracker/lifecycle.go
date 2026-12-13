@@ -1,0 +1,294 @@
+//go:build linux
+
+package firecracker
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"math"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"opensbx/internal/database"
+	"opensbx/internal/firecracker/host"
+	"opensbx/internal/runtimeio"
+	"opensbx/internal/sandbox"
+)
+
+func (c *Client) Create(ctx context.Context, req runtimeio.CreateSandboxRequest) (result runtimeio.CreateSandboxResponse, err error) {
+	leave, err := c.lifecycle.BeginCreate(ctx)
+	if err != nil {
+		return result, err
+	}
+	defer leave()
+	limits := req.Limits()
+	if math.Trunc(limits.CPUs) != limits.CPUs || req.Timeout < 0 || int64(req.Timeout) > math.MaxInt64/int64(time.Second) {
+		return result, sandbox.ErrInvalidInput
+	}
+	if req.Security.StorageMiB != 0 || (req.Security.Network != "default" && req.Security.Network != "none") {
+		return result, sandbox.ErrUnsupported
+	}
+	for _, entry := range req.Env {
+		key, _, ok := strings.Cut(entry, "=")
+		if !ok || key == "" || strings.ContainsRune(entry, 0) {
+			return result, fmt.Errorf("%w: expected KEY=VALUE", sandbox.ErrInvalidInput)
+		}
+	}
+	id := randomID()
+	r := host.Request{ID: id, Token: randomID(), CPUs: int(limits.CPUs), Memory: limits.Memory, ReadOnly: req.Security.ReadOnly, Network: req.Security.Network == "default", Ports: req.Ports}
+	if err := r.Validate(); err != nil {
+		return result, fmt.Errorf("%w: %v", sandbox.ErrInvalidInput, err)
+	}
+	unlock, err := c.lifecycle.Bind(ctx, id)
+	if err != nil {
+		return result, err
+	}
+	defer unlock()
+	deadline := time.Now().Add(req.TTL())
+	op := database.Operation{RuntimeKind: kind, ID: kind + ":" + id, PublicID: sandbox.CreationID(ctx, id), NativeID: id, Token: r.Token, Kind: "create", Deadline: &deadline}
+	if err = c.repo.BeginCreate(op); err != nil {
+		return result, err
+	}
+	if err = os.Mkdir(c.path(id), 0700); err != nil {
+		return result, errors.Join(err, c.repo.ClearOperation(op))
+	}
+	defer func() {
+		if err == nil {
+			return
+		}
+		cleanup, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if rollback := c.reconcile(cleanup, op); rollback != nil {
+			c.retry(op)
+			err = errors.Join(err, rollback)
+		}
+	}()
+	config, err := c.clone(ctx, filepath.Join(c.dir, "rootfs"), req.Image, c.disk(id))
+	if err != nil {
+		return result, err
+	}
+	m := &instance{Request: r, Image: req.Image, BootOperation: op.ID}
+	m.Guest.Env = append(config.Env, req.Env...)
+	m.Guest.WorkingDir, m.Guest.User, m.Guest.Security = config.WorkingDir, config.User, req.Security
+	if err = c.startNative(ctx, m); err != nil {
+		return result, err
+	}
+	row := database.Sandbox{ID: op.PublicID, Name: op.PublicID, NativeID: id, AttemptToken: r.Token, RuntimeKind: kind,
+		NativeImage: req.Image, Image: sandbox.CreationImage(ctx, req.Image), ImageRef: req.ImageRef, Ports: m.Ports,
+		ExpiresAt: &deadline, Security: &req.Security, Ephemeral: req.Ephemeral, Warm: req.Warm}
+	if len(req.Ports) > 0 {
+		row.Port = req.Ports[0]
+	}
+	adopt := runtimeio.AwaitAdoption(ctx)
+	if err = c.repo.CommitCreation(op, row, adopt); err != nil {
+		return result, err
+	}
+	if adopt {
+		c.attempts.Store(id, op)
+	}
+	c.schedule(id, deadline, time.Until(deadline))
+	return runtimeio.CreateSandboxResponse{ID: id, Name: id, Ports: req.Ports}, nil
+}
+
+func (c *Client) startNative(ctx context.Context, m *instance) error {
+	id := m.Request.ID
+	if err := c.backend.start(ctx, m, c.disk(id)); err != nil {
+		return err
+	}
+	state, err := c.backend.state(ctx, id, m.Request.Token)
+	if err != nil {
+		return err
+	}
+	if state != "running" {
+		return sandbox.ErrNotRunning
+	}
+	m.Started, m.Finished = time.Now().UTC().Format(time.RFC3339Nano), ""
+	return c.save(m)
+}
+
+func (c *Client) AdoptCreation(ctx context.Context, row database.Sandbox) error {
+	id := row.RuntimeID()
+	unlock, err := c.lifecycle.Lock(ctx, id)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if err = c.repo.UpdateProvenance(row, true); err == nil {
+		c.attempts.Delete(id)
+	}
+	return err
+}
+
+func (c *Client) CreationFailed(id string) {
+	if op, ok := c.attempts.Load(id); ok {
+		c.retry(op.(database.Operation))
+	}
+}
+
+func (c *Client) DiscardCreated(ctx context.Context, id string) error { return c.Remove(ctx, id) }
+
+func (c *Client) Start(ctx context.Context, id string) (runtimeio.RestartResponse, error) {
+	return c.start(ctx, id, "start")
+}
+func (c *Client) Restart(ctx context.Context, id string) (runtimeio.RestartResponse, error) {
+	return c.start(ctx, id, "restart")
+}
+
+func (c *Client) start(ctx context.Context, id, action string) (result runtimeio.RestartResponse, err error) {
+	unlock, err := c.lifecycle.Lock(ctx, id)
+	if err != nil {
+		return result, err
+	}
+	defer unlock()
+	row, err := c.owned(id)
+	if err != nil {
+		return result, err
+	}
+	m, err := c.load(row)
+	if err != nil {
+		return result, err
+	}
+	state, err := c.backend.state(ctx, id, row.AttemptToken)
+	if err != nil {
+		return result, err
+	}
+	if action == "start" && state != "stopped" {
+		return result, sandbox.ErrAlreadyRunning
+	}
+	deadline := time.Now().Add(runtimeio.DefaultTTL)
+	op, err := c.repo.BeginOperation(kind, id, action, &deadline)
+	if err != nil {
+		return result, err
+	}
+	defer func() {
+		if err != nil {
+			c.retry(*op)
+		}
+	}()
+	// Tear down a stale jail even if the VMM crashed without an API socket.
+	if err = c.removeNative(ctx, id, row.AttemptToken); err != nil {
+		return result, err
+	}
+	c.changed(id)
+	m.BootOperation = op.ID
+	if err = c.startNative(ctx, m); err != nil {
+		return result, err
+	}
+	if err = c.repo.CompleteOperation(*op, m.Ports, &deadline); err != nil {
+		return result, err
+	}
+	c.schedule(id, deadline, time.Until(deadline))
+	return runtimeio.RestartResponse{Status: action + "ed", Ports: m.Request.Ports, ExpiresAt: &deadline}, nil
+}
+
+func (c *Client) Stop(ctx context.Context, id string) error {
+	unlock, err := c.lifecycle.Lock(ctx, id)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	return c.stopLocked(ctx, id)
+}
+
+func (c *Client) stopLocked(ctx context.Context, id string) error {
+	row, err := c.owned(id)
+	if err != nil {
+		return err
+	}
+	state, err := c.backend.state(ctx, id, row.AttemptToken)
+	if err != nil {
+		return err
+	}
+	if err = c.finish(ctx, id, "stop"); err != nil {
+		return err
+	}
+	if state == "stopped" {
+		return sandbox.ErrAlreadyStopped
+	}
+	return nil
+}
+
+func (c *Client) Remove(ctx context.Context, id string) error {
+	unlock, err := c.lifecycle.Lock(ctx, id)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	return c.finish(ctx, id, "delete")
+}
+
+func (c *Client) finish(ctx context.Context, id, action string) error {
+	if _, err := c.owned(id); err != nil {
+		return err
+	}
+	op, err := c.repo.BeginOperation(kind, id, action, nil)
+	if err != nil {
+		return err
+	}
+	if err = c.reconcile(ctx, *op); err != nil {
+		c.retry(*op)
+	}
+	return err
+}
+
+func (c *Client) Pause(ctx context.Context, id string) error  { return c.pause(ctx, id, true) }
+func (c *Client) Resume(ctx context.Context, id string) error { return c.pause(ctx, id, false) }
+func (c *Client) pause(ctx context.Context, id string, pause bool) error {
+	unlock, err := c.lifecycle.Lock(ctx, id)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	row, err := c.owned(id)
+	if err != nil {
+		return err
+	}
+	if _, err = c.load(row); err != nil {
+		return err
+	}
+	if err = c.repo.RequireIdle(kind, id); err != nil {
+		return err
+	}
+	state, err := c.backend.state(ctx, id, row.AttemptToken)
+	if err != nil {
+		return err
+	}
+	if state == "stopped" {
+		return sandbox.ErrNotRunning
+	}
+	if pause && state == "paused" {
+		return sandbox.ErrAlreadyPaused
+	}
+	if !pause && state != "paused" {
+		return sandbox.ErrNotPaused
+	}
+	target := "Resumed"
+	if pause {
+		target = "Paused"
+	}
+	defer c.changed(id)
+	return c.backend.patch(ctx, id, target)
+}
+
+func (c *Client) RenewExpiration(ctx context.Context, id string, timeout int) error {
+	unlock, err := c.lifecycle.Lock(ctx, id)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if timeout <= 0 || int64(timeout) > math.MaxInt64/int64(time.Second) {
+		return sandbox.ErrInvalidInput
+	}
+	if _, err := c.owned(id); err != nil {
+		return err
+	}
+	deadline := time.Now().Add(time.Duration(timeout) * time.Second)
+	if err = c.repo.SetDeadline(id, kind, &deadline); err != nil {
+		return err
+	}
+	c.schedule(id, deadline, time.Until(deadline))
+	return nil
+}

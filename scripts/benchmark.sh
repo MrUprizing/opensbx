@@ -6,7 +6,7 @@ cd "$(dirname "$0")/.."
 
 usage() {
   cat <<'EOF'
-Usage: scripts/benchmark.sh [--runtime docker|container|all]
+Usage: scripts/benchmark.sh [--runtime docker|container|firecracker|all]
        [--profile quick|standard|full|stress] [--output NEW_DIRECTORY]
        [--max-sandboxes 2..100]
        scripts/benchmark.sh --profile compare --baseline DIRECTORY --current DIRECTORY
@@ -35,8 +35,13 @@ while (($#)); do
 done
 
 case "$backend" in
-  docker|container) backends=("$backend") ;;
-  all) backends=(docker container) ;;
+  docker|container|firecracker) backends=("$backend") ;;
+  all)
+    if [[ $(uname -s) == Linux ]]; then
+      backends=(docker firecracker)
+    else
+      backends=(docker container)
+    fi ;;
   *) usage >&2; exit 2 ;;
 esac
 case "$profile" in

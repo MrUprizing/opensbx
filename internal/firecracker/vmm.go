@@ -1,0 +1,116 @@
+//go:build linux
+
+package firecracker
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"time"
+
+	"opensbx/internal/firecracker/host"
+)
+
+type vmm struct{}
+
+func (vmm) start(ctx context.Context, m *instance, disk string) error {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	network, err := host.Run(ctx, "launch", m.Request, disk)
+	if err != nil {
+		return err
+	}
+	m.Ports = network.Ports
+	m.Guest.Address, m.Guest.Gateway, m.Guest.DNS = network.Address, network.Gateway, network.DNS
+	if err := configureGuest(ctx, host.Jail(m.Request.ID)+"/guest.sock", m.Guest); err != nil {
+		return fmt.Errorf("guest initialization: %w", err)
+	}
+	return nil
+}
+
+// The jailer starts the VM from a single configuration. Only observation and
+// pause/resume use the control socket; never replay a lost mutation response.
+func api(ctx context.Context, socket, method, path, body string, dst any) error {
+	transport := &http.Transport{DisableKeepAlives: true, DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, "unix", socket)
+	}}
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, method, "http://localhost"+path, strings.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := transport.RoundTrip(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusNoContent {
+		return fmt.Errorf("firecracker %s %s: HTTP %d", method, path, resp.StatusCode)
+	}
+	if dst == nil {
+		return nil
+	}
+	return json.NewDecoder(io.LimitReader(resp.Body, 8192)).Decode(dst)
+}
+
+func (vmm) state(ctx context.Context, id, token string) (string, error) {
+	dir := filepath.Dir(host.Jail(id))
+	marker, err := os.ReadFile(dir + "/owner")
+	if errors.Is(err, os.ErrNotExist) {
+		if _, statErr := os.Lstat(dir); errors.Is(statErr, os.ErrNotExist) {
+			return "stopped", nil
+		}
+	}
+	if err != nil || string(marker) != host.Marker(os.Geteuid(), id, token) {
+		return "", errors.New("cannot verify Firecracker jail ownership")
+	}
+	var info struct{ ID, State string }
+	err = api(ctx, host.Jail(id)+"/api.sock", "GET", "/", "", &info)
+	if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ECONNREFUSED) {
+		return "stopped", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	if info.ID != id || (info.State != "Running" && info.State != "Paused") {
+		return "", errors.New("unexpected Firecracker instance identity or state")
+	}
+	return strings.ToLower(info.State), nil
+}
+
+func (vmm) patch(ctx context.Context, id, state string) error {
+	return api(ctx, host.Jail(id)+"/api.sock", "PATCH", "/vm", `{"state":"`+state+`"}`, nil)
+}
+
+func (v vmm) remove(ctx context.Context, id, token string) error {
+	// Let Linux flush its disk before the host reclaims the jail. If a guest
+	// is wedged, its private cgroup is still torn down by the privileged helper.
+	grace, cancel := context.WithTimeout(ctx, 750*time.Millisecond)
+	defer cancel()
+	state, _ := v.state(grace, id, token)
+	if state == "paused" && v.patch(grace, id, "Resumed") == nil {
+		state = "running"
+	}
+	if state == "running" {
+		_ = shutdownGuest(grace, host.Jail(id)+"/guest.sock")
+		for grace.Err() == nil {
+			state, err := v.state(grace, id, token)
+			if state == "stopped" || err != nil {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+	_, err := host.Run(ctx, "remove", host.Request{ID: id, Token: token}, "")
+	return err
+}

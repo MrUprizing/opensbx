@@ -1,0 +1,344 @@
+//go:build linux
+
+// Package rootfs turns pinned Linux OCI images into private Firecracker disks.
+// The daemon owns the cache directory, its ancestors and the sealing key.
+// Never make the cache or a prepared disk available to a guest; attach a clone.
+package rootfs
+
+import (
+	"bytes"
+	"context"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+
+	v1 "github.com/google/go-containerregistry/pkg/v1"
+	"golang.org/x/sys/unix"
+
+	"opensbx/internal/runtimeio"
+	"opensbx/internal/sandbox"
+)
+
+var builds runtimeio.KeyLocks
+
+const (
+	keyFile    = ".rootfs-key"
+	diskFile   = "root.ext4"
+	configFile = "config.json"
+	proofFile  = "proof"
+)
+
+// Materialize returns an opaque, immutable reference, never a host path. Only
+// a missing entry is a cache miss; corrupted entries require explicit removal.
+func Materialize(ctx context.Context, cacheDir string, image sandbox.Image) (string, error) {
+	s, err := validate(ctx, image)
+	if err != nil {
+		return "", err
+	}
+	unlock, err := builds.Acquire(ctx, s.key)
+	if err != nil {
+		return "", err
+	}
+	defer unlock()
+	if err := os.MkdirAll(cacheDir, 0700); err != nil {
+		return "", err
+	}
+	key, err := cacheKey(cacheDir, true)
+	if err != nil {
+		return "", err
+	}
+	dir := filepath.Join(cacheDir, s.key)
+	if _, err := os.Lstat(dir); errors.Is(err, os.ErrNotExist) {
+		return s.build(ctx, cacheDir, key)
+	} else if err != nil {
+		return "", err
+	}
+	if err := privateDir(dir); err != nil {
+		return "", err
+	}
+	raw, err := readPrivate(dir, configFile, maxMetadata)
+	if err != nil {
+		return "", err
+	}
+	if !bytes.Equal(raw, s.raw) {
+		return "", errors.New("cached OCI configuration mismatch")
+	}
+	proof, err := readPrivate(dir, proofFile, 64)
+	if err != nil {
+		return "", err
+	}
+	f, err := openPrivate(dir, diskFile)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	got, err := seal(ctx, key, s.key, raw, f)
+	if err != nil {
+		return "", err
+	}
+	if !hmac.Equal(proof, []byte(got)) {
+		return "", errors.New("invalid Firecracker disk cache proof")
+	}
+	return s.key + "." + got, nil
+}
+
+func (s *source) build(ctx context.Context, cacheDir string, key []byte) (string, error) {
+	stage, err := os.MkdirTemp(cacheDir, ".build-*")
+	if err != nil {
+		return "", err
+	}
+	defer os.RemoveAll(stage)
+	spool, err := os.CreateTemp(stage, ".data-*")
+	if err != nil {
+		return "", err
+	}
+	defer spool.Close()
+	if err := os.Remove(spool.Name()); err != nil {
+		return "", err
+	}
+	// Hide File.ReadFrom so all entries reuse the bounded copy buffer.
+	t, err := s.unpack(ctx, struct{ io.Writer }{spool})
+	if err != nil {
+		return "", err
+	}
+	disk, err := os.OpenFile(filepath.Join(stage, diskFile), os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600)
+	if err != nil {
+		return "", err
+	}
+	defer disk.Close()
+	if err := t.format(ctx, spool, disk); err != nil {
+		return "", err
+	}
+	if err := disk.Chmod(0400); err != nil {
+		return "", err
+	}
+	if err := disk.Sync(); err != nil {
+		return "", err
+	}
+	proof, err := seal(ctx, key, s.key, s.raw, disk)
+	if err != nil {
+		return "", err
+	}
+	if err := writePrivate(stage, configFile, s.raw); err != nil {
+		return "", err
+	}
+	if err := writePrivate(stage, proofFile, []byte(proof)); err != nil {
+		return "", err
+	}
+	if err := syncDir(stage); err != nil {
+		return "", err
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	if err := os.Rename(stage, filepath.Join(cacheDir, s.key)); err != nil {
+		return "", err
+	}
+	if err := syncDir(cacheDir); err != nil {
+		return "", err
+	}
+	return s.key + "." + proof, nil
+}
+
+// Clone publishes a new writable file without replacing an existing path.
+// Verify the actual clone, not an earlier observation of the shared disk.
+func Clone(ctx context.Context, cacheDir, ref, dest string) (v1.Config, error) {
+	var zero v1.Config
+	if err := ctx.Err(); err != nil {
+		return zero, err
+	}
+	id, proof, ok := strings.Cut(ref, ".")
+	if !ok || !isHex(id) || !isHex(proof) {
+		return zero, errors.New("invalid Firecracker rootfs reference")
+	}
+	key, err := cacheKey(cacheDir, false)
+	if err != nil {
+		return zero, err
+	}
+	dir := filepath.Join(cacheDir, id)
+	if err := privateDir(dir); err != nil {
+		return zero, err
+	}
+	stored, err := readPrivate(dir, proofFile, 64)
+	if err != nil {
+		return zero, err
+	}
+	if !hmac.Equal(stored, []byte(proof)) {
+		return zero, errors.New("stale Firecracker rootfs reference")
+	}
+	raw, err := readPrivate(dir, configFile, maxMetadata)
+	if err != nil {
+		return zero, err
+	}
+	src, err := openPrivate(dir, diskFile)
+	if err != nil {
+		return zero, err
+	}
+	defer src.Close()
+	tmp, err := os.CreateTemp(filepath.Dir(dest), ".clone-*")
+	if err != nil {
+		return zero, err
+	}
+	defer os.Remove(tmp.Name())
+	defer tmp.Close()
+	if err := copyDisk(ctx, tmp, src); err != nil {
+		return zero, err
+	}
+	got, err := seal(ctx, key, id, raw, tmp)
+	if err != nil {
+		return zero, err
+	}
+	if !hmac.Equal([]byte(proof), []byte(got)) {
+		return zero, errors.New("invalid Firecracker clone proof")
+	}
+	var cfg v1.ConfigFile
+	if err := json.Unmarshal(raw, &cfg); err != nil {
+		return zero, err
+	}
+	if err := tmp.Sync(); err != nil {
+		return zero, err
+	}
+	if err := ctx.Err(); err != nil {
+		return zero, err
+	}
+	// Recovery must see either no disk or a private single-link inode,
+	// even if the daemon exits immediately after publishing the clone.
+	if err := unix.Renameat2(unix.AT_FDCWD, tmp.Name(), unix.AT_FDCWD, dest, unix.RENAME_NOREPLACE); err != nil {
+		return zero, err
+	}
+	return cfg.Config, nil
+}
+
+func isHex(s string) bool {
+	return len(s) == 64 && strings.Trim(s, "0123456789abcdef") == ""
+}
+
+func privateDir(dir string) error {
+	info, err := os.Lstat(dir)
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() || info.Mode().Perm()&0077 != 0 {
+		return errors.New("expected a private directory for the Firecracker cache")
+	}
+	return nil
+}
+
+func openPrivate(dir, name string) (*os.File, error) {
+	path := filepath.Join(dir, name)
+	before, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !before.Mode().IsRegular() || before.Mode().Perm() != 0400 {
+		return nil, errors.New("invalid Firecracker cache file")
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	after, err := f.Stat()
+	if err != nil || !os.SameFile(before, after) {
+		f.Close()
+		return nil, errors.New("unexpected change to Firecracker cache file")
+	}
+	return f, nil
+}
+
+func readPrivate(dir, name string, max int64) ([]byte, error) {
+	f, err := openPrivate(dir, name)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	b, err := io.ReadAll(io.LimitReader(f, max+1))
+	if int64(len(b)) > max {
+		return nil, errors.New("oversize Firecracker metadata")
+	}
+	return b, err
+}
+
+func writePrivate(dir, name string, data []byte) error {
+	f, err := os.OpenFile(filepath.Join(dir, name), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0400)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	if _, err := f.Write(data); err != nil {
+		return err
+	}
+	return f.Sync()
+}
+
+func syncDir(dir string) error {
+	f, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	return f.Sync()
+}
+
+// The cache key is the trust anchor, separate from all image entries. Link
+// the complete key into place once, including when two images race on startup.
+func cacheKey(dir string, create bool) ([]byte, error) {
+	if err := privateDir(dir); err != nil {
+		return nil, err
+	}
+	key, err := readPrivate(dir, keyFile, sha256.Size)
+	if create && errors.Is(err, os.ErrNotExist) {
+		stage, err := os.MkdirTemp(dir, ".key-*")
+		if err != nil {
+			return nil, err
+		}
+		defer os.RemoveAll(stage)
+		key = make([]byte, sha256.Size)
+		rand.Read(key)
+		if err := writePrivate(stage, keyFile, key); err != nil {
+			return nil, err
+		}
+		if err := os.Link(filepath.Join(stage, keyFile), filepath.Join(dir, keyFile)); err != nil {
+			if errors.Is(err, os.ErrExist) {
+				return cacheKey(dir, false)
+			}
+			return nil, err
+		}
+		return key, syncDir(dir)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if len(key) != sha256.Size {
+		return nil, errors.New("invalid Firecracker cache key")
+	}
+	return key, nil
+}
+
+func seal(ctx context.Context, key []byte, id string, config []byte, disk *os.File) (string, error) {
+	size, err := diskSize(disk)
+	if err != nil {
+		return "", err
+	}
+	mac := hmac.New(sha256.New, key)
+	fmt.Fprintf(mac, "%s:%x:%d:", id, sha256.Sum256(config), size)
+	// Size and the ordered (offset, nonzero chunk) records uniquely encode
+	// every byte, independently of the physical hole layout of the clone.
+	err = diskChunks(ctx, disk, size, func(offset int64, data []byte) error {
+		mac.Write(binary.BigEndian.AppendUint64(nil, uint64(offset)))
+		mac.Write(data)
+		return nil
+	})
+	if err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(mac.Sum(nil)), ctx.Err()
+}

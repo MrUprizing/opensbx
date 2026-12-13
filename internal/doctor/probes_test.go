@@ -1,6 +1,7 @@
 package doctor
 
 import (
+	"context"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -91,6 +92,39 @@ func TestAppleUnsupportedHostStopsBeforeCLIProbes(t *testing.T) {
 	require.Len(t, r.Checks, 1)
 	require.Equal(t, "runtime-host", r.Checks[0].Name)
 	require.Equal(t, Fail, r.Checks[0].Status)
+}
+
+func TestFirecrackerDiagnostics(t *testing.T) {
+	for _, platform := range []string{"darwin/arm64", "linux/386"} {
+		r := Report{Runtime: "firecracker", Platform: platform}
+		runtimeCheck(t.Context(), &r)
+		require.Len(t, r.Checks, 1)
+		require.Equal(t, "runtime-host", r.Checks[0].Name)
+		require.Equal(t, Fail, r.Checks[0].Status)
+	}
+	for _, tc := range []struct {
+		platform string
+		err      error
+		want     Status
+		message  string
+	}{
+		{"linux/amd64", nil, Pass, "1.2.3"},
+		{"linux/arm64", os.ErrPermission, Fail, os.ErrPermission.Error()},
+	} {
+		r := Report{Runtime: "firecracker", Platform: tc.platform}
+		firecrackerCheck(t.Context(), &r, func(ctx context.Context) (string, error) {
+			_, bounded := ctx.Deadline()
+			require.True(t, bounded)
+			return "1.2.3", tc.err
+		})
+		require.Len(t, r.Checks, 1)
+		require.Equal(t, tc.want, r.Checks[0].Status)
+		require.Contains(t, r.Checks[0].Message, tc.message)
+	}
+	var r Report
+	legacyCheck(&r, "firecracker", filepath.Join(t.TempDir(), "sandbox.db"))
+	require.True(t, r.Failed())
+	require.Contains(t, r.Checks[0].Message, "does not support --legacy-db")
 }
 
 func TestDirectoryAndLegacyDiagnostics(t *testing.T) {
