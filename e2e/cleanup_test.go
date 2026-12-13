@@ -315,6 +315,11 @@ func (h *harness) cleanup(t *testing.T) {
 			} else if !os.IsNotExist(err) {
 				t.Errorf("verify Firecracker jail cleanup %s: %v", nativeID, err)
 			}
+			if _, err := os.Lstat(filepath.Join("/sys/fs/cgroup/opensbx", nativeID)); err == nil {
+				t.Errorf("API cleanup left Firecracker cgroup %s", nativeID)
+			} else if !os.IsNotExist(err) {
+				t.Errorf("verify Firecracker cgroup cleanup %s: %v", nativeID, err)
+			}
 		}
 	}
 	if err := h.emptyDB(); err != nil && !os.IsNotExist(err) {

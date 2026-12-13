@@ -169,7 +169,7 @@ func (c *Client) start(ctx context.Context, id, action string) (result runtimeio
 		}
 	}()
 	// Tear down a stale jail even if the VMM crashed without an API socket.
-	if err = c.backend.remove(ctx, id, row.AttemptToken); err != nil {
+	if err = c.removeNative(ctx, id, row.AttemptToken); err != nil {
 		return result, err
 	}
 	c.changed(id)

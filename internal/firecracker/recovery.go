@@ -10,6 +10,7 @@ import (
 	"os"
 	"time"
 
+	"golang.org/x/sys/unix"
 	"opensbx/internal/database"
 	"opensbx/internal/firecracker/host"
 	"opensbx/internal/runtimeio"
@@ -78,7 +79,7 @@ func (c *Client) reconcile(ctx context.Context, op database.Operation) error {
 			}
 		}
 	}
-	if err := c.backend.remove(ctx, id, op.Token); err != nil {
+	if err := c.removeNative(ctx, id, op.Token); err != nil {
 		return runtimeio.DeferRecovery(err)
 	}
 	if deleting {
@@ -102,6 +103,40 @@ func (c *Client) reconcile(ctx context.Context, op database.Operation) error {
 	}
 	c.clearTimer(id)
 	return nil
+}
+
+func (c *Client) removeNative(ctx context.Context, id, token string) error {
+	// The VMM already has its disk open. Revoke the ACL before the helper
+	// releases the UID, including on recovery of a partially launched jail.
+	// A failed clone or an interrupted delete may have no disk at all.
+	if err := revokeDiskAccess(c.disk(id)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return c.backend.remove(ctx, id, token)
+}
+
+func revokeDiskAccess(path string) error {
+	f, err := os.OpenFile(path, os.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	var st unix.Stat_t
+	if err := unix.Fstat(int(f.Fd()), &st); err != nil {
+		return err
+	}
+	if st.Mode&unix.S_IFMT != unix.S_IFREG || int(st.Uid) != os.Geteuid() || st.Nlink != 1 {
+		return errors.New("expected private Firecracker disk")
+	}
+	// Removing the ACL alone would leave its mask as the group mode bits.
+	if err := f.Chmod(0600); err != nil {
+		return err
+	}
+	err = unix.Fremovexattr(int(f.Fd()), "system.posix_acl_access")
+	if errors.Is(err, unix.ENODATA) || errors.Is(err, unix.ENOTSUP) {
+		return nil
+	}
+	return err
 }
 
 func (c *Client) clearTimer(id string) {

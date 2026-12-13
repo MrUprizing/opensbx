@@ -209,6 +209,28 @@ func TestRecoveryDoesNotReplayInterruptedRestart(t *testing.T) {
 	require.Equal(t, 1, v.starts)
 }
 
+func TestRecoveryRevokesDiskAccessBeforeReleasingJail(t *testing.T) {
+	c, v := testClient(t)
+	ctx := t.Context()
+	created, err := c.Create(ctx, testRequest())
+	require.NoError(t, err)
+	id := created.ID
+	disk := c.disk(id)
+	require.NoError(t, os.Chmod(disk, 0660))
+	op, err := c.repo.BeginOperation(kind, id, "stop", nil)
+	require.NoError(t, err)
+	v.removeError = errors.New("helper unavailable")
+	require.ErrorIs(t, c.reconcile(ctx, *op), v.removeError)
+	require.Contains(t, v.tokens, id)
+	info, err := os.Stat(disk)
+	require.NoError(t, err)
+	require.Equal(t, os.FileMode(0600), info.Mode().Perm())
+	v.removeError = nil
+	require.NoError(t, c.Recover(ctx))
+	require.NotContains(t, v.tokens, id)
+	require.FileExists(t, disk)
+}
+
 func TestRecoveryExpiresPersistentAndDeletesEphemeral(t *testing.T) {
 	c, _ := testClient(t)
 	ctx := t.Context()

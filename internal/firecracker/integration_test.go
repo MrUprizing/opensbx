@@ -15,6 +15,7 @@ import (
 
 	v1 "github.com/google/go-containerregistry/pkg/v1"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/sys/unix"
 	"opensbx/internal/database"
 	"opensbx/internal/firecracker/host"
 	"opensbx/internal/images"
@@ -162,6 +163,11 @@ func TestFirecrackerOfflineBoot(t *testing.T) {
 	start = time.Now()
 	require.NoError(t, client.Stop(ctx, id))
 	t.Log("stop and host cleanup", time.Since(start))
+	info, err := os.Stat(client.disk(id))
+	require.NoError(t, err)
+	require.Equal(t, os.FileMode(0600), info.Mode().Perm())
+	_, err = unix.Getxattr(client.disk(id), "system.posix_acl_access", nil)
+	require.ErrorIs(t, err, unix.ENODATA)
 	require.NoDirExists(t, host.Jail(id))
 	require.NoDirExists(t, "/sys/fs/cgroup/opensbx/"+id)
 }

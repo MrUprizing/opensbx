@@ -22,6 +22,7 @@ import (
 	"strings"
 
 	v1 "github.com/google/go-containerregistry/pkg/v1"
+	"golang.org/x/sys/unix"
 
 	"opensbx/internal/runtimeio"
 	"opensbx/internal/sandbox"
@@ -209,7 +210,9 @@ func Clone(ctx context.Context, cacheDir, ref, dest string) (v1.Config, error) {
 	if err := ctx.Err(); err != nil {
 		return zero, err
 	}
-	if err := os.Link(tmp.Name(), dest); err != nil {
+	// Recovery must see either no disk or a private single-link inode,
+	// even if the daemon exits immediately after publishing the clone.
+	if err := unix.Renameat2(unix.AT_FDCWD, tmp.Name(), unix.AT_FDCWD, dest, unix.RENAME_NOREPLACE); err != nil {
 		return zero, err
 	}
 	return cfg.Config, nil
