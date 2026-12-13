@@ -41,11 +41,14 @@ type Client struct {
 	timers             map[string]*time.Timer
 	invalidate         func(string)
 	backend            machine
-	clone              func(context.Context, string, string, string) (v1.Config, error)
+	clone              cloneFunc
 }
 
+type cloneFunc func(context.Context, string, string, string, func(string) error) (v1.Config, error)
+
 type machine interface {
-	start(context.Context, *instance, string) error
+	start(context.Context, *instance, string, bool) error
+	configure(context.Context, *instance, string) error
 	state(context.Context, string, string) (string, error)
 	patch(context.Context, string, string) error
 	remove(context.Context, string, string) error
@@ -68,7 +71,7 @@ func New(ctx context.Context, repo *database.Repository, dataDir string) (*Clien
 	return newClient(repo, dir, vmm{}, rootfs.Clone), nil
 }
 
-func newClient(repo *database.Repository, dir string, backend machine, clone func(context.Context, string, string, string) (v1.Config, error)) *Client {
+func newClient(repo *database.Repository, dir string, backend machine, clone cloneFunc) *Client {
 	return &Client{repo: repo.NativeView(), dir: dir, timers: make(map[string]*time.Timer), backend: backend, clone: clone}
 }
 

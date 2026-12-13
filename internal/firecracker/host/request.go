@@ -77,7 +77,7 @@ func Run(ctx context.Context, action string, request Request, disk string) (fcne
 		args = append([]string{"/usr/bin/sudo", "-n", "--"}, args...)
 	}
 	cmd := exec.CommandContext(ctx, args[0], args[1:]...)
-	if action == "launch" {
+	if action == "launch" || action == "prepare" {
 		if err := request.Validate(); err != nil {
 			return network, err
 		}
@@ -86,10 +86,10 @@ func Run(ctx context.Context, action string, request Request, disk string) (fcne
 			return network, err
 		}
 		defer file.Close()
-		acl := exec.CommandContext(ctx, "setfacl", "-m", fmt.Sprintf("u:%d:rw", request.UID()), "/proc/self/fd/0")
-		acl.Stdin = file
-		if out, err := acl.CombinedOutput(); err != nil {
-			return network, fmt.Errorf("grant VMM disk access: %w: %s", err, out)
+		if action == "launch" {
+			if err := GrantDisk(ctx, request, file); err != nil {
+				return network, err
+			}
 		}
 		cmd.Stdin = file
 	}
@@ -103,4 +103,15 @@ func Run(ctx context.Context, action string, request Request, disk string) (fcne
 	}
 	err = json.Unmarshal(out, &network)
 	return network, err
+}
+
+// GrantDisk is deferred until after verification for newly created disks.
+// A staged clone stays private to the operator even when pinned in the jail.
+func GrantDisk(ctx context.Context, request Request, file *os.File) error {
+	acl := exec.CommandContext(ctx, "setfacl", "-m", fmt.Sprintf("u:%d:rw", request.UID()), "/proc/self/fd/0")
+	acl.Stdin = file
+	if out, err := acl.CombinedOutput(); err != nil {
+		return fmt.Errorf("grant VMM disk access: %w: %s", err, out)
+	}
+	return nil
 }

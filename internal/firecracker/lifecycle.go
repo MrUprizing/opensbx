@@ -66,14 +66,16 @@ func (c *Client) Create(ctx context.Context, req runtimeio.CreateSandboxRequest)
 			err = errors.Join(err, rollback)
 		}
 	}()
-	config, err := c.clone(ctx, filepath.Join(c.dir, "rootfs"), req.Image, c.disk(id))
+	m := &instance{Request: r, Image: req.Image, BootOperation: op.ID}
+	config, err := c.clone(ctx, filepath.Join(c.dir, "rootfs"), req.Image, c.disk(id), func(staged string) error {
+		return c.backend.start(ctx, m, staged, true)
+	})
 	if err != nil {
 		return result, err
 	}
-	m := &instance{Request: r, Image: req.Image, BootOperation: op.ID}
 	m.Guest.Env = append(config.Env, req.Env...)
 	m.Guest.WorkingDir, m.Guest.User, m.Guest.Security = config.WorkingDir, config.User, req.Security
-	if err = c.startNative(ctx, m); err != nil {
+	if err = c.finishBoot(ctx, m, c.disk(id)); err != nil {
 		return result, err
 	}
 	row := database.Sandbox{ID: op.PublicID, Name: op.PublicID, NativeID: id, AttemptToken: r.Token, RuntimeKind: kind,
@@ -93,9 +95,9 @@ func (c *Client) Create(ctx context.Context, req runtimeio.CreateSandboxRequest)
 	return runtimeio.CreateSandboxResponse{ID: id, Name: id, Ports: req.Ports}, nil
 }
 
-func (c *Client) startNative(ctx context.Context, m *instance) error {
+func (c *Client) finishBoot(ctx context.Context, m *instance, newDisk string) error {
 	id := m.Request.ID
-	if err := c.backend.start(ctx, m, c.disk(id)); err != nil {
+	if err := c.backend.configure(ctx, m, newDisk); err != nil {
 		return err
 	}
 	state, err := c.backend.state(ctx, id, m.Request.Token)
@@ -174,7 +176,10 @@ func (c *Client) start(ctx context.Context, id, action string) (result runtimeio
 	}
 	c.changed(id)
 	m.BootOperation = op.ID
-	if err = c.startNative(ctx, m); err != nil {
+	if err = c.backend.start(ctx, m, c.disk(id), false); err != nil {
+		return result, err
+	}
+	if err = c.finishBoot(ctx, m, ""); err != nil {
 		return result, err
 	}
 	if err = c.repo.CompleteOperation(*op, m.Ports, &deadline); err != nil {

@@ -88,6 +88,20 @@ per-VM hint, with no reserved page pool or host policy change. Odd sizes
 keep the exact requested RAM and use the default page policy. The benefit
 can be especially large on nested KVM.
 
+For fresh sandboxes the kernel boots from the trusted initramfs while
+OpenSBX prepares the private disk. Firecracker starts with a separate
+zero-capacity drive. The jail pins the staging inode, but its VMM gets
+access only after the clone passes verification and is synced and published.
+Once PID 1 is listening, OpenSBX [replaces the empty drive](https://github.com/firecracker-microvm/firecracker/blob/v1.18.0/docs/api_requests/patch-block.md)
+before requesting any guest mounts. A failed replacement aborts creation.
+Restarts boot directly from the existing private disk.
+
+On reflink-capable filesystems such as XFS and Btrfs, keep the disk cache
+and instances on the same filesystem to allow copy-on-write clones.
+Otherwise OpenSBX copies the sparse disk. Both paths verify the private
+copy. Reflinks save copying and disk space, but verifying a new inode
+can still require reading its data.
+
 The native disk cache uses a versioned proof. The first creation after
 upgrading from the v2 development cache rebuilds the disk from the local
 OCI catalog. Existing private disks are independent of this cache. To

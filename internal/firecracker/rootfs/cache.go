@@ -150,9 +150,10 @@ func (s *source) build(ctx context.Context, cacheDir string, key []byte) (string
 	return s.key + "." + proof, nil
 }
 
-// Clone publishes a new writable file without replacing an existing path.
-// Verify the actual clone, not an earlier observation of the shared disk.
-func Clone(ctx context.Context, cacheDir, ref, dest string) (v1.Config, error) {
+// Clone publishes a verified private disk without replacing an existing path.
+// While the disk is staged, prepare may pin its inode but must boot with a
+// separate empty drive. Both operations finish before publication or rollback.
+func Clone(ctx context.Context, cacheDir, ref, dest string, prepare func(string) error) (v1.Config, error) {
 	var zero v1.Config
 	if err := ctx.Err(); err != nil {
 		return zero, err
@@ -191,19 +192,11 @@ func Clone(ctx context.Context, cacheDir, ref, dest string) (v1.Config, error) {
 	}
 	defer os.Remove(tmp.Name())
 	defer tmp.Close()
-	if err := copyDisk(ctx, tmp, src); err != nil {
+	var group errgroup.Group
+	group.Go(func() error { return prepare(tmp.Name()) })
+	group.Go(func() error { return verifyCopy(ctx, tmp, src, key, id, raw, proof) })
+	if err := group.Wait(); err != nil {
 		return zero, err
-	}
-	// No more writes: overlap the durability barrier with reading back the
-	// private clone. Join both operations before closing or publishing it.
-	synced := make(chan error, 1)
-	go func() { synced <- tmp.Sync() }()
-	got, err := seal(ctx, key, id, raw, tmp)
-	if err := errors.Join(err, <-synced); err != nil {
-		return zero, err
-	}
-	if !hmac.Equal([]byte(proof), []byte(got)) {
-		return zero, errors.New("invalid Firecracker clone proof")
 	}
 	var cfg v1.ConfigFile
 	if err := json.Unmarshal(raw, &cfg); err != nil {
@@ -218,6 +211,24 @@ func Clone(ctx context.Context, cacheDir, ref, dest string) (v1.Config, error) {
 		return zero, err
 	}
 	return cfg.Config, nil
+}
+
+func verifyCopy(ctx context.Context, tmp, src *os.File, key []byte, id string, raw []byte, proof string) error {
+	if err := copyDisk(ctx, tmp, src); err != nil {
+		return err
+	}
+	// Read back the actual clone while flushing it. Neither operation may
+	// outlive the staging file or the caller's lifecycle lock.
+	synced := make(chan error, 1)
+	go func() { synced <- tmp.Sync() }()
+	got, err := seal(ctx, key, id, raw, tmp)
+	if err := errors.Join(err, <-synced); err != nil {
+		return err
+	}
+	if !hmac.Equal([]byte(proof), []byte(got)) {
+		return errors.New("invalid Firecracker clone proof")
+	}
+	return nil
 }
 
 func isHex(s string) bool {

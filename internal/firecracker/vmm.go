@@ -21,23 +21,42 @@ import (
 
 type vmm struct{}
 
-func (vmm) start(ctx context.Context, m *instance, disk string) error {
+func (vmm) start(ctx context.Context, m *instance, disk string, preparing bool) error {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	network, err := host.Run(ctx, "launch", m.Request, disk)
+	action := "launch"
+	if preparing {
+		action = "prepare"
+	}
+	network, err := host.Run(ctx, action, m.Request, disk)
 	if err != nil {
 		return err
 	}
 	m.Ports = network.Ports
 	m.Guest.Address, m.Guest.Gateway, m.Guest.DNS = network.Address, network.Gateway, network.DNS
-	if err := configureGuest(ctx, host.Jail(m.Request.ID)+"/guest.sock", m.Guest); err != nil {
+	return nil
+}
+
+func (vmm) configure(ctx context.Context, m *instance, newDisk string) error {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	if newDisk != "" {
+		f, err := os.Open(newDisk)
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		if err := host.GrantDisk(ctx, m.Request, f); err != nil {
+			return err
+		}
+	}
+	if err := configureGuest(ctx, host.Jail(m.Request.ID), m.Guest, newDisk != ""); err != nil {
 		return fmt.Errorf("guest initialization: %w", err)
 	}
 	return nil
 }
 
-// The jailer starts the VM from a single configuration. Only observation and
-// pause/resume use the control socket; never replay a lost mutation response.
+// Never replay a lost mutation response, including drive replacement.
 func api(ctx context.Context, socket, method, path, body string, dst any) error {
 	transport := &http.Transport{DisableKeepAlives: true, DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 		return (&net.Dialer{}).DialContext(ctx, "unix", socket)

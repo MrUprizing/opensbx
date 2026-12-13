@@ -28,7 +28,7 @@ type testMachine struct {
 	bootError, removeError error
 }
 
-func (v *testMachine) start(_ context.Context, m *instance, _ string) error {
+func (v *testMachine) start(_ context.Context, m *instance, _ string, _ bool) error {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	v.starts++
@@ -41,6 +41,9 @@ func (v *testMachine) start(_ context.Context, m *instance, _ string) error {
 	for _, p := range m.Request.Ports {
 		m.Ports[p] = "49152"
 	}
+	return nil
+}
+func (v *testMachine) configure(_ context.Context, _ *instance, _ string) error {
 	return v.bootError
 }
 func (v *testMachine) state(_ context.Context, id, token string) (string, error) {
@@ -90,8 +93,11 @@ func testClient(t *testing.T) (*Client, *testMachine) {
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, sql.Close()) })
 	v := &testMachine{tokens: map[string]string{}, states: map[string]string{}}
-	c := newClient(database.NewRepository(db), dir, v, func(_ context.Context, _, _, disk string) (v1.Config, error) {
-		return v1.Config{WorkingDir: "/work", User: "1000"}, os.WriteFile(disk, []byte("private disk"), 0600)
+	c := newClient(database.NewRepository(db), dir, v, func(_ context.Context, _, _, disk string, prepare func(string) error) (v1.Config, error) {
+		if err := os.WriteFile(disk, []byte("private disk"), 0600); err != nil {
+			return v1.Config{}, err
+		}
+		return v1.Config{WorkingDir: "/work", User: "1000"}, prepare(disk)
 	})
 	t.Cleanup(func() { c.Shutdown(context.Background()) })
 	return c, v

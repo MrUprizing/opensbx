@@ -79,11 +79,11 @@ func run() error {
 		return err
 	}
 	switch os.Args[1] {
-	case "launch":
+	case "launch", "prepare":
 		if err := req.Validate(); err != nil {
 			return err
 		}
-		result, err = launch(ctx, req, owner)
+		result, err = launch(ctx, req, owner, os.Args[1] == "prepare")
 	case "remove":
 		err = remove(ctx, req, owner)
 	default:
@@ -95,13 +95,13 @@ func run() error {
 	return json.NewEncoder(os.Stdout).Encode(result)
 }
 
-func launch(ctx context.Context, r host.Request, owner int) (fcnet.Config, error) {
+func launch(ctx context.Context, r host.Request, owner int, preparing bool) (fcnet.Config, error) {
 	var network fcnet.Config
 	var st unix.Stat_t
 	if err := unix.Fstat(0, &st); err != nil {
 		return network, err
 	}
-	if st.Mode&unix.S_IFMT != unix.S_IFREG || int(st.Uid) != owner || st.Nlink != 1 || st.Size < 4096 || st.Mode&0111 != 0 {
+	if st.Mode&unix.S_IFMT != unix.S_IFREG || int(st.Uid) != owner || st.Nlink != 1 || (!preparing && st.Size < 4096) || st.Mode&0111 != 0 {
 		return network, errors.New("expected private disk owned by operator")
 	}
 	dir := host.Base + "/firecracker/" + r.ID
@@ -139,6 +139,18 @@ func launch(ctx context.Context, r host.Request, owner int) (fcnet.Config, error
 	if err := unix.Mount("/proc/self/fd/0", root+"/disk", "", unix.MS_BIND, ""); err != nil {
 		return network, err
 	}
+	// During creation the private disk may still be copying. Only expose a
+	// separate zero-capacity drive until the daemon authenticates the clone.
+	drive := "/disk"
+	if preparing {
+		drive = "/empty"
+		if err := os.WriteFile(root+drive, nil, 0600); err != nil {
+			return network, err
+		}
+		if err := os.Chown(root+drive, r.UID(), r.UID()); err != nil {
+			return network, err
+		}
+	}
 	for _, name := range []string{"kernel", "initramfs"} {
 		if err := installAsset(probe.Dir+"/"+name, root+"/"+name); err != nil {
 			return network, err
@@ -160,7 +172,7 @@ func launch(ctx context.Context, r host.Request, owner int) (fcnet.Config, error
 	cfg := map[string]any{
 		"boot-source":    map[string]string{"kernel_image_path": "/kernel", "initrd_path": "/initramfs", "boot_args": "quiet reboot=k panic=1 pci=off"},
 		"machine-config": probe.MachineConfig(r.CPUs, r.Memory),
-		"drives":         []map[string]any{{"drive_id": "rootfs", "path_on_host": "/disk", "is_root_device": false, "is_read_only": r.ReadOnly, "cache_type": "Writeback"}},
+		"drives":         []map[string]any{{"drive_id": "rootfs", "path_on_host": drive, "is_root_device": false, "is_read_only": r.ReadOnly, "cache_type": "Writeback"}},
 		"vsock":          map[string]any{"guest_cid": 3, "uds_path": "/guest.sock"},
 	}
 	if r.Network {
@@ -191,6 +203,9 @@ func launch(ctx context.Context, r host.Request, owner int) (fcnet.Config, error
 }
 
 func publish(ctx context.Context, path string, owner, uid int) error {
+	// Socket publication is inside the launch lock. Avoid stalling other
+	// sandboxes for a full polling interval on the usual fast path.
+	delay := time.Millisecond
 	for {
 		var st unix.Stat_t
 		err := unix.Lstat(path, &st)
@@ -206,7 +221,8 @@ func publish(ctx context.Context, path string, owner, uid int) error {
 		select {
 		case <-ctx.Done():
 			return fmt.Errorf("waiting for %s: %w", path, ctx.Err())
-		case <-time.After(10 * time.Millisecond):
+		case <-time.After(delay):
+			delay = min(2*delay, 10*time.Millisecond)
 		}
 	}
 }

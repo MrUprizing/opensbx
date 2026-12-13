@@ -115,7 +115,41 @@ func TestFirecrackerOfflineBoot(t *testing.T) {
 	defer cancel()
 	client, _ := testClient(t)
 	client.backend = vmm{}
-	client.clone = func(ctx context.Context, _, _, disk string) (v1.Config, error) {
+	// Simulate a failed clone after the VMM is already running. The staged
+	// inode must still be private and rollback must reclaim the empty VM.
+	var failedID string
+	var aclErr error
+	var config struct {
+		Drives []struct {
+			Path string `json:"path_on_host"`
+		} `json:"drives"`
+	}
+	client.clone = func(_ context.Context, _, _, disk string, prepare func(string) error) (v1.Config, error) {
+		failedID = filepath.Base(filepath.Dir(disk))
+		staged := disk + ".test"
+		if err := os.WriteFile(staged, nil, 0600); err != nil {
+			return v1.Config{}, err
+		}
+		if err := prepare(staged); err != nil {
+			return v1.Config{}, err
+		}
+		_, aclErr = unix.Getxattr(staged, "system.posix_acl_access", nil)
+		if err := api(ctx, host.Jail(failedID)+"/api.sock", "GET", "/vm/config", "", &config); err != nil {
+			return v1.Config{}, err
+		}
+		return v1.Config{}, io.ErrUnexpectedEOF
+	}
+	_, err := client.Create(ctx, testRequest())
+	require.ErrorIs(t, err, io.ErrUnexpectedEOF)
+	require.ErrorIs(t, aclErr, unix.ENODATA)
+	require.Len(t, config.Drives, 1)
+	require.Equal(t, "/empty", config.Drives[0].Path)
+	require.NoDirExists(t, host.Jail(failedID))
+	require.NoDirExists(t, client.path(failedID))
+	require.NoDirExists(t, "/sys/fs/cgroup/opensbx/"+failedID)
+	require.NoDirExists(t, "/run/opensbx-fcnet/"+failedID)
+
+	client.clone = func(ctx context.Context, _, _, disk string, prepare func(string) error) (v1.Config, error) {
 		dir := t.TempDir()
 		for _, sub := range []string{"dev", "proc", "sys", "etc", "tmp", "bin"} {
 			require.NoError(t, os.Mkdir(filepath.Join(dir, sub), 0755))
@@ -127,7 +161,8 @@ func TestFirecrackerOfflineBoot(t *testing.T) {
 		require.NoError(t, os.WriteFile(dir+"/bin/busybox", bin, 0755))
 		require.NoError(t, os.WriteFile(disk, nil, 0600))
 		require.NoError(t, os.Truncate(disk, 128<<20))
-		return v1.Config{}, exec.CommandContext(ctx, "mke2fs", "-q", "-F", "-t", "ext4", "-d", dir, disk).Run()
+		require.NoError(t, exec.CommandContext(ctx, "mke2fs", "-q", "-F", "-t", "ext4", "-d", dir, disk).Run())
+		return v1.Config{}, prepare(disk)
 	}
 	req := testRequest()
 	req.Ports = []string{"8080/tcp", "8080/udp"}

@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -26,7 +27,7 @@ func TestGuestHandshakeRetriesOnlyBeforeAdmission(t *testing.T) {
 	dir, err := os.MkdirTemp("", "vs")
 	require.NoError(t, err)
 	defer os.RemoveAll(dir)
-	socket := filepath.Join(dir, "sock")
+	socket := filepath.Join(dir, "guest.sock")
 	ln, err := net.Listen("unix", socket)
 	require.NoError(t, err)
 	defer ln.Close()
@@ -34,7 +35,7 @@ func TestGuestHandshakeRetriesOnlyBeforeAdmission(t *testing.T) {
 	defer cancel()
 	result := make(chan error, 1)
 	go func() {
-		result <- configureGuest(ctx, socket, gp.Config{User: "app", Env: []string{"X=a b"}})
+		result <- configureGuest(ctx, dir, gp.Config{User: "app", Env: []string{"X=a b"}}, false)
 	}()
 	accept := func() net.Conn {
 		t.Helper()
@@ -57,6 +58,23 @@ func TestGuestHandshakeRetriesOnlyBeforeAdmission(t *testing.T) {
 	require.Equal(t, []string{"X=a b"}, f.Config.Env)
 	require.NoError(t, g.Close())
 	require.ErrorIs(t, <-result, io.EOF, "a lost reply must not replay configuration")
+
+	// A failed drive switch must not send guest configuration or retry.
+	apiSocket, err := net.Listen("unix", filepath.Join(dir, "api.sock"))
+	require.NoError(t, err)
+	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusConflict)
+	})}
+	go server.Serve(apiSocket)
+	defer server.Close()
+	go func() { result <- configureGuest(ctx, dir, gp.Config{}, true) }()
+	g = accept()
+	_, err = io.WriteString(g, "OK 10002\n")
+	require.NoError(t, err)
+	require.ErrorContains(t, <-result, "PATCH /drives/rootfs: HTTP 409")
+	_, err = gp.Read(g)
+	require.ErrorIs(t, err, io.EOF)
+	require.NoError(t, g.Close())
 
 	go func() { result <- shutdownGuest(ctx, socket) }()
 	g = accept()
