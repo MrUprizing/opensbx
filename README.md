@@ -52,6 +52,9 @@ For a one-off command, `opensbx run node:22 -- node --version` removes its sandb
 after execution. Use `opensbx run -it node:22 -- sh` for an interactive shell.
 See [templates and one-off runs](docs/usage.md#templates-and-one-off-runs) and
 [binary files and directories](docs/usage.md#binary-files-and-directories).
+For repeated short tasks, use `opensbx start --prewarm` or prepare an already
+pulled image with `opensbx warm node:22-alpine`. See [single-use reserves and
+history controls](docs/usage.md#prewarming).
 Reuse a prepared filesystem with [snapshots and clones](docs/snapshots.md),
 check [gVisor isolation](docs/gvisor.md), or use the [MCP agent tools](docs/mcp.md).
 Use `opensbx help exec` for options. Management never auto-starts the server.

@@ -10,6 +10,27 @@ Normal `go test ./...` does not run live benchmarks. CI records runtime-free
 microbenchmarks; live runs are manual unless a dedicated scheduled runner is
 configured. Regression signals are informational, not release gates.
 
+## Single-use reserve comparison
+
+With the [live prerequisites](#live-prerequisites), run separately for each
+runtime (`docker` or `container`):
+
+```sh
+OPENSBX_E2E_RUNTIME=docker go test -tags='e2e performance' ./e2e \
+  -run '^TestPrewarmPerformance$' -count=1 -v -timeout=5m
+```
+
+The test primes the native image cache, then measures nine creations and nine
+sequential `echo` runs per mode, first without reserves and then with one
+ready guest. On supported Docker hosts the hit includes raising the idle
+limits to the requested defaults and checking the updated container.
+It reports creation, first stdout and total run time (including
+deletion) separately. Initial preparation and the
+remaining wait for replenishment after each run are outside those timings.
+It also compares four simultaneous requests with zero and two ready guests.
+The idle memory sample comes from native guest stats and excludes host VM
+overhead. This diagnostic prints local observations, not a release threshold.
+
 ## Runtime-free regression checks
 
 CI runs the existing synthetic collector, lifecycle, stream and report tests

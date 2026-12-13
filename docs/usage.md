@@ -185,6 +185,83 @@ shutdown. After a crash it resumes verified removal at startup. A lost final
 response does not confirm success. A normal `create` sandbox instead stops on
 expiry. `run` does not support detached execution or retained command history.
 
+### Prewarming
+
+Prepare a fresh sandbox before the next `run` or `create`. Automatic warming
+is opt-in at daemon startup. Manual reservations also work with a plain
+`opensbx start`.
+
+```sh
+opensbx start --prewarm
+opensbx image pull node:22-alpine
+opensbx warm node:22-alpine --count 2
+opensbx warm ls
+opensbx run node:22-alpine -- node --version
+opensbx warm rm node:22-alpine
+opensbx warm rm --all
+```
+
+`warm IMAGE` waits for the requested idle count (default 1). Running it again
+sets a new target. An explicit target takes priority over automatic warming
+and lasts until removal or daemon shutdown. `warm ls` shows ready and target
+counts, mode and last use. All warm commands support `--json`.
+
+With `--prewarm`, the daemon keeps one spare per recent image. It evicts the
+least recently used automatic target when it needs space. Targets do not
+expire with inactivity. Each hit consumes a fresh instance, starts the requested
+TTL and triggers background replenishment. A miss uses normal creation. The
+daemon prepares one guest at a time, with at most eight manual and automatic
+slots combined. This limits idle capacity, not concurrent user workloads.
+`warm rm` releases current reserves; later use can train the daemon again.
+
+| Runtime | Automatic images | Idle size and assignment |
+| --- | ---: | --- |
+| Docker with `runc` and CPU, memory and swap limits | 3 | 0.25 CPU and 256 MiB. OpenSBX raises the limits and verifies them before assignment. Requests below either minimum use normal creation. |
+| Other Docker configurations | 3 | Only the default 1 CPU and 1 GiB size is eligible. |
+| Apple Container | 1 | The last successful eligible size for the image. A different size uses normal creation and replaces the reserve for next time. |
+
+For example, `opensbx run node:22-alpine --cpus 2 --memory 2GiB -- node --version`
+can use a smaller Docker reserve. On Apple Container, a new manual target starts
+at 1 CPU and 1 GiB unless there is already a target for the image. Changing the
+size preserves the requested manual count.
+
+Under host memory pressure the daemon releases automatic spares and suspends
+their preparation. `warm ls` shows `auto (memory pressure)` (`paused: true`
+in JSON). Automatic warming resumes after 30 seconds of normal readings.
+Manual targets and assigned sandboxes are unaffected. Running reserves can
+keep Docker Desktop's Resource Saver from stopping its VM. Use `opensbx warm
+rm --all` to release all reserves.
+
+Only local images with the same reference and pinned OCI content, the daemon's
+default isolation policy, no published ports and no creation
+environment overrides are eligible. Docker images declaring `VOLUME` bypass
+prewarming to avoid creating unused anonymous volumes. Other requests,
+including snapshot restores, follow normal creation. Prewarming starts real containers or VMs:
+the image's startup code can run and use the configured network before a
+request arrives. No image is pulled implicitly.
+
+```sh
+opensbx warm history ls      # Show the preference and remembered images
+opensbx warm history off     # Disable learning across restarts, keep session warming
+opensbx warm history on      # Enable persistence again
+opensbx warm history clear   # Forget images without changing the preference
+```
+
+History is enabled by default and scoped to the runtime's execution database.
+It remembers up to three eligible image references, digests, isolation
+defaults, idle sizes and use times, never command arguments, injected environment values
+or sandbox contents. `off` preserves previous entries for explicit inspection
+but prevents automatic replay and recording. `clear` leaves live reserves
+alone. On the next `--prewarm` start, eligible entries are prepared in the
+background from scratch, up to the runtime's automatic image limit.
+Changed or missing images and incompatible isolation
+settings are skipped. A plain start never replays history.
+
+The same reserves serve REST and MCP creation and one-off runs. Authenticated
+REST controls: `GET /v1/warm`, `POST /v1/warm` with `{"image":"node:22-alpine","count":2}`,
+`DELETE /v1/warm` with `{"image":"node:22-alpine"}` or `{"all":true}`,
+`GET /v1/warm/history` and `POST /v1/warm/history/{on|off|clear}`.
+
 ### Interactive sessions
 
 ```sh

@@ -10,13 +10,17 @@ import (
 	"github.com/spf13/cobra"
 )
 
-type serverOptions struct{ runtime, dataDir, logFile, legacyDB, minimum, isolation string }
+type serverOptions struct {
+	runtime, dataDir, logFile, legacyDB, minimum, isolation string
+	prewarm                                                 bool
+}
 
 func bindServerOptions(cmd *cobra.Command) *serverOptions {
 	o := &serverOptions{}
 	fs := cmd.Flags()
 	fs.StringVar(&o.runtime, "runtime", "", "Runtime: docker or container (Apple)")
 	if cmd.Name() != "stop" {
+		fs.BoolVar(&o.prewarm, "prewarm", false, "Start single-use sandboxes for recent local images, including saved history")
 		fs.StringVar(&o.isolation, "isolation", "default", "Sandbox isolation: default or gvisor (Docker runsc only)")
 		_ = cmd.RegisterFlagCompletionFunc("isolation", fixedCompletions("default", "gvisor"))
 		fs.StringVar(&o.minimum, "minimum-profile", "compatible", "Minimum sandbox isolation: compatible or restricted")
@@ -41,6 +45,9 @@ func (o *serverOptions) arguments(cmd *cobra.Command) []string {
 	args := []string{"--addr", addr, "--runtime", o.runtime, "--data-dir", o.dataDir, "--log-file", o.logFile, "--legacy-db", o.legacyDB}
 	if cmd.Name() != "stop" {
 		args = append(args, "--minimum-profile", o.minimum, "--isolation", o.isolation)
+		if o.prewarm {
+			args = append(args, "--prewarm")
+		}
 	}
 	return args
 }

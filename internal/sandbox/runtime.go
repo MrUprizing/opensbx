@@ -17,6 +17,7 @@ type CreateOptions struct {
 	Env       []string
 }
 type RunOptions struct {
+	Warm      bool
 	Ephemeral bool
 	ImageRef  string
 	Security  SecurityPolicy

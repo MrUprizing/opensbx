@@ -14,6 +14,7 @@ import (
 const DefaultAddr = "127.0.0.1:18089"
 
 type Config struct {
+	Prewarm        bool
 	MinimumProfile string
 	Isolation      string
 	Runtime        string
@@ -61,6 +62,7 @@ func Parse(args []string) (*Config, error) {
 	addr := fs.String("addr", envOrDefault("ADDR", DefaultAddr), "Loopback HTTP address for API, MCP and sandbox URLs")
 	logFile := fs.String("log-file", envOrDefault("LOG_FILE", "opensbx.log"), "Path to log file")
 	runtime := fs.String("runtime", "", "Sandbox runtime: docker or container")
+	prewarm := fs.Bool("prewarm", false, "Prepare single-use sandboxes for recently used local images")
 	isolation := fs.String("isolation", "default", "Sandbox isolation: default or gvisor (Docker only)")
 	minimum := fs.String("minimum-profile", "compatible", "Minimum sandbox isolation profile")
 	dataDir := fs.String("data-dir", DefaultDataDir(), "OpenSBX local data directory")
@@ -88,7 +90,7 @@ func Parse(args []string) (*Config, error) {
 	default:
 		return nil, fmt.Errorf("--isolation must be default or gvisor")
 	}
-	return &Config{MinimumProfile: *minimum, Isolation: *isolation, Runtime: *runtime, Addr: *addr, APIKey: os.Getenv("API_KEY"), LogFile: normalizeLogFile(*logFile), DataDir: *dataDir, LegacyDB: *legacyDB}, nil
+	return &Config{Prewarm: *prewarm, MinimumProfile: *minimum, Isolation: *isolation, Runtime: *runtime, Addr: *addr, APIKey: os.Getenv("API_KEY"), LogFile: normalizeLogFile(*logFile), DataDir: *dataDir, LegacyDB: *legacyDB}, nil
 }
 
 func ValidateAddr(addr string) error {

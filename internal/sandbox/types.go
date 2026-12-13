@@ -15,11 +15,23 @@ type ResourceLimits struct {
 	MemoryMB int64
 	CPUs     float64
 }
+
+func (r ResourceLimits) WithDefaults() ResourceLimits {
+	if r.MemoryMB == 0 {
+		r.MemoryMB = 1024
+	}
+	if r.CPUs == 0 {
+		r.CPUs = 1
+	}
+	return r
+}
+
 type Capabilities struct {
 	Security             SecurityCapabilities
 	Runtime, Version     string
 	Isolation            string
 	Snapshots            bool
+	ElasticWarm          bool
 	Platform             Platform
 	Pause, FractionalCPU bool
 }

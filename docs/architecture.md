@@ -173,6 +173,44 @@ they do not certify complete history. The client bounds encoded NDJSON records t
 Exceeding either fails observation and cancels attachment, without partial successful
 JSON, guest signaling or inferring terminal success from EOF.
 
+## Single-use prewarming
+
+`Service.StartWarming` starts after recovery and minimum-profile checks.
+The daemon keeps target counts and ready IDs in memory. A target worker
+resolves a local image and uses the regular provisioning transaction, including
+native image verification. Only one worker can fill at a time. The database
+marks each reserve `warm` and `ephemeral` at creation, before adoption.
+Inventory, direct public operations and proxy routing exclude warm owners.
+
+Ordinary creation resolves the current catalog entry and effective policy
+before looking for a compatible instance. A caller removes one candidate under
+the manager lock and releases the lock before native I/O. Under the native
+lifecycle lock, the adapter verifies ownership, image, policy, resources,
+running state and deadline. A conditional SQLite update clears `warm`, sets
+`ephemeral` according to the request and replaces the idle watchdog with the
+requested expiration. The runtime replaces its timer under the same lock.
+Rejected candidates are discarded; a miss follows the normal creation path.
+There is no path from a user-owned instance back to a reserve.
+
+On supported Docker `runc` hosts, the idle size is 0.25 CPU and 256 MiB.
+Before the ownership update, `ContainerUpdate` raises CPU, RAM and combined
+RAM + swap limits. A second inspect must confirm the limits, policy, owner,
+PID, start time and restart count. Warnings and ambiguous outcomes reject
+the guest. Apple Container requires an exact size match and learns a new
+size only after successful creation.
+
+The least recently used automatic image yields to new targets (three images
+on Docker, one on Apple Container). The 24-hour watchdog applies to individual
+guests. Every five seconds the daemon checks for macOS warning/critical
+pressure or Linux `MemAvailable` below 5% of `MemTotal`. It cancels automatic
+fills and releases idle automatic guests while retaining the targets. Thirty
+seconds of normal readings allow fills to restart. Manual targets take priority.
+
+The [history preference and recent image list](usage.md#prewarming) are stored
+together per runtime. Restart recovery deletes interrupted ephemeral owners
+and a new `--prewarm` session builds fresh instances from eligible entries.
+History never restores manual target counts or extends a sandbox's lifetime.
+
 ## Lifecycle concurrency
 
 Both adapters use `runtimeio.Lifecycle`. A mutation takes shared admission and

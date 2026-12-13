@@ -198,6 +198,19 @@ func runServer(args []string) (result error) {
 		defer unbind()
 	}
 	app.SetAddress(listener.Addr())
+	stopWarming, err := app.StartWarming(ctx, cfg.Prewarm)
+	if err != nil {
+		return fmt.Errorf("prewarm setup: %w", err)
+	}
+	// History replay can start native resources before readiness is published.
+	// Drain them on startup errors as well as on a normal shutdown.
+	defer func() {
+		stopWarming()
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+		defer cancel()
+		dc.Shutdown(shutdownCtx)
+		log.Println("server stopped")
+	}()
 	proxyHandler := proxyServer.Handler()
 
 	log.Printf("logs file: %s", cfg.LogFile)
@@ -269,11 +282,6 @@ func runServer(args []string) (result error) {
 	}
 
 	log.Println("shutting down: stopping tracked sandboxes...")
-	sandboxShutdownCtx, cancelSandboxes := context.WithTimeout(context.Background(), 45*time.Second)
-	defer cancelSandboxes()
-	dc.Shutdown(sandboxShutdownCtx)
-
-	log.Println("server stopped")
 	return nil
 }
 

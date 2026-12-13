@@ -1,0 +1,410 @@
+package service
+
+import (
+	"context"
+	"sync"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"opensbx/internal/database"
+	"opensbx/internal/runtimeio"
+	"opensbx/internal/sandbox"
+	"opensbx/internal/testsupport"
+
+	"github.com/stretchr/testify/require"
+)
+
+// Exercise real adapter lookups and SQLite ownership with a hermetic native
+// engine. Block a fill to force a simultaneous miss or target removal.
+type warmEngine struct {
+	*runtimeEngineFake
+	gate    chan struct{}
+	entered chan struct{}
+}
+
+func (e *warmEngine) Create(ctx context.Context, req runtimeio.CreateSandboxRequest) (runtimeio.CreateSandboxResponse, error) {
+	if req.Warm && e.gate != nil {
+		select {
+		case e.entered <- struct{}{}:
+		default:
+		}
+		select {
+		case <-e.gate:
+		case <-ctx.Done():
+			return runtimeio.CreateSandboxResponse{}, ctx.Err()
+		}
+	}
+	id := sandbox.CreationID(ctx, "")
+	native := "native-" + id
+	expires := time.Now().Add(req.TTL())
+	err := e.repo.CreateOwnership(database.Sandbox{ID: id, NativeID: native, RuntimeKind: "fake", Name: id,
+		AttemptToken: native, Security: &req.Security, ImageRef: req.ImageRef, Ephemeral: req.Ephemeral, Warm: req.Warm, ExpiresAt: &expires})
+	return runtimeio.CreateSandboxResponse{ID: native, Name: id}, err
+}
+
+func (e *warmEngine) HandleWarm(ctx context.Context, id string, action runtimeio.WarmAction) error {
+	repo := e.repo.WithContext(ctx)
+	now := time.Now()
+	row, err := action.Owner(repo, "fake", id, now)
+	if err != nil {
+		return err
+	}
+	if action.Discard {
+		return repo.DeleteSandbox(id)
+	}
+	if action.Claim {
+		return repo.ClaimWarm(*row, action.Ephemeral, now, now.Add(action.TTL))
+	}
+	return nil
+}
+
+type warmCache struct{ *cacheFake }
+
+func (c warmCache) Materialize(_ context.Context, image sandbox.Image) (string, error) {
+	return image.ManifestDigest, nil
+}
+
+const warmRef = "example.test/team/app:stable"
+
+func warmFixture(t *testing.T, auto, block bool) (*Service, *warmEngine) {
+	t.Helper()
+	s, f, c, repo, _, _, _ := openPreparedService(t, sandbox.Capabilities{Runtime: "fake", Security: sandbox.SecurityCapabilities{NetworkNone: true}})
+	engine := &warmEngine{runtimeEngineFake: f}
+	if block {
+		engine.gate = make(chan struct{})
+		engine.entered = make(chan struct{}, 1)
+	}
+	adapter := runtimeio.New(engine, warmCache{c}, repo)
+	s.Runtime, s.cache = adapter, adapter
+	stop, err := s.startWarming(t.Context(), auto, func() bool { return false })
+	require.NoError(t, err)
+	t.Cleanup(stop)
+	return s, engine
+}
+
+func TestWarmRemovalCancelsFillAndDoesNotWaitForMiss(t *testing.T) {
+	s, engine := warmFixture(t, true, true)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	first, err := s.Create(ctx, createOptions(warmRef))
+	require.NoError(t, err)
+	select {
+	case <-engine.entered:
+	case <-ctx.Done():
+		t.Fatal("automatic fill did not start")
+	}
+	second, err := s.Create(ctx, createOptions(warmRef))
+	require.NoError(t, err)
+	require.NotEqual(t, first.ID, second.ID)
+	require.NoError(t, s.RemoveWarm(ctx, ""))
+	require.Empty(t, s.ListWarm())
+	rows, err := s.repo.FindAll()
+	require.NoError(t, err)
+	require.Len(t, rows, 2)
+}
+
+func TestWarmConcurrentAcquisitionAndPrivateAccess(t *testing.T) {
+	s, _ := warmFixture(t, false, false)
+	ctx := t.Context()
+	s.caps.Snapshots = true
+	require.NoError(t, s.OpenSnapshots(ctx, t.TempDir()))
+	_, err := s.Warm(ctx, warmRef, 2)
+	require.NoError(t, err)
+	rows, err := s.repo.FindAll()
+	require.NoError(t, err)
+	require.Len(t, rows, 2)
+	for _, row := range rows {
+		_, err := s.Inspect(ctx, sandbox.SandboxID(row.ID))
+		require.ErrorIs(t, err, sandbox.ErrNotFound)
+		_, err = s.Route(ctx, row.Name)
+		require.ErrorIs(t, err, sandbox.ErrNotFound)
+		require.ErrorIs(t, s.WriteFile(ctx, sandbox.SandboxID(row.ID), "/tmp/file", "private"), sandbox.ErrNotFound)
+		_, err = s.CreateSnapshot(ctx, sandbox.SandboxID(row.ID), "private")
+		require.ErrorIs(t, err, sandbox.ErrNotFound)
+	}
+	for _, opts := range []sandbox.CreateOptions{
+		{Image: warmRef, Security: sandbox.SecurityOptions{Network: "none"}},
+		{Image: warmRef, Resources: sandbox.ResourceLimits{MemoryMB: 512}},
+		{Image: warmRef, Ports: []sandbox.Port{{Number: 3000, Protocol: "tcp"}}},
+		{Image: warmRef, Env: []string{"MODE=custom"}},
+	} {
+		_, err := s.Create(ctx, opts)
+		require.NoError(t, err)
+	}
+	require.Equal(t, 2, s.ListWarm()[0].Ready)
+	var wg sync.WaitGroup
+	ids := make(chan sandbox.SandboxID, 8)
+	for range cap(ids) {
+		wg.Go(func() {
+			item, err := s.Create(ctx, createOptions(warmRef))
+			if err != nil {
+				t.Errorf("create: %v", err)
+			}
+			ids <- item.ID
+		})
+	}
+	wg.Wait()
+	close(ids)
+	seen := map[string]bool{}
+	for id := range ids {
+		require.False(t, seen[string(id)])
+		seen[string(id)] = true
+	}
+	require.True(t, seen[rows[0].ID] && seen[rows[1].ID])
+	require.NoError(t, s.RemoveWarm(ctx, ""))
+	for id := range seen {
+		row, err := s.repo.FindByID(id)
+		require.NoError(t, err)
+		require.NotNil(t, row)
+		require.False(t, row.Ephemeral || row.Warm)
+	}
+}
+
+func TestWarmDockerVolumeDoesNotCreateSpeculativeStorage(t *testing.T) {
+	s, engine, cache, _, store, platform, _ := openPreparedService(t, sandbox.Capabilities{Runtime: "docker"})
+	archive, _ := testsupport.OCIArchivePlatform(t, platform, "/data")
+	require.NoError(t, store.Import(t.Context(), archive, warmRef, platform))
+	stop, err := s.StartWarming(t.Context(), true)
+	require.NoError(t, err)
+	t.Cleanup(stop)
+	_, err = s.Warm(t.Context(), warmRef, 1)
+	require.ErrorIs(t, err, sandbox.ErrInvalidInput)
+	require.Zero(t, cache.materializations)
+	require.Empty(t, engine.calls)
+	_, err = s.Create(t.Context(), createOptions(warmRef))
+	require.NoError(t, err)
+	require.Empty(t, s.ListWarm())
+	_, entries, err := s.WarmHistory(t.Context(), "ls")
+	require.NoError(t, err)
+	require.Empty(t, entries)
+}
+
+func TestRetagCannotConsumeOldReserve(t *testing.T) {
+	s, _ := warmFixture(t, false, false)
+	ctx := t.Context()
+	_, err := s.Warm(ctx, warmRef, 1)
+	require.NoError(t, err)
+	old, err := s.repo.FindAll()
+	require.NoError(t, err)
+	require.Len(t, old, 1)
+	archive, platform := testsupport.OCIArchive(t)
+	require.NoError(t, s.images.Import(ctx, archive, warmRef, platform))
+	item, err := s.Create(ctx, createOptions(warmRef))
+	require.NoError(t, err)
+	require.NotEqual(t, old[0].ID, string(item.ID))
+	require.Empty(t, s.ListWarm())
+}
+
+func TestWarmCancellationAbandonsUnconfirmedTarget(t *testing.T) {
+	s, engine := warmFixture(t, false, true)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	result := make(chan error, 1)
+	go func() {
+		_, err := s.Warm(ctx, warmRef, 2)
+		result <- err
+	}()
+	select {
+	case <-engine.entered:
+		cancel()
+	case <-ctx.Done():
+		t.Fatal("manual fill did not start")
+	}
+	require.ErrorIs(t, <-result, context.Canceled)
+	require.Empty(t, s.ListWarm())
+	close(engine.gate)
+	_, err := s.Warm(t.Context(), warmRef, 1)
+	require.NoError(t, err)
+	require.NoError(t, s.RemoveWarm(t.Context(), warmRef))
+	rows, err := s.repo.FindAll()
+	require.NoError(t, err)
+	require.Empty(t, rows)
+}
+
+func TestWarmExpiredSlotFallsBackAndReplenishes(t *testing.T) {
+	s, _ := warmFixture(t, false, false)
+	ctx := t.Context()
+	_, err := s.Warm(ctx, warmRef, 1)
+	require.NoError(t, err)
+	rows, err := s.repo.FindAll()
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	past := time.Now().Add(-time.Minute)
+	rows[0].ExpiresAt = &past
+	require.NoError(t, s.repo.Save(rows[0]))
+	created, err := s.Create(ctx, createOptions(warmRef))
+	require.NoError(t, err)
+	require.NotEqual(t, rows[0].ID, string(created.ID))
+	require.Eventually(t, func() bool {
+		targets := s.ListWarm()
+		return len(targets) == 1 && targets[0].Ready == 1
+	}, 5*time.Second, 10*time.Millisecond)
+	require.NoError(t, s.RemoveWarm(ctx, ""))
+	remaining, err := s.repo.FindAll()
+	require.NoError(t, err)
+	require.Len(t, remaining, 1)
+	require.Equal(t, string(created.ID), remaining[0].ID)
+	history, err := s.repo.LoadWarmHistory("fake")
+	require.NoError(t, err)
+	require.Empty(t, history.Recent)
+}
+
+func TestWarmAutomaticEvictionAndManualPriority(t *testing.T) {
+	s, _ := warmFixture(t, true, false)
+	ctx := t.Context()
+	archive, platform := testsupport.OCIArchive(t)
+	for _, ref := range []string{"one:local", "two:local", "three:local", "four:local"} {
+		require.NoError(t, s.images.Import(ctx, archive, ref, platform))
+		_, err := s.Create(ctx, createOptions(ref))
+		require.NoError(t, err)
+	}
+	require.Len(t, s.ListWarm(), 3)
+	history, err := s.repo.LoadWarmHistory("fake")
+	require.NoError(t, err)
+	require.Len(t, history.Recent, 3)
+	require.Equal(t, "four:local", history.Recent[0].Image.Ref)
+	require.Equal(t, "two:local", history.Recent[2].Image.Ref)
+	_, err = s.Warm(ctx, warmRef, 7)
+	require.NoError(t, err)
+	_, err = s.Warm(ctx, "one:local", 2)
+	require.ErrorIs(t, err, sandbox.ErrInvalidInput)
+	targets := s.ListWarm()
+	require.Len(t, targets, 2)
+	require.Equal(t, "four:local", targets[1].Image)
+	s.warm.setPressure(true)
+	targets = s.ListWarm()
+	require.True(t, targets[1].Paused)
+	require.False(t, targets[0].Paused)
+	require.Equal(t, 7, targets[0].Ready)
+	target, err := s.Warm(ctx, warmRef, 1)
+	require.NoError(t, err)
+	require.Equal(t, 1, target.Ready)
+	require.NoError(t, s.RemoveWarm(ctx, ""))
+}
+
+func TestPressureReclaimsOnlyIdleAutomaticGuestsAndResumes(t *testing.T) {
+	s, _ := warmFixture(t, true, false)
+	ctx := t.Context()
+	first, err := s.Create(ctx, createOptions(warmRef))
+	require.NoError(t, err)
+	waitForRows := func(count int) {
+		t.Helper()
+		require.Eventually(t, func() bool {
+			rows, err := s.repo.FindAll()
+			return err == nil && len(rows) == count && s.ListWarm()[0].Ready == count-1
+		}, 5*time.Second, 10*time.Millisecond)
+	}
+	waitForRows(2)
+	s.warm.setPressure(true)
+	waitForRows(1)
+	row, err := s.repo.FindByID(string(first.ID))
+	require.NoError(t, err)
+	require.NotNil(t, row)
+	require.True(t, s.ListWarm()[0].Paused)
+	s.warm.setPressure(false)
+	waitForRows(2)
+	require.NoError(t, s.RemoveWarm(ctx, ""))
+}
+
+func TestPressureRecoveryRequiresStableReadings(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		p := &warmManager{ctx: ctx}
+		start := time.Now()
+		go p.watchPressure(func() bool {
+			elapsed := time.Since(start)
+			return elapsed == 5*time.Second || elapsed == 35*time.Second
+		})
+		synctest.Wait()
+		pausedAfter := func(d time.Duration) bool {
+			time.Sleep(d)
+			synctest.Wait()
+			p.mu.Lock()
+			defer p.mu.Unlock()
+			return p.paused
+		}
+		require.True(t, pausedAfter(5*time.Second))
+		require.True(t, pausedAfter(60*time.Second))
+		require.False(t, pausedAfter(5*time.Second))
+	})
+}
+
+func TestPressureInterruptsFillWithoutForgettingTarget(t *testing.T) {
+	s, engine := warmFixture(t, true, true)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	_, err := s.Create(ctx, createOptions(warmRef))
+	require.NoError(t, err)
+	select {
+	case <-engine.entered:
+	case <-ctx.Done():
+		t.Fatal("fill did not start")
+	}
+	s.warm.setPressure(true)
+	require.Eventually(t, func() bool {
+		s.warm.mu.Lock()
+		defer s.warm.mu.Unlock()
+		g := s.warm.targets[warmRef]
+		return g != nil && g.cancelFill == nil && len(g.ready) == 0
+	}, time.Second, time.Millisecond)
+	close(engine.gate)
+	s.warm.setPressure(false)
+	require.Eventually(t, func() bool { return s.ListWarm()[0].Ready == 1 }, time.Second, time.Millisecond)
+	require.NoError(t, s.RemoveWarm(ctx, ""))
+}
+
+func TestAppleWarmKeepsLastSizeAndOneAutomaticImage(t *testing.T) {
+	s, _ := warmFixture(t, false, false)
+	s.warm.stop()
+	s.caps.Runtime = "container"
+	ctx := t.Context()
+	start := func() {
+		stop, err := s.startWarming(ctx, true, func() bool { return false })
+		require.NoError(t, err)
+		t.Cleanup(stop)
+	}
+	start()
+	archive, platform := testsupport.OCIArchive(t)
+	require.NoError(t, s.images.Import(ctx, archive, "one:local", platform))
+	_, err := s.Create(ctx, createOptions("one:local"))
+	require.NoError(t, err)
+	opts := sandbox.CreateOptions{Image: warmRef, Resources: sandbox.ResourceLimits{CPUs: 2, MemoryMB: 768}}
+	_, err = s.Create(ctx, opts)
+	require.NoError(t, err)
+	ready := func() sandbox.SandboxID {
+		t.Helper()
+		var id sandbox.SandboxID
+		require.Eventually(t, func() bool {
+			s.warm.mu.Lock()
+			defer s.warm.mu.Unlock()
+			g := s.warm.targets[warmRef]
+			if len(s.warm.targets) != 1 || g == nil || g.key.Resources != opts.Resources || len(g.ready) == 0 {
+				return false
+			}
+			id = g.ready[0].ID
+			return true
+		}, 5*time.Second, 10*time.Millisecond)
+		return id
+	}
+	ready()
+	require.NoError(t, s.RemoveWarm(ctx, ""))
+	s.warm.stop()
+	start()
+	restored := ready()
+	claim, err := s.Create(ctx, opts)
+	require.NoError(t, err)
+	require.Equal(t, restored, claim.ID)
+	_, err = s.Warm(ctx, warmRef, 2)
+	require.NoError(t, err)
+	old := ready()
+	opts.Resources = sandbox.ResourceLimits{CPUs: 1, MemoryMB: 512}
+	miss, err := s.Create(ctx, opts)
+	require.NoError(t, err)
+	require.NotEqual(t, old, miss.ID)
+	require.NotEqual(t, old, ready())
+	require.True(t, s.ListWarm()[0].Manual)
+	require.Equal(t, 2, s.ListWarm()[0].Target)
+	require.NoError(t, s.RemoveWarm(ctx, ""))
+}

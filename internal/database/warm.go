@@ -1,0 +1,49 @@
+package database
+
+import (
+	"time"
+
+	"opensbx/internal/sandbox"
+
+	"gorm.io/gorm"
+)
+
+// The daemon holds the execution DB lock. Save the preference and bounded
+// most-recently-used list together so a restart sees a consistent decision.
+type WarmHistory struct {
+	Runtime  string `gorm:"primaryKey"`
+	Disabled bool
+	Recent   []sandbox.WarmUsage `gorm:"serializer:json;type:text"`
+}
+
+func (r *Repository) LoadWarmHistory(runtime string) (WarmHistory, error) {
+	h := WarmHistory{Runtime: runtime}
+	err := r.db.Where("runtime = ?", runtime).Find(&h).Error
+	return h, err
+}
+
+func (r *Repository) SaveWarmHistory(h WarmHistory) error {
+	return r.db.Save(&h).Error
+}
+
+// ClaimWarm runs under the native lifecycle lock. Only this transition may
+// replace an idle deadline and transfer ownership to a persistent sandbox.
+func (r *Repository) ClaimWarm(row Sandbox, ephemeral bool, now, deadline time.Time) error {
+	return r.db.Transaction(func(tx *gorm.DB) error {
+		if err := (&Repository{db: tx}).RequireIdle(row.RuntimeKind, row.NativeID); err != nil {
+			return err
+		}
+		result := tx.Model(&Sandbox{}).
+			Where("id = ? AND native_id = ? AND runtime_kind = ? AND attempt_token = ?", row.ID, row.NativeID, row.RuntimeKind, row.AttemptToken).
+			Where("warm = ? AND ephemeral = ? AND expires_at > ?", true, true, now).
+			Where("image_root = ? AND image_manifest = ?", row.ImageRoot, row.ImageManifest).
+			Updates(map[string]any{"warm": false, "ephemeral": ephemeral, "expires_at": deadline})
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected != 1 {
+			return sandbox.ErrNotFound
+		}
+		return nil
+	})
+}

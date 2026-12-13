@@ -272,6 +272,13 @@ definitions:
         description: bytes currently used
         type: integer
     type: object
+  models.RemoveWarmRequest:
+    properties:
+      all:
+        type: boolean
+      image:
+        type: string
+    type: object
   models.RenewExpirationRequest:
     properties:
       timeout:
@@ -465,6 +472,45 @@ definitions:
       security:
         $ref: '#/definitions/models.SecurityPolicy'
       size:
+        type: integer
+    type: object
+  models.WarmHistory:
+    properties:
+      enabled:
+        type: boolean
+      images:
+        items:
+          $ref: '#/definitions/models.WarmHistoryEntry'
+        type: array
+    type: object
+  models.WarmHistoryEntry:
+    properties:
+      image:
+        type: string
+      last_used:
+        type: string
+    type: object
+  models.WarmRequest:
+    properties:
+      count:
+        type: integer
+      image:
+        type: string
+    type: object
+  models.WarmStatus:
+    properties:
+      image:
+        type: string
+      last_used:
+        type: string
+      mode:
+        type: string
+      paused:
+        description: Automatic warming suspended by host memory pressure.
+        type: boolean
+      ready:
+        type: integer
+      target:
         type: integer
     type: object
 host: localhost:18089
@@ -1783,6 +1829,128 @@ paths:
       summary: Create a sandbox from a snapshot
       tags:
       - snapshots
+  /warm:
+    delete:
+      consumes:
+      - application/json
+      parameters:
+      - description: Specify image or all=true
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/models.RemoveWarmRequest'
+      responses:
+        "204":
+          description: No Content
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/internal_api.ErrorResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/internal_api.ErrorResponse'
+      security:
+      - ApiKeyAuth: []
+      summary: Remove a reserve or all reserves
+      tags:
+      - prewarming
+    get:
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            items:
+              $ref: '#/definitions/models.WarmStatus'
+            type: array
+      security:
+      - ApiKeyAuth: []
+      summary: List prewarm targets
+      tags:
+      - prewarming
+    post:
+      consumes:
+      - application/json
+      parameters:
+      - description: Local image and target count (1-8)
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/models.WarmRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/models.WarmStatus'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/internal_api.ErrorResponse'
+        "408":
+          description: Request Timeout
+          schema:
+            $ref: '#/definitions/internal_api.ErrorResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/internal_api.ErrorResponse'
+      security:
+      - ApiKeyAuth: []
+      summary: Set a manual reserve and wait until ready
+      tags:
+      - prewarming
+  /warm/history:
+    get:
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/models.WarmHistory'
+      security:
+      - ApiKeyAuth: []
+      summary: Show prewarm history and preference
+      tags:
+      - prewarming
+  /warm/history/{action}:
+    post:
+      parameters:
+      - description: History operation
+        enum:
+        - "on"
+        - "off"
+        - clear
+        in: path
+        name: action
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/models.WarmHistory'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/internal_api.ErrorResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/internal_api.ErrorResponse'
+      security:
+      - ApiKeyAuth: []
+      summary: Change prewarm history preference or clear remembered images
+      tags:
+      - prewarming
 securityDefinitions:
   ApiKeyAuth:
     description: Enter "Bearer {your-api-key}"

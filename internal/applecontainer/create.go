@@ -142,6 +142,7 @@ func (c *Client) Create(ctx context.Context, req runtimeio.CreateSandboxRequest)
 				row.Port = ports[0]
 			}
 			if err := c.rollback(id); err != nil {
+				row.Warm, row.Ephemeral = req.Warm, req.Warm
 				row.Security = &req.Security
 				saveErr := c.repo.CreateOwnership(row)
 				return result, errors.Join(createErr, err, saveErr)
@@ -163,7 +164,7 @@ func (c *Client) Create(ctx context.Context, req runtimeio.CreateSandboxRequest)
 			row.Port = ports[0]
 		}
 		row.Security = &req.Security
-		row.Ephemeral, row.ImageRef = req.Ephemeral, req.ImageRef
+		row.Warm, row.Ephemeral, row.ImageRef = req.Warm, req.Ephemeral, req.ImageRef
 		if err := c.repo.CommitCreation(op, row, runtimeio.AwaitAdoption(ctx)); err != nil {
 			rollbackErr := c.rollback(id)
 			if rollbackErr == nil {

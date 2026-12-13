@@ -116,7 +116,7 @@ func (c *Client) Create(ctx context.Context, req runtimeio.CreateSandboxRequest)
 		defer cancel()
 		if _, err := c.cli.ContainerRemove(cleanupCtx, result.ID, moby.ContainerRemoveOptions{Force: true}); err != nil && !errdefs.IsNotFound(err) {
 			// Retain ownership if a newly created resource could not be rolled back.
-			saveErr := c.repo.CreateOwnership(database.Sandbox{ID: sandbox.CreationID(ctx, result.ID), NativeID: result.ID, Name: name, Image: sandbox.CreationImage(ctx, req.Image), Port: mainPort, RuntimeKind: "docker", Isolation: isolation, AttemptToken: token, ExpiresAt: &deadline, Security: &req.Security})
+			saveErr := c.repo.CreateOwnership(database.Sandbox{Warm: req.Warm, Ephemeral: req.Warm, ID: sandbox.CreationID(ctx, result.ID), NativeID: result.ID, Name: name, Image: sandbox.CreationImage(ctx, req.Image), Port: mainPort, RuntimeKind: "docker", Isolation: isolation, AttemptToken: token, ExpiresAt: &deadline, Security: &req.Security})
 			createErr = errors.Join(createErr, fmt.Errorf("rollback sandbox %s: %w", result.ID, err), saveErr)
 		} else {
 			createErr = errors.Join(createErr, c.repo.DeleteOperation(op))
@@ -166,7 +166,7 @@ func (c *Client) Create(ctx context.Context, req runtimeio.CreateSandboxRequest)
 
 	// A successful create must have durable ownership metadata.
 	if err := c.repo.CommitCreation(op, database.Sandbox{
-		Ephemeral: req.Ephemeral, ImageRef: req.ImageRef,
+		Warm: req.Warm, Ephemeral: req.Ephemeral, ImageRef: req.ImageRef,
 		Security:    &req.Security,
 		Isolation:   isolation,
 		ID:          sandbox.CreationID(ctx, result.ID),

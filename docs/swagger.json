@@ -2033,6 +2033,203 @@
                     }
                 }
             }
+        },
+        "/warm": {
+            "get": {
+                "security": [
+                    {
+                        "ApiKeyAuth": []
+                    }
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "prewarming"
+                ],
+                "summary": "List prewarm targets",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "array",
+                            "items": {
+                                "$ref": "#/definitions/models.WarmStatus"
+                            }
+                        }
+                    }
+                }
+            },
+            "post": {
+                "security": [
+                    {
+                        "ApiKeyAuth": []
+                    }
+                ],
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "prewarming"
+                ],
+                "summary": "Set a manual reserve and wait until ready",
+                "parameters": [
+                    {
+                        "description": "Local image and target count (1-8)",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/models.WarmRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/models.WarmStatus"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.ErrorResponse"
+                        }
+                    },
+                    "408": {
+                        "description": "Request Timeout",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.ErrorResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.ErrorResponse"
+                        }
+                    }
+                }
+            },
+            "delete": {
+                "security": [
+                    {
+                        "ApiKeyAuth": []
+                    }
+                ],
+                "consumes": [
+                    "application/json"
+                ],
+                "tags": [
+                    "prewarming"
+                ],
+                "summary": "Remove a reserve or all reserves",
+                "parameters": [
+                    {
+                        "description": "Specify image or all=true",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/models.RemoveWarmRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "204": {
+                        "description": "No Content"
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.ErrorResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.ErrorResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/warm/history": {
+            "get": {
+                "security": [
+                    {
+                        "ApiKeyAuth": []
+                    }
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "prewarming"
+                ],
+                "summary": "Show prewarm history and preference",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/models.WarmHistory"
+                        }
+                    }
+                }
+            }
+        },
+        "/warm/history/{action}": {
+            "post": {
+                "security": [
+                    {
+                        "ApiKeyAuth": []
+                    }
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "prewarming"
+                ],
+                "summary": "Change prewarm history preference or clear remembered images",
+                "parameters": [
+                    {
+                        "enum": [
+                            "on",
+                            "off",
+                            "clear"
+                        ],
+                        "type": "string",
+                        "description": "History operation",
+                        "name": "action",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/models.WarmHistory"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.ErrorResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.ErrorResponse"
+                        }
+                    }
+                }
+            }
         }
     },
     "definitions": {
@@ -2435,6 +2632,17 @@
                 }
             }
         },
+        "models.RemoveWarmRequest": {
+            "type": "object",
+            "properties": {
+                "all": {
+                    "type": "boolean"
+                },
+                "image": {
+                    "type": "string"
+                }
+            }
+        },
         "models.RenewExpirationRequest": {
             "type": "object",
             "required": [
@@ -2724,6 +2932,66 @@
                     "$ref": "#/definitions/models.SecurityPolicy"
                 },
                 "size": {
+                    "type": "integer"
+                }
+            }
+        },
+        "models.WarmHistory": {
+            "type": "object",
+            "properties": {
+                "enabled": {
+                    "type": "boolean"
+                },
+                "images": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/models.WarmHistoryEntry"
+                    }
+                }
+            }
+        },
+        "models.WarmHistoryEntry": {
+            "type": "object",
+            "properties": {
+                "image": {
+                    "type": "string"
+                },
+                "last_used": {
+                    "type": "string"
+                }
+            }
+        },
+        "models.WarmRequest": {
+            "type": "object",
+            "properties": {
+                "count": {
+                    "type": "integer"
+                },
+                "image": {
+                    "type": "string"
+                }
+            }
+        },
+        "models.WarmStatus": {
+            "type": "object",
+            "properties": {
+                "image": {
+                    "type": "string"
+                },
+                "last_used": {
+                    "type": "string"
+                },
+                "mode": {
+                    "type": "string"
+                },
+                "paused": {
+                    "description": "Automatic warming suspended by host memory pressure.",
+                    "type": "boolean"
+                },
+                "ready": {
+                    "type": "integer"
+                },
+                "target": {
                     "type": "integer"
                 }
             }

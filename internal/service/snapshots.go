@@ -95,7 +95,7 @@ func (s *Service) restore(ctx context.Context, source string, opts sandbox.Creat
 		if !preservesSecurity(p, snap.Security) {
 			return sandbox.Created{}, fmt.Errorf("%w: cannot weaken snapshot security", sandbox.ErrInvalidInput)
 		}
-		return s.provision(ctx, opts, false, &image, base)
+		return s.provision(ctx, opts, false, &image, base, false)
 	}
 }
 

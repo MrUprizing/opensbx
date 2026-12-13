@@ -1,0 +1,123 @@
+//go:build e2e && performance
+
+package e2e_test
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"opensbx/internal/client"
+	"opensbx/internal/database"
+	"opensbx/models"
+
+	"github.com/stretchr/testify/require"
+)
+
+// Compare the same local image and daemon, with materialization primed in both
+// cases. Keep preparation outside the hit timer and report refill separately.
+func TestPrewarmPerformance(t *testing.T) {
+	h := newHarness(t)
+	h.images(t)
+	c, err := client.New(strings.TrimPrefix(h.endpoint, "http://"), h.key)
+	require.NoError(t, err)
+	defer c.Close()
+	type sample struct {
+		first, total time.Duration
+	}
+	run := func() sample {
+		ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
+		defer cancel()
+		var stdout firstOutput
+		request := models.RunRequest{Sandbox: models.CreateSandboxRequest{Image: importedImage},
+			Exec: models.ExecCommandRequest{Command: "echo", Args: []string{"ok"}}}
+		start := time.Now()
+		code, err := c.Run(ctx, request, &stdout, io.Discard)
+		elapsed := time.Since(start)
+		if err != nil || code != 0 || stdout.String() != "ok\n" {
+			t.Errorf("run: code=%d stdout=%q error=%v", code, stdout.String(), err)
+		}
+		return sample{stdout.first.Sub(start), elapsed}
+	}
+	ready := func(count int) time.Duration {
+		start := time.Now()
+		var target models.WarmStatus
+		h.api(t, "POST", "/v1/warm", models.WarmRequest{Image: importedImage, Count: count}, 200, &target)
+		require.Equal(t, count, target.Ready)
+		return time.Since(start)
+	}
+	run()
+	for _, count := range []int{0, 1} {
+		if count > 0 {
+			t.Logf("initial fill: %v", ready(count))
+			db, closeDB, err := h.database()
+			require.NoError(t, err)
+			var row database.Sandbox
+			err = db.Where("warm = ?", true).First(&row).Error
+			closeDB()
+			require.NoError(t, err)
+			require.NoError(t, h.captureOwnership())
+			stats, err := h.native("stats", "--no-stream", "--format", "json", row.NativeID)
+			require.NoError(t, err)
+			if h.runtime == "docker" {
+				var usage struct{ MemUsage, CPUPerc string }
+				require.NoError(t, json.Unmarshal(stats, &usage))
+				t.Logf("idle guest memory=%s cpu=%s", usage.MemUsage, usage.CPUPerc)
+			} else {
+				var usage []struct{ MemoryUsageBytes uint64 }
+				require.NoError(t, json.Unmarshal(stats, &usage))
+				require.Len(t, usage, 1)
+				t.Logf("idle guest memory=%d bytes", usage[0].MemoryUsageBytes)
+			}
+		}
+		var create, first, total, refill []time.Duration
+		for range 9 {
+			var created models.CreateSandboxResponse
+			start := time.Now()
+			h.api(t, "POST", "/v1/sandboxes", models.CreateSandboxRequest{Image: importedImage}, 201, &created)
+			create = append(create, time.Since(start))
+			require.NoError(t, h.captureOwnership())
+			require.Contains(t, h.owned, created.ID)
+			h.remove(t, created.ID)
+			if count > 0 {
+				ready(count)
+			}
+		}
+		for range 9 {
+			result := run()
+			first = append(first, result.first)
+			total = append(total, result.total)
+			if count > 0 {
+				refill = append(refill, ready(count))
+			}
+		}
+		for name, values := range map[string][]time.Duration{"create": create, "first": first, "total": total, "remaining refill": refill} {
+			if len(values) > 0 {
+				slices.Sort(values)
+				t.Logf("ready=%d %s p50=%v max=%v", count, name, values[len(values)/2], values[len(values)-1])
+			}
+		}
+		if count > 0 {
+			ready(2)
+		}
+		var burst [4]sample
+		var wg sync.WaitGroup
+		for i := range burst {
+			wg.Go(func() { burst[i] = run() })
+		}
+		wg.Wait()
+		for _, result := range burst {
+			t.Logf("ready=%d burst first=%v total=%v", count*2, result.first, result.total)
+		}
+		if count > 0 {
+			t.Logf("remaining burst refill: %v", ready(2))
+			h.api(t, "DELETE", "/v1/warm", models.RemoveWarmRequest{All: true}, 204, nil)
+		}
+		require.NoError(t, h.emptyDB())
+	}
+}

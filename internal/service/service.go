@@ -29,6 +29,7 @@ type Service struct {
 	minimum string
 	port    string
 	routes  singleflight.Group
+	warm    *warmManager
 }
 
 func New(ctx context.Context, r sandbox.Runtime, cache sandbox.Cache, store *images.Store, repo *database.Repository) (*Service, error) {
@@ -49,10 +50,10 @@ func (s *Service) Create(ctx context.Context, opts sandbox.CreateOptions) (sandb
 }
 
 func (s *Service) create(ctx context.Context, opts sandbox.CreateOptions, ephemeral bool) (sandbox.Created, error) {
-	return s.provision(ctx, opts, ephemeral, nil, "")
+	return s.provision(ctx, opts, ephemeral, nil, "", false)
 }
 
-func (s *Service) provision(ctx context.Context, opts sandbox.CreateOptions, ephemeral bool, pinned *sandbox.Image, base string) (sandbox.Created, error) {
+func (s *Service) provision(ctx context.Context, opts sandbox.CreateOptions, ephemeral bool, pinned *sandbox.Image, base string, reserve bool) (sandbox.Created, error) {
 	policy, err := resolveSecurity(opts.Security, s.minimum, len(opts.Ports), s.caps.Security)
 	if err != nil {
 		return sandbox.Created{}, err
@@ -80,13 +81,35 @@ func (s *Service) provision(ctx context.Context, opts sandbox.CreateOptions, eph
 			return sandbox.Created{}, err
 		}
 	}
-	if policy.ReadOnly || policy.StorageMiB > 0 {
+	// Only ordinary creations participate. A fill uses the same verified
+	// provisioning path, but cannot recursively consume or train the reserve.
+	eligible := pinned == nil && s.warm != nil && s.warm.eligible(opts, policy)
+	checkFilesystem := policy.ReadOnly || policy.StorageMiB > 0
+	// Docker creates anonymous volumes at startup. Never allocate those for
+	// speculative work: removing the container alone can leave volumes behind.
+	if checkFilesystem || s.caps.Runtime == "docker" && (reserve || eligible && s.warm.auto) {
 		cfg, err := image.Content.ConfigFile()
 		if err != nil {
 			return sandbox.Created{}, err
 		}
 		if len(cfg.Config.Volumes) > 0 {
-			return sandbox.Created{}, fmt.Errorf("%w: image volumes conflict with root filesystem policy", sandbox.ErrInvalidInput)
+			if checkFilesystem {
+				return sandbox.Created{}, fmt.Errorf("%w: image volumes conflict with root filesystem policy", sandbox.ErrInvalidInput)
+			}
+			if reserve {
+				return sandbox.Created{}, fmt.Errorf("%w: cannot prewarm Docker images declaring volumes", sandbox.ErrInvalidInput)
+			}
+			eligible = false
+		}
+	}
+	var key sandbox.WarmImage
+	if eligible {
+		key = s.warm.key(opts.Image, image, opts.Resources)
+		if result, ok := s.warm.take(ctx, key, opts, ephemeral); ok {
+			return result, nil
+		}
+		if err := ctx.Err(); err != nil {
+			return sandbox.Created{}, err
 		}
 	}
 	prepared, err := s.cache.Materialize(ctx, image)
@@ -105,7 +128,7 @@ func (s *Service) provision(ctx context.Context, opts sandbox.CreateOptions, eph
 		return sandbox.Created{}, err
 	}
 	created, err := s.Runtime.Create(ctx, sandbox.RunOptions{
-		Ephemeral: ephemeral, ImageRef: opts.Image,
+		Warm: reserve, Ephemeral: ephemeral, ImageRef: opts.Image,
 		Security: policy, ID: id, Image: prepared, Ports: opts.Ports,
 		Timeout: opts.Timeout, Resources: opts.Resources, Env: opts.Env,
 	})
@@ -139,6 +162,9 @@ func (s *Service) provision(ctx context.Context, opts sandbox.CreateOptions, eph
 			return sandbox.Created{}, errors.Join(cause, created.Recover(cleanup, identity, cause))
 		}
 		return sandbox.Created{}, err
+	}
+	if eligible {
+		s.warm.used(key)
 	}
 	return result, nil
 }
@@ -194,7 +220,7 @@ func (s *Service) routeOwner(ctx context.Context, name string) (*database.Sandbo
 	if err != nil {
 		return nil, err
 	}
-	if row == nil || (row.RuntimeKind != "" && row.RuntimeKind != s.caps.Runtime) {
+	if row == nil || row.Warm || (row.RuntimeKind != "" && row.RuntimeKind != s.caps.Runtime) {
 		return nil, sandbox.ErrNotFound
 	}
 	// Any pending lifecycle kind is uncommitted, including start/restart and

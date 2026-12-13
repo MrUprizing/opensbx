@@ -1,6 +1,10 @@
 package api
 
-import "github.com/gin-gonic/gin"
+import (
+	"opensbx/internal/sandbox"
+
+	"github.com/gin-gonic/gin"
+)
 
 // RegisterHealthCheck attaches the /v1/health endpoint directly to the engine (no auth).
 func (h *Handler) RegisterHealthCheck(r *gin.Engine) {
@@ -12,6 +16,13 @@ func (h *Handler) RegisterRoutes(v1 *gin.RouterGroup) {
 	h.registerTransfers(v1)
 	v1 = v1.Group("", limitRequestBody)
 	v1.GET("/capabilities", h.capabilities)
+	if _, ok := h.app.app.(sandbox.WarmService); ok {
+		v1.POST("/warm", h.warm)
+		v1.GET("/warm", h.listWarm)
+		v1.DELETE("/warm", h.removeWarm)
+		v1.GET("/warm/history", h.warmHistory)
+		v1.POST("/warm/history/:action", h.updateWarmHistory)
+	}
 	v1.GET("/snapshots", h.listSnapshots)
 	v1.GET("/snapshots/:id", h.getSnapshot)
 	v1.DELETE("/snapshots/:id", h.deleteSnapshot)

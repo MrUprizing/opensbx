@@ -2,6 +2,7 @@ package database
 
 import (
 	"context"
+	"slices"
 
 	"gorm.io/gorm"
 )
@@ -122,6 +123,7 @@ func (r *Repository) ListInventory(ctx context.Context) (context.Context, []Sand
 	if err != nil {
 		return ctx, nil, err
 	}
+	rows = slices.DeleteFunc(rows, func(row Sandbox) bool { return row.Warm })
 	return context.WithValue(ctx, key, rows), rows, nil
 }
 

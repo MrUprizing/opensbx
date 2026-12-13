@@ -144,11 +144,13 @@ func (c *Client) probeCapabilities(ctx context.Context, requested string) (sandb
 	case "x86_64":
 		arch = "amd64"
 	}
+	runc := isolation == "default" && (info.Info.DefaultRuntime == "runc" || info.Info.DefaultRuntime == "io.containerd.runc.v2")
 	return sandbox.Capabilities{
 		Runtime: "docker", Isolation: isolation, Version: info.Info.ServerVersion + "/docker-archive-v2",
 		Platform: sandbox.Platform{OS: info.Info.OSType, Architecture: arch},
 		Pause:    true, FractionalCPU: true, Security: security,
-		Snapshots: isolation == "default" && (info.Info.DefaultRuntime == "runc" || info.Info.DefaultRuntime == "io.containerd.runc.v2"),
+		Snapshots:   runc,
+		ElasticWarm: runc && info.Info.MemoryLimit && info.Info.SwapLimit && info.Info.CPUCfsQuota && info.Info.CPUCfsPeriod,
 	}, nil
 }
 

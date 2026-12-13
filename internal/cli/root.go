@@ -126,7 +126,7 @@ func newRoot(io streams, hooks ServerHooks, afterSeparator bool) *cobra.Command 
 	root.AddCommand(image)
 	templates := newTemplateCommand(io)
 	templates.GroupID = "resources"
-	root.AddCommand(templates, newDoctorCommand(io))
+	root.AddCommand(templates, newDoctorCommand(io), newWarmCommand(io))
 	root.AddCommand(newDaemonCommand("start", hooks.Start, io), newDaemonCommand("stop", hooks.Stop, io), newCompletionCommand(root))
 	return root
 }

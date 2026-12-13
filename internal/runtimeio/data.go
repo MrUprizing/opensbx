@@ -13,6 +13,7 @@ type ResourceLimits struct {
 	CPUs   float64
 }
 type CreateSandboxRequest struct {
+	Warm      bool
 	Ephemeral bool
 	ImageRef  string
 	Security  sandbox.SecurityPolicy
@@ -37,13 +38,8 @@ func (r CreateSandboxRequest) Limits() ResourceLimits {
 	if r.Resources != nil {
 		limits = *r.Resources
 	}
-	if limits.Memory == 0 {
-		limits.Memory = 1024
-	}
-	if limits.CPUs == 0 {
-		limits.CPUs = 1
-	}
-	return limits
+	resources := sandbox.ResourceLimits{MemoryMB: limits.Memory, CPUs: limits.CPUs}.WithDefaults()
+	return ResourceLimits{Memory: resources.MemoryMB, CPUs: resources.CPUs}
 }
 
 type CreateSandboxResponse struct {

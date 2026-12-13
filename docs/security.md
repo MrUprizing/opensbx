@@ -67,6 +67,23 @@ every kernel, hypervisor or runtime flaw. Keep those components up to date.
   the number of sandboxes, host log or catalog growth, or aggregate resource
   use. TTL stops a sandbox; remove it to reclaim its writable layer.
 
+## Prewarming
+
+`opensbx warm IMAGE` and `opensbx start --prewarm` start real guests before
+assignment. Docker retains the image entrypoint. Startup code can change the
+guest filesystem, consume resources and use the configured network while the
+guest is idle. Use trusted images and account for the cost of idle guests.
+Each guest serves at most one `run` or `create`; it is never recycled.
+
+The management key also controls reserves and their history. Idle IDs are
+private to the daemon. The [history controls](usage.md#prewarming) apply to
+image references, digests, effective isolation settings, idle CPU and memory
+limits and last-use times in
+the execution database. Use `warm history off` followed by `warm history clear`
+to disable persistence and remove existing entries. Use `warm rm --all` to
+release live reserves. A daemon started with `--prewarm` can still prepare
+new guests during that session.
+
 ## Profiles and controls
 
 Both profiles default to 1 CPU, 1 GiB of memory and a 15-minute TTL. Omitting

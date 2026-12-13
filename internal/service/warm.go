@@ -1,0 +1,372 @@
+package service
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"opensbx/internal/database"
+	"opensbx/internal/sandbox"
+)
+
+const (
+	maxWarm     = 8
+	historySize = 3
+)
+
+// Each target owns its idle instances. Taking a sandbox removes it from
+// the target before any native IO. It can never return to the idle set.
+type warmTarget struct {
+	key                sandbox.WarmImage
+	manual             bool
+	count              int
+	waiters, confirmed int
+	lastUsed           time.Time
+	ready              []sandbox.Created
+	cancel             context.CancelFunc
+	cancelFill         context.CancelFunc
+	wake               chan struct{}
+	done               chan struct{}
+	failure, cleanup   error
+}
+
+func (g *warmTarget) status() sandbox.WarmStatus {
+	return sandbox.WarmStatus{Image: g.key.Ref, Manual: g.manual, Ready: len(g.ready), Target: g.count, LastUsed: g.lastUsed}
+}
+
+func (g *warmTarget) signal() {
+	select {
+	case g.wake <- struct{}{}:
+	default:
+	}
+}
+
+type warmManager struct {
+	app     *Service
+	runtime sandbox.WarmRuntime
+	policy  sandbox.SecurityPolicy
+	auto    bool
+	ctx     context.Context
+	cancel  context.CancelFunc
+	fill    chan struct{}
+	wg      sync.WaitGroup
+
+	mu      sync.Mutex
+	paused  bool // Host memory pressure suspends automatic targets only.
+	targets map[string]*warmTarget
+	changed chan struct{}
+	// SQLite writes must not hold up other targets' allocation or cleanup.
+	historyMu sync.Mutex
+	history   database.WarmHistory
+}
+
+// StartWarming runs once after recovery, minimum policy and listener setup.
+// Even with automatic learning disabled, explicit targets remain available.
+func (s *Service) StartWarming(ctx context.Context, auto bool) (func(), error) {
+	return s.startWarming(ctx, auto, hostMemoryPressure)
+}
+
+func (s *Service) startWarming(ctx context.Context, auto bool, pressure func() bool) (func(), error) {
+	runtime, ok := s.Runtime.(sandbox.WarmRuntime)
+	if !ok {
+		return nil, sandbox.ErrUnsupported
+	}
+	policy, err := resolveSecurity(sandbox.SecurityOptions{}, s.minimum, 0, s.caps.Security)
+	if err != nil {
+		return nil, err
+	}
+	history, err := s.repo.WithContext(ctx).LoadWarmHistory(s.caps.Runtime)
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	p := &warmManager{app: s, runtime: runtime, policy: policy, auto: auto, ctx: ctx, cancel: cancel,
+		targets: make(map[string]*warmTarget), changed: make(chan struct{}), fill: make(chan struct{}, 1), history: history}
+	s.warm = p
+	if auto {
+		p.paused = pressure()
+		p.wg.Go(func() { p.watchPressure(pressure) })
+	}
+	if auto && !history.Disabled {
+		p.mu.Lock()
+		for _, entry := range history.Recent {
+			if entry.Image.Policy == policy && entry.Image.Isolation == s.caps.Isolation && len(p.targets) < p.autoLimit() {
+				// Normalize older entries and changes in Docker capabilities.
+				entry.Image.Resources = p.idleSize(entry.Image.Resources)
+				p.startLocked(entry.Image, 1, false, entry.LastUsed)
+			}
+		}
+		p.mu.Unlock()
+	}
+	return p.stop, nil
+}
+
+func (p *warmManager) stop() {
+	p.mu.Lock()
+	p.cancel()
+	p.notifyLocked()
+	p.mu.Unlock()
+	p.wg.Wait()
+}
+
+func (p *warmManager) notifyLocked() {
+	close(p.changed)
+	p.changed = make(chan struct{})
+}
+
+func (p *warmManager) autoLimit() int {
+	if p.app.caps.Runtime == "container" {
+		return 1
+	}
+	return 3
+}
+
+func (p *warmManager) idleSize(request sandbox.ResourceLimits) sandbox.ResourceLimits {
+	switch {
+	case p.app.caps.ElasticWarm:
+		return sandbox.ResourceLimits{CPUs: 0.25, MemoryMB: 256}
+	case p.app.caps.Runtime == "container":
+		return request.WithDefaults()
+	default:
+		return sandbox.ResourceLimits{}.WithDefaults()
+	}
+}
+
+func (p *warmManager) key(ref string, image sandbox.Image, request sandbox.ResourceLimits) sandbox.WarmImage {
+	return sandbox.WarmImage{Ref: ref, Root: image.RootDigest, Manifest: image.ManifestDigest, Policy: p.policy,
+		Isolation: p.app.caps.Isolation, Resources: p.idleSize(request)}
+}
+
+func (p *warmManager) eligible(opts sandbox.CreateOptions, policy sandbox.SecurityPolicy) bool {
+	if len(opts.Ports) != 0 || len(opts.Env) != 0 || policy != p.policy {
+		return false
+	}
+	request := opts.Resources.WithDefaults()
+	idle := p.idleSize(request)
+	return request == idle || p.app.caps.ElasticWarm && request.MemoryMB >= idle.MemoryMB && request.CPUs >= idle.CPUs
+}
+
+func (p *warmManager) take(ctx context.Context, key sandbox.WarmImage, opts sandbox.CreateOptions, ephemeral bool) (sandbox.Created, bool) {
+	p.mu.Lock()
+	g := p.targets[key.Ref]
+	if g == nil || g.key != key || len(g.ready) == 0 || p.paused && !g.manual || ctx.Err() != nil || p.ctx.Err() != nil {
+		p.mu.Unlock()
+		return sandbox.Created{}, false
+	}
+	item := g.ready[0]
+	g.ready = g.ready[1:]
+	g.lastUsed = time.Now().UTC()
+	p.mu.Unlock()
+
+	err := p.runtime.ClaimWarm(ctx, item.ID, key, opts.Resources.WithDefaults(), ephemeral, opts.Timeout)
+	g.signal()
+	if err != nil {
+		p.discard(item.ID)
+		return sandbox.Created{}, false
+	}
+	p.remember(key)
+	return item, true
+}
+
+// Learn only after successful provisioning. An explicit target takes
+// precedence, but its requested count is never written to history.
+func (p *warmManager) used(key sandbox.WarmImage) {
+	p.mu.Lock()
+	if p.ctx.Err() != nil {
+		p.mu.Unlock()
+		return
+	}
+	g := p.targets[key.Ref]
+	if g != nil && g.key != key {
+		// A differently sized Apple VM cannot be resized. Keep a confirmed
+		// manual count when replacing the same image, never across a retag.
+		previous := g.key
+		previous.Resources = key.Resources
+		if previous == key && g.manual {
+			if g.waiters == 0 && g.confirmed > 0 {
+				g = p.startLocked(key, g.confirmed, true, g.lastUsed)
+				g.confirmed = g.count
+			}
+		} else {
+			p.retireLocked(g)
+			g = nil
+		}
+	}
+	if g == nil && p.auto {
+		g = p.startLocked(key, 1, false, time.Time{})
+	}
+	if g != nil {
+		g.lastUsed = time.Now().UTC()
+	}
+	p.mu.Unlock()
+	p.remember(key)
+}
+
+func (p *warmManager) remember(key sandbox.WarmImage) {
+	if !p.auto {
+		return
+	}
+	p.historyMu.Lock()
+	defer p.historyMu.Unlock()
+	if p.history.Disabled || p.ctx.Err() != nil {
+		return
+	}
+	recent := []sandbox.WarmUsage{{Image: key, LastUsed: time.Now().UTC()}}
+	for _, entry := range p.history.Recent {
+		if entry.Image.Ref != key.Ref && len(recent) < historySize {
+			recent = append(recent, entry)
+		}
+	}
+	next := p.history
+	next.Recent = recent
+	if err := p.app.repo.SaveWarmHistory(next); err != nil {
+		log.Printf("could not persist prewarm history: %v", err)
+		return
+	}
+	p.history = next
+}
+
+func (s *Service) WarmHistory(ctx context.Context, action string) (bool, []sandbox.WarmUsage, error) {
+	p := s.warm
+	if p == nil {
+		return false, nil, sandbox.ErrUnsupported
+	}
+	p.historyMu.Lock()
+	defer p.historyMu.Unlock()
+	next := p.history
+	switch action {
+	case "ls":
+		return !next.Disabled, slices.Clone(next.Recent), nil
+	case "on", "off":
+		next.Disabled = action == "off"
+	case "clear":
+		next.Recent = nil
+	default:
+		return false, nil, sandbox.ErrInvalidInput
+	}
+	if err := s.repo.WithContext(ctx).SaveWarmHistory(next); err != nil {
+		return false, nil, err
+	}
+	p.history = next
+	return !next.Disabled, slices.Clone(next.Recent), nil
+}
+
+func (s *Service) ListWarm() []sandbox.WarmStatus {
+	p := s.warm
+	if p == nil {
+		return nil
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	result := make([]sandbox.WarmStatus, 0, len(p.targets))
+	for _, g := range p.targets {
+		status := g.status()
+		if p.paused && !g.manual {
+			status.Paused = true
+			status.Ready = 0
+		}
+		result = append(result, status)
+	}
+	slices.SortFunc(result, func(a, b sandbox.WarmStatus) int { return strings.Compare(a.Image, b.Image) })
+	return result
+}
+
+func (s *Service) Warm(ctx context.Context, ref string, count int) (sandbox.WarmStatus, error) {
+	var empty sandbox.WarmStatus
+	p := s.warm
+	if p == nil {
+		return empty, sandbox.ErrUnsupported
+	}
+	if ref == "" || count < 1 || count > maxWarm {
+		return empty, fmt.Errorf("%w: supply a local image and a count between 1 and %d", sandbox.ErrInvalidInput, maxWarm)
+	}
+	ctx, cancel := context.WithTimeout(ctx, 4*time.Minute)
+	defer cancel()
+	image, err := s.images.ResolveImage(ctx, ref, s.caps.Platform)
+	if err != nil {
+		return empty, err
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if err := errors.Join(ctx.Err(), p.ctx.Err()); err != nil {
+		return empty, err
+	}
+	key := p.key(ref, image, sandbox.ResourceLimits{})
+	if current := p.targets[ref]; current != nil && current.key.Root == key.Root && current.key.Manifest == key.Manifest {
+		key.Resources = current.key.Resources
+	}
+	g := p.startLocked(key, count, true, time.Time{})
+	if g == nil {
+		return empty, fmt.Errorf("%w: manual reserves cannot exceed %d sandboxes in total", sandbox.ErrInvalidInput, maxWarm)
+	}
+	// An interrupted first fill must not silently create a permanent target.
+	// Concurrent callers can finish the same request; a failed increase falls
+	// back to the last confirmed count.
+	g.waiters++
+	defer func() {
+		g.waiters--
+		if g.waiters != 0 || p.targets[ref] != g {
+			return
+		}
+		if g.confirmed == 0 {
+			p.retireLocked(g)
+		} else if g.count > g.confirmed {
+			g.count = g.confirmed
+			g.signal()
+		}
+	}()
+	for {
+		if g.failure != nil {
+			return empty, g.failure
+		}
+		if p.targets[ref] != g || g.count != count {
+			return empty, fmt.Errorf("%w: reserve changed during preparation", sandbox.ErrInvalidInput)
+		}
+		if len(g.ready) == count {
+			g.confirmed = count
+			return g.status(), nil
+		}
+		changed := p.changed
+		p.mu.Unlock()
+		select {
+		case <-changed:
+		case <-ctx.Done():
+		case <-p.ctx.Done():
+		}
+		p.mu.Lock()
+		if err := errors.Join(ctx.Err(), p.ctx.Err()); err != nil {
+			return empty, err
+		}
+	}
+}
+
+func (s *Service) RemoveWarm(ctx context.Context, ref string) error {
+	p := s.warm
+	if p == nil {
+		return sandbox.ErrUnsupported
+	}
+	p.mu.Lock()
+	var removed []*warmTarget
+	for name, g := range p.targets {
+		if ref == "" || name == ref {
+			p.retireLocked(g)
+			removed = append(removed, g)
+		}
+	}
+	p.mu.Unlock()
+	var result error
+	for _, g := range removed {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-g.done:
+			result = errors.Join(result, g.cleanup)
+		}
+	}
+	return result
+}

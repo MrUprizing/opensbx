@@ -1,0 +1,72 @@
+package runtimeio
+
+import (
+	"context"
+	"time"
+
+	"opensbx/internal/database"
+	"opensbx/internal/sandbox"
+)
+
+// WarmAction is private to the native boundary. Check, claim and discard all
+// re-read ownership under the same lock as expiration and verified deletion.
+type WarmAction struct {
+	ID                        sandbox.SandboxID
+	Image                     sandbox.WarmImage
+	Resources                 sandbox.ResourceLimits
+	Claim, Ephemeral, Discard bool
+	TTL                       time.Duration
+}
+
+func (a *Adapter) warm(ctx context.Context, action WarmAction) error {
+	engine, ok := a.engine.(interface {
+		HandleWarm(context.Context, string, WarmAction) error
+	})
+	if !ok {
+		return sandbox.ErrUnsupported
+	}
+	row, err := a.repo.WithContext(ctx).FindByID(string(action.ID))
+	if err != nil {
+		return err
+	}
+	if row == nil || !row.Warm || row.NativeID == "" {
+		return sandbox.ErrNotFound
+	}
+	return engine.HandleWarm(ctx, row.NativeID, action)
+}
+
+func (a *Adapter) CheckWarm(ctx context.Context, id sandbox.SandboxID, image sandbox.WarmImage) error {
+	return a.warm(ctx, WarmAction{ID: id, Image: image})
+}
+
+func (a *Adapter) ClaimWarm(ctx context.Context, id sandbox.SandboxID, image sandbox.WarmImage, resources sandbox.ResourceLimits, ephemeral bool, ttl time.Duration) error {
+	if ttl == 0 {
+		ttl = DefaultTTL
+	}
+	return a.warm(ctx, WarmAction{ID: id, Image: image, Resources: resources, Claim: true, Ephemeral: ephemeral, TTL: ttl})
+}
+
+func (a *Adapter) DiscardWarm(ctx context.Context, id sandbox.SandboxID) error {
+	return a.warm(ctx, WarmAction{ID: id, Discard: true})
+}
+
+func (action WarmAction) Owner(repo *database.Repository, runtime, id string, now time.Time) (*database.Sandbox, error) {
+	row, err := repo.FindByNativeID(id)
+	if err != nil {
+		return nil, err
+	}
+	if row == nil || !row.Warm || !row.Ephemeral || row.ID != string(action.ID) ||
+		row.NativeID != id || row.RuntimeKind != runtime || row.AttemptToken == "" {
+		return nil, sandbox.ErrNotFound
+	}
+	if action.Discard {
+		return row, nil
+	}
+	if row.Security == nil || *row.Security != action.Image.Policy || row.Isolation != action.Image.Isolation ||
+		row.ImageRoot != action.Image.Root ||
+		row.ImageManifest != action.Image.Manifest || row.ImageRef != action.Image.Ref || len(row.Ports) != 0 ||
+		row.ExpiresAt == nil || !row.ExpiresAt.After(now) || row.RecoveryError != "" {
+		return nil, sandbox.ErrNotRunning
+	}
+	return row, repo.RequireIdle(runtime, id)
+}

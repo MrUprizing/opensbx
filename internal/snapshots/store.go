@@ -147,7 +147,7 @@ func (s *Store) Capture(ctx context.Context, source sandbox.SandboxID, name stri
 	if err != nil {
 		return snap, created, err
 	}
-	if owner == nil {
+	if owner == nil || owner.Warm {
 		return snap, created, sandbox.ErrNotFound
 	}
 	if owner.RuntimeKind != s.caps.Runtime || owner.Ephemeral || owner.Security == nil || owner.ImageManifest == "" {
