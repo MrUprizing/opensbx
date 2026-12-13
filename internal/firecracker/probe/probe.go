@@ -26,6 +26,9 @@ func Check(ctx context.Context) (string, error) {
 	if err := runtimechoice.CheckFirecrackerHost(runtime.GOOS + "/" + runtime.GOARCH); err != nil {
 		return "", err
 	}
+	if os.Geteuid() == 0 {
+		return "", fmt.Errorf("run the Firecracker daemon as an unprivileged operator")
+	}
 	for _, path := range []string{"/dev/net/tun", "/sys/fs/cgroup/cgroup.controllers", Helper, Dir + "/kernel", Dir + "/initramfs", Dir + "/rootfs-initramfs", "/usr/bin/slirp4netns", "/usr/bin/unshare", "/usr/bin/nsenter", "/usr/sbin/nft"} {
 		if _, err := os.Stat(path); err != nil {
 			return "", fmt.Errorf("missing Firecracker prerequisite: %w", err)

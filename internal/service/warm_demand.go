@@ -79,7 +79,7 @@ func (p *warmManager) endDemand(key sandbox.WarmImage, success bool) {
 		return
 	}
 	limit := 4
-	if p.app.caps.Runtime == "container" {
+	if p.fixedSizeVM() {
 		limit = 2
 	}
 	g.desired = max(g.desired-1, min(d.peak, d.succeeded, limit))

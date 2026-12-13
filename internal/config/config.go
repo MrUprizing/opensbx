@@ -61,7 +61,7 @@ func Parse(args []string) (*Config, error) {
 	fs.SetOutput(io.Discard)
 	addr := fs.String("addr", envOrDefault("ADDR", DefaultAddr), "Loopback HTTP address for API, MCP and sandbox URLs")
 	logFile := fs.String("log-file", envOrDefault("LOG_FILE", "opensbx.log"), "Path to log file")
-	runtime := fs.String("runtime", "", "Sandbox runtime: docker or container")
+	runtime := fs.String("runtime", "", "Sandbox runtime: docker, container or firecracker")
 	prewarm := fs.Bool("prewarm", false, "Prepare single-use sandboxes for recently used local images")
 	isolation := fs.String("isolation", "default", "Sandbox isolation: default or gvisor (Docker only)")
 	minimum := fs.String("minimum-profile", "compatible", "Minimum sandbox isolation profile")
@@ -78,6 +78,9 @@ func Parse(args []string) (*Config, error) {
 	}
 	if *minimum != "compatible" && *minimum != "restricted" {
 		return nil, fmt.Errorf("--minimum-profile must be compatible or restricted")
+	}
+	if *runtime == "firecracker" && *legacyDB != "" {
+		return nil, errFirecrackerLegacyDB
 	}
 	switch *isolation {
 	case "default":

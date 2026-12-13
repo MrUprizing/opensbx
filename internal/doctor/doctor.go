@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"strings"
 
+	"opensbx/internal/firecracker/probe"
 	"opensbx/internal/terminaltext"
 )
 
@@ -88,11 +89,7 @@ func Local(ctx context.Context, opts Options) Report {
 	r := Report{Version: opts.Version, Runtime: opts.Runtime, Platform: runtime.GOOS + "/" + runtime.GOARCH, Checks: []Check{}}
 	r.Add("host", Pass, r.Platform, "")
 
-	if opts.Runtime != "docker" && opts.Runtime != "container" {
-		r.Add("runtime", Fail, "unsupported runtime "+opts.Runtime, "select docker or container")
-	} else {
-		runtimeCheck(ctx, &r)
-	}
+	runtimeCheck(ctx, &r)
 	dataDirCheck(&r, opts.DataDir)
 	legacyCheck(&r, opts.Runtime, opts.LegacyDB)
 	catalogCheck(&r, opts.DataDir)
@@ -108,10 +105,19 @@ func homeDir() string {
 }
 
 func runtimeCheck(ctx context.Context, r *Report) {
-	if r.Runtime == "docker" {
+	switch r.Runtime {
+	case "docker":
 		dockerCheck(ctx, r)
-		return
+	case "firecracker":
+		firecrackerCheck(ctx, r, probe.Check)
+	case "container":
+		appleHostCheck(ctx, r)
+	default:
+		r.Add("runtime", Fail, "unsupported runtime "+r.Runtime, "select docker, container or firecracker")
 	}
+}
+
+func appleHostCheck(ctx context.Context, r *Report) {
 	if r.Platform != "darwin/arm64" {
 		r.Add("runtime-host", Fail, "Apple container requires Apple Silicon macOS", "use Docker or run on Apple Silicon macOS 26+")
 		return
@@ -169,6 +175,10 @@ func diskCheck(r *Report, free uint64, err error) {
 
 func legacyCheck(r *Report, selected, explicit string) {
 	if explicit != "" {
+		if selected == "firecracker" {
+			r.Add("legacy-db", Fail, "Firecracker does not support --legacy-db", "omit --legacy-db or select the original runtime for this database")
+			return
+		}
 		info, err := os.Stat(explicit)
 		if err != nil || !info.Mode().IsRegular() {
 			r.Add("legacy-db", Fail, "explicit legacy database is missing or not a regular file", "check --legacy-db and back up the database")

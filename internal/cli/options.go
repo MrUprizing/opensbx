@@ -55,8 +55,8 @@ func bindOptions(cmd *cobra.Command, spec commandSpec) *options {
 		_ = cmd.RegisterFlagCompletionFunc("profile", fixedCompletions("compatible", "restricted"))
 		_ = cmd.RegisterFlagCompletionFunc("network", fixedCompletions("default", "none"))
 		fs.StringArrayVarP(&o.ports, "port", "p", nil, "Guest port, repeatable (e.g. 3000 or 3000/tcp)")
-		fs.StringVar(&o.memory, "memory", "", "Memory with explicit units: MiB/GiB or MB/GB; whole MiB required")
-		fs.StringVar(&o.cpus, "cpus", "", "Fractional CPU limit (0 through 4; 0 uses the source limit or server default)")
+		fs.StringVar(&o.memory, "memory", "", "Memory with explicit units: MiB/GiB or MB/GB; whole MiB required (Firecracker minimum: 128 MiB)")
+		fs.StringVar(&o.cpus, "cpus", "", "CPU limit (0 through 4; 0 uses the source limit or server default). Apple Container and Firecracker require whole CPUs")
 	}
 	if spec.createsSandbox() || spec.name == "exec" {
 		fs.StringArrayVarP(&o.env, "env", "e", nil, "Environment KEY=VALUE, repeatable (commas are literal)")

@@ -50,6 +50,31 @@ func TestSnapshotServiceUnavailableUntilOpenSucceeds(t *testing.T) {
 	require.ErrorIs(t, err, sandbox.ErrUnsupported)
 }
 
+func TestFirecrackerProvisioningLimitsAndCapabilities(t *testing.T) {
+	ctx := t.Context()
+	s, engine, cache, _, _, _, _ := openPreparedService(t, sandbox.Capabilities{Runtime: "firecracker", Pause: true, Snapshots: true})
+	require.NoError(t, s.OpenSnapshots(ctx, t.TempDir()))
+	caps, _ := s.DoctorCapabilities()
+	require.True(t, caps.Pause && caps.Snapshots)
+	require.False(t, caps.FractionalCPU)
+	_, err := s.Create(ctx, sandbox.CreateOptions{Image: warmRef, Resources: sandbox.ResourceLimits{CPUs: 1.5}})
+	require.ErrorIs(t, err, sandbox.ErrUnsupported)
+	small := sandbox.ResourceLimits{MemoryMB: 127}
+	_, err = s.Create(ctx, sandbox.CreateOptions{Image: warmRef, Resources: small})
+	require.ErrorIs(t, err, sandbox.ErrInvalidInput)
+	require.ErrorContains(t, err, "128 MiB")
+	restore := s.restore(ctx, "snapshot:", sandbox.CreateOptions{})
+	_, err = restore(sandbox.Snapshot{Resources: small, Security: sandbox.SecurityPolicy{Version: 1, Profile: "compatible", Network: "default"}}, sandbox.Image{}, "")
+	require.ErrorIs(t, err, sandbox.ErrInvalidInput)
+	require.ErrorContains(t, err, "128 MiB")
+	require.Zero(t, cache.materializations)
+	require.Empty(t, engine.calls)
+	created, err := s.Create(ctx, sandbox.CreateOptions{Image: warmRef, Resources: sandbox.ResourceLimits{CPUs: 1, MemoryMB: 128}})
+	require.NoError(t, err)
+	require.NoError(t, s.Pause(ctx, created.ID))
+	require.NoError(t, s.Resume(ctx, created.ID))
+}
+
 func TestRestoreAndCloneUsePinnedContentAndSourcePolicy(t *testing.T) {
 	s, _ := warmFixture(t, false, false)
 	ctx := t.Context()

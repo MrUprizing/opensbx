@@ -122,7 +122,7 @@ func TestWarmRemovalCancelsFillAndDoesNotWaitForMiss(t *testing.T) {
 }
 
 func TestAutomaticWarmLearnsBurstsAndHonorsManualCapacity(t *testing.T) {
-	for _, runtime := range []string{"docker", "container"} {
+	for _, runtime := range []string{"docker", "container", "firecracker"} {
 		t.Run(runtime, func(t *testing.T) {
 			s, engine := warmFixture(t, true, true)
 			s.caps.Runtime = runtime
@@ -168,7 +168,7 @@ func TestAutomaticWarmLearnsBurstsAndHonorsManualCapacity(t *testing.T) {
 			require.Len(t, s.warm.fill, 2)
 			close(engine.gate)
 			want := 4
-			if runtime == "container" {
+			if runtime != "docker" {
 				want = 2
 			}
 			waitReady := func(n int) {
@@ -484,10 +484,16 @@ func TestPressureInterruptsFillWithoutForgettingTarget(t *testing.T) {
 	require.NoError(t, s.RemoveWarm(ctx, ""))
 }
 
-func TestAppleWarmKeepsLastSizeAndOneAutomaticImage(t *testing.T) {
+func TestVMWarmKeepsLastSizeAndOneAutomaticImage(t *testing.T) {
+	for _, runtime := range []string{"container", "firecracker"} {
+		t.Run(runtime, func(t *testing.T) { testVMWarm(t, runtime) })
+	}
+}
+
+func testVMWarm(t *testing.T, runtime string) {
 	s, _ := warmFixture(t, false, false)
 	s.warm.stop()
-	s.caps.Runtime = "container"
+	s.caps.Runtime = runtime
 	ctx := t.Context()
 	start := func() {
 		stop, err := s.startWarming(ctx, true, func() bool { return false })

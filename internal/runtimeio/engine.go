@@ -41,6 +41,16 @@ type NativeCache interface {
 	Capabilities(context.Context) (sandbox.Capabilities, error)
 	Materialize(context.Context, sandbox.Image) (string, error)
 }
+
+// Backend is the complete daemon-side contract, including lifecycle hooks.
+type Backend interface {
+	Engine
+	NativeCache
+	SetCacheInvalidator(func(string))
+	Shutdown(context.Context)
+	Recover(context.Context) error
+}
+
 type RoutingState struct {
 	Running bool
 	Network SandboxNetwork

@@ -15,10 +15,14 @@ type serverOptions struct {
 	prewarm                                                 bool
 }
 
+const runtimeChoices = "docker, container (Apple) or firecracker (Linux amd64/arm64)"
+
+var completeRuntime = fixedCompletions("docker", "container", "firecracker")
+
 func bindServerOptions(cmd *cobra.Command) *serverOptions {
 	o := &serverOptions{}
 	fs := cmd.Flags()
-	fs.StringVar(&o.runtime, "runtime", "", "Runtime: docker or container (Apple)")
+	fs.StringVar(&o.runtime, "runtime", "", "Runtime: "+runtimeChoices)
 	if cmd.Name() != "stop" {
 		fs.BoolVar(&o.prewarm, "prewarm", false, "Start single-use sandboxes for recent local images, including saved history")
 		fs.StringVar(&o.isolation, "isolation", "default", "Sandbox isolation: default or gvisor (Docker runsc only)")
@@ -32,8 +36,8 @@ func bindServerOptions(cmd *cobra.Command) *serverOptions {
 		logFile = "opensbx.log"
 	}
 	fs.StringVar(&o.logFile, "log-file", logFile, "Server log file")
-	fs.StringVar(&o.legacyDB, "legacy-db", "", "Explicit runtime-matching legacy execution database")
-	_ = cmd.RegisterFlagCompletionFunc("runtime", fixedCompletions("docker", "container"))
+	fs.StringVar(&o.legacyDB, "legacy-db", "", "Explicit runtime-matching legacy execution database (Docker or Apple Container only)")
+	_ = cmd.RegisterFlagCompletionFunc("runtime", completeRuntime)
 	_ = cmd.MarkFlagDirname("data-dir")
 	_ = cmd.MarkFlagFilename("log-file")
 	_ = cmd.MarkFlagFilename("legacy-db")
