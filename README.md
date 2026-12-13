@@ -86,9 +86,10 @@ JSON capture is limited to 8 MiB total; see [output and safety limits](docs/usag
 
 ## Performance
 
-On an Apple M5 with a prepared image, median time to first output in a new
-sandbox was **372 ms on Docker Desktop** and **789 ms on Apple Container**.
-See [benchmarks and setup](docs/benchmarks.md).
+On an Apple M5, [prewarming](docs/usage.md#prewarming) cut the median wait
+for `echo ok` to print its first output from **370 to 33 ms on Docker Desktop**
+and **807 to 80 ms on Apple Container**. Each mode ran five times, always in
+a fresh sandbox. See [results and refill times](docs/benchmarks.md#single-use-prewarming).
 
 ## Sponsors
 

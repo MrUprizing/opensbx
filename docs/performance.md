@@ -12,6 +12,12 @@ configured. Regression signals are informational, not release gates.
 
 ## Single-use reserve comparison
 
+Use this focused test to compare `create` and `run` without running the
+standard HTTP load and lifecycle suite. The [published short comparison](benchmarks.md#single-use-prewarming)
+used five samples per operation and mode, omitted idle stats and bursts, and
+checked that each ready sandbox was consumed. The command below runs the
+full reserve test.
+
 With the [live prerequisites](#live-prerequisites), run separately for each
 runtime (`docker` or `container`):
 

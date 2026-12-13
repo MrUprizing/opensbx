@@ -1,9 +1,45 @@
 # Benchmarks
 
 How long does it take to create a sandbox, run `echo ok` and delete it?
-With the image ready, the median was **412 ms on Docker Desktop** and
-**886 ms on Apple Container**. All 100 Docker runs and 97 of 100 Apple
-runs finished in under a second, including confirmed deletion.
+With the image ready but no sandbox reserved, the median was **412 ms on
+Docker Desktop** and **886 ms on Apple Container**. All 100 Docker runs and
+97 of 100 Apple runs finished in under a second, including confirmed deletion.
+
+## Single-use prewarming
+
+With one [prewarmed sandbox](usage.md#prewarming) ready, `echo ok` produced
+its first output in **33.5 ms on Docker** and **79.8 ms on Apple**. Each
+request claimed a fresh sandbox. No sandbox was reused after running a command.
+
+Median latency in milliseconds, measured on December 12, 2026. The
+[archived standard benchmark](https://github.com/MrUprizing/opensbx/tree/6ea4124a6212c6d2b8c3bf0a7e27c18bebab381d/docs/benchmarks/results/2026-12-12-lifecycle)
+had 100 samples per operation. The two current columns compare the same
+build with five samples per operation and mode. **Speedup** is
+the archived median divided by the ready-reserve median, using unrounded times.
+
+| Runtime | Operation | Archived | Current, no reserve | Current, one ready | Speedup |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Docker Desktop | Create | 357.0 | 327.9 | **7.1** | 50.3× |
+| Docker Desktop | First output | 371.5 | 369.7 | **33.5** | 11.1× |
+| Docker Desktop | Run through deletion | 411.9 | 410.1 | **76.6** | 5.4× |
+| Apple Container | Create | 718.2 | 734.4 | **21.8** | 33.0× |
+| Apple Container | First output | 789.2 | 806.5 | **79.8** | 9.9× |
+| Apple Container | Run through deletion | 885.5 | 916.0 | **180.0** | 4.9× |
+
+**How soon is the next sandbox ready?** Initial preparation took 365 ms on
+Docker and 784 ms on Apple. After `run` returned, the median remaining wait
+for a replacement was **270 ms on Docker** and **581 ms on Apple**. These
+waits are outside the table. A request arriving before replenishment uses
+normal creation if no other compatible reserve is ready.
+
+Both modes used the [standard setup](#reproduce-the-standard-benchmark) and
+the same cached ARM64 `node:25-alpine` image. Docker's timings include raising
+the reserve from 0.25 CPU and 256 MiB to 1 CPU and 1 GiB and verifying the
+change. Apple prepared each VM at the requested size. The short run verified
+reserve turnover and cleanup. Five samples support a quick comparison of
+medians, not a p95 or a sustained throughput estimate.
+
+See [how to run the prewarming comparison](performance.md#single-use-reserve-comparison).
 
 ## Starting fresh vs. reusing a sandbox
 
