@@ -53,7 +53,11 @@ func (s *Service) create(ctx context.Context, opts sandbox.CreateOptions, epheme
 	return s.provision(ctx, opts, ephemeral, nil, "", false)
 }
 
-func (s *Service) provision(ctx context.Context, opts sandbox.CreateOptions, ephemeral bool, pinned *sandbox.Image, base string, reserve bool) (sandbox.Created, error) {
+func (s *Service) provision(ctx context.Context, opts sandbox.CreateOptions, ephemeral bool, pinned *sandbox.Image, base string, reserve bool) (result sandbox.Created, err error) {
+	if !reserve && s.warm != nil {
+		s.warm.beginRequest()
+		defer s.warm.endRequest()
+	}
 	policy, err := resolveSecurity(opts.Security, s.minimum, len(opts.Ports), s.caps.Security)
 	if err != nil {
 		return sandbox.Created{}, err
@@ -105,6 +109,10 @@ func (s *Service) provision(ctx context.Context, opts sandbox.CreateOptions, eph
 	var key sandbox.WarmImage
 	if eligible {
 		key = s.warm.key(opts.Image, image, opts.Resources)
+		if s.warm.auto {
+			s.warm.beginDemand(key)
+			defer func() { s.warm.endDemand(key, err == nil) }()
+		}
 		if result, ok := s.warm.take(ctx, key, opts, ephemeral); ok {
 			return result, nil
 		}
@@ -138,7 +146,7 @@ func (s *Service) provision(ctx context.Context, opts sandbox.CreateOptions, eph
 	if created == nil {
 		return sandbox.Created{}, errors.New("runtime returned no creation transaction")
 	}
-	result := created.Sandbox()
+	result = created.Sandbox()
 	err = created.Adopt(ctx, identity)
 	if result.ID != id {
 		err = errors.Join(err, errors.New("created sandbox public identity mismatch"))

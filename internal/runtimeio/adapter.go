@@ -8,16 +8,19 @@ import (
 	"opensbx/internal/sandbox"
 	"strconv"
 	"time"
+
+	"golang.org/x/sync/singleflight"
 )
 
 type Adapter struct {
-	engine Engine
-	cache  NativeCache
-	repo   *database.Repository
+	engine       Engine
+	cache        NativeCache
+	repo         *database.Repository
+	verification singleflight.Group
 }
 
 func New(engine Engine, cache NativeCache, repo *database.Repository) *Adapter {
-	return &Adapter{engine, cache, repo.PublicView()}
+	return &Adapter{engine: engine, cache: cache, repo: repo.PublicView()}
 }
 func (a *Adapter) native(id sandbox.SandboxID) (*database.Sandbox, error) {
 	row, err := a.repo.FindByID(string(id))
@@ -47,12 +50,77 @@ func (a *Adapter) Materialize(ctx context.Context, image sandbox.Image) (sandbox
 			return nil, err
 		}
 	}
-	ref, err := a.cache.Materialize(ctx, image)
+	ref, err := a.materialize(ctx, image)
 	if err != nil {
 		return nil, err
 	}
 	return &prepared{a, ref, sandbox.Provenance{Root: image.RootDigest, Manifest: image.ManifestDigest}}, nil
 }
+
+// Share only an in-flight native verification. Each caller has already checked
+// its own local content and receives a separate adapter-bound handle. The
+// native cache still serializes imports across clients and verifies the export.
+func (a *Adapter) materialize(ctx context.Context, image sandbox.Image) (string, error) {
+	if image.Validate == nil || image.Content == nil || image.RootDigest == "" || image.ManifestDigest == "" || image.ConfigDigest == "" {
+		return a.cache.Materialize(ctx, image)
+	}
+	key := fmt.Sprintf("%q:%q:%q:%q", image.RootDigest, image.ManifestDigest, image.ConfigDigest, image.Platform)
+	for {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		result := a.verification.DoChan(key, func() (any, error) {
+			ref, err := a.cache.Materialize(ctx, image)
+			// The archive callback is bound to the initiating request. If that
+			// request went away, let a live waiter retry with its own source.
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			return ref, err
+		})
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case r := <-result:
+			if err := ctx.Err(); err != nil {
+				return "", err
+			}
+			if r.Shared && r.Val == nil {
+				continue
+			}
+			if r.Err != nil {
+				return "", r.Err
+			}
+			if r.Shared {
+				if err := verifySharedSource(ctx, image); err != nil {
+					return "", err
+				}
+			}
+			return r.Val.(string), nil
+		}
+	}
+}
+
+// The native cache checked the initiating source. Bind the result to each
+// caller's own content, including images held in separate snapshot stores.
+func verifySharedSource(ctx context.Context, image sandbox.Image) error {
+	if err := image.Validate(ctx); err != nil {
+		return err
+	}
+	manifest, err := image.Content.Digest()
+	if err != nil {
+		return err
+	}
+	config, err := image.Content.ConfigName()
+	if err != nil {
+		return err
+	}
+	if manifest.String() != image.ManifestDigest || config.String() != image.ConfigDigest {
+		return errors.New("shared verification source identity mismatch")
+	}
+	return nil
+}
+
 func (a *Adapter) Create(ctx context.Context, opts sandbox.RunOptions) (sandbox.Provisioned, error) {
 	if opts.ID == "" {
 		return nil, fmt.Errorf("%w: public sandbox identity is required", sandbox.ErrInvalidInput)

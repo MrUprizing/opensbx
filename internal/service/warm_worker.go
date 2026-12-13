@@ -6,12 +6,13 @@ import (
 	"fmt"
 	"log"
 	"slices"
+	"sync"
 	"time"
 
 	"opensbx/internal/sandbox"
 )
 
-// One worker per target, with one native fill at a time across the daemon.
+// One coordinator per target, with bounded native fills across the daemon.
 // Automatic targets may be evicted, never an explicit reservation.
 func (p *warmManager) startLocked(key sandbox.WarmImage, count int, manual bool, lastUsed time.Time) *warmTarget {
 	var automatic []*warmTarget
@@ -42,6 +43,7 @@ func (p *warmManager) startLocked(key sandbox.WarmImage, count int, manual bool,
 		if old.key == key {
 			old.manual, old.count, old.failure = manual, count, nil
 			old.confirmed = min(old.confirmed, count)
+			p.rebalanceLocked()
 			old.signal()
 			p.notifyLocked()
 			return old
@@ -49,9 +51,10 @@ func (p *warmManager) startLocked(key sandbox.WarmImage, count int, manual bool,
 		p.retireLocked(old)
 	}
 	ctx, cancel := context.WithCancel(p.ctx)
-	g := &warmTarget{key: key, count: count, manual: manual, lastUsed: lastUsed,
+	g := &warmTarget{key: key, count: count, desired: 1, manual: manual, lastUsed: lastUsed,
 		cancel: cancel, wake: make(chan struct{}, 1), done: make(chan struct{})}
 	p.targets[key.Ref] = g
+	p.rebalanceLocked()
 	p.wg.Go(func() { p.maintain(ctx, g) })
 	return g
 }
@@ -60,6 +63,7 @@ func (p *warmManager) retireLocked(g *warmTarget) {
 	if p.targets[g.key.Ref] == g {
 		delete(p.targets, g.key.Ref)
 		g.cancel()
+		p.rebalanceLocked()
 		p.notifyLocked()
 	}
 }
@@ -111,26 +115,40 @@ func (p *warmManager) maintain(ctx context.Context, g *warmTarget) {
 			}
 			continue
 		}
-		need := len(g.ready) < count
+		need := min(count-len(g.ready), maxFills)
+		if need > 0 && p.quiet != nil {
+			// Size the batch only once the entire burst has reported demand.
+			quiet := p.quiet
+			p.mu.Unlock()
+			select {
+			case <-ctx.Done():
+				return
+			case <-quiet:
+			case <-g.wake:
+			}
+			continue
+		}
 		var fillCtx context.Context
-		if need {
+		if need > 0 {
 			fillCtx, g.cancelFill = context.WithCancel(ctx)
 		}
 		p.mu.Unlock()
-		if need {
-			item, err := p.prepare(fillCtx, g.key)
+		if need > 0 {
+			items, err := p.prepareBatch(fillCtx, g.key, need)
 			p.mu.Lock()
 			interrupted := fillCtx.Err() != nil
 			g.cancelFill()
 			g.cancelFill = nil
+			// Keep ownership of successful siblings even when a fill failed
+			// or the target was retired. The worker drains surplus on exit.
+			g.ready = append(g.ready, items...)
 			if err != nil && interrupted {
+				p.notifyLocked()
 				p.mu.Unlock()
 				continue
 			}
 			g.failure = err
-			if err == nil {
-				g.ready = append(g.ready, item)
-			} else if !g.manual || errors.Is(err, sandbox.ErrImageNotFound) {
+			if err != nil && (!g.manual || errors.Is(err, sandbox.ErrImageNotFound)) {
 				p.retireLocked(g)
 			}
 			p.notifyLocked()
@@ -153,12 +171,32 @@ func (p *warmManager) maintain(ctx context.Context, g *warmTarget) {
 	}
 }
 
+func (p *warmManager) prepareBatch(ctx context.Context, key sandbox.WarmImage, n int) ([]sandbox.Created, error) {
+	items := make([]sandbox.Created, n)
+	errs := make([]error, n)
+	var wg sync.WaitGroup
+	for i := range n {
+		wg.Go(func() { items[i], errs[i] = p.prepare(ctx, key) })
+	}
+	wg.Wait()
+	ready := items[:0]
+	for i, err := range errs {
+		if err == nil {
+			ready = append(ready, items[i])
+		}
+	}
+	return ready, errors.Join(errs...)
+}
+
 func (p *warmManager) prepare(ctx context.Context, key sandbox.WarmImage) (sandbox.Created, error) {
 	select {
 	case <-ctx.Done():
 		return sandbox.Created{}, ctx.Err()
 	case p.fill <- struct{}{}:
 		defer func() { <-p.fill }()
+	}
+	if err := p.waitForRequests(ctx); err != nil {
+		return sandbox.Created{}, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()

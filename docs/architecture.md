@@ -118,7 +118,11 @@ the relevant adapter, and OCI image operations in `internal/images`.
   management API or MCP routes.
 - The image catalog is separate from runtime caches. Pull/import validate OCI
   content before publication; retagging cannot redirect an already-resolved image.
-- Every materialization checks a fresh native export. Docker hashes the full
+- Each caller validates its local image. Overlapping materializations on the
+  same adapter can share one in-flight native export verification only when
+  root, manifest, config and platform match. Each gets a separate prepared
+  handle. A canceled initiator lets live waiters retry with their own source.
+  Later requests require a fresh export. Docker hashes the full
   stream and reuses layer verification only for identical bytes, source manifest,
   config and platform (up to 64 proofs per client). A miss checks the exported
   config and ordered expanded layer hashes. Apple loads only on a confirmed
@@ -178,7 +182,9 @@ JSON, guest signaling or inferring terminal success from EOF.
 `Service.StartWarming` starts after recovery and minimum-profile checks.
 The daemon keeps target counts and ready IDs in memory. A target worker
 resolves a local image and uses the regular provisioning transaction, including
-native image verification. Only one worker can fill at a time. The database
+native image verification. At most two fills run across the daemon, including
+fills for the same image. Foreground creations defer new fills until the last
+creation finishes; in-progress fills can finish. The database
 marks each reserve `warm` and `ephemeral` at creation, before adoption.
 Inventory, direct public operations and proxy routing exclude warm owners.
 
@@ -198,6 +204,13 @@ RAM + swap limits. A second inspect must confirm the limits, policy, owner,
 PID, start time and restart count. Warnings and ambiguous outcomes reject
 the guest. Apple Container requires an exact size match and learns a new
 size only after successful creation.
+
+For each compatible image, the daemon tracks overlapping creations, including
+reserve hits. When the last caller finishes, the peak concurrency, capped by
+successful creations and the runtime limit (four on Docker, two on Apple),
+sets the next automatic target. It shrinks by at most one per burst. Failed
+bursts do not train it. Of eight slots, manual counts are allocated first,
+then one per automatic image, then extra slots by most recent use.
 
 The least recently used automatic image yields to new targets (three images
 on Docker, one on Apple Container). The 24-hour watchdog applies to individual

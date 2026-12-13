@@ -19,18 +19,35 @@ import (
 // engine. Block a fill to force a simultaneous miss or target removal.
 type warmEngine struct {
 	*runtimeEngineFake
-	gate    chan struct{}
-	entered chan struct{}
+	gate           chan error
+	entered        chan struct{}
+	requestGate    chan struct{}
+	requestEntered chan struct{}
 }
 
 func (e *warmEngine) Create(ctx context.Context, req runtimeio.CreateSandboxRequest) (runtimeio.CreateSandboxResponse, error) {
+	if !req.Warm && e.requestGate != nil {
+		select {
+		case e.requestEntered <- struct{}{}:
+		case <-ctx.Done():
+			return runtimeio.CreateSandboxResponse{}, ctx.Err()
+		}
+		select {
+		case <-e.requestGate:
+		case <-ctx.Done():
+			return runtimeio.CreateSandboxResponse{}, ctx.Err()
+		}
+	}
 	if req.Warm && e.gate != nil {
 		select {
 		case e.entered <- struct{}{}:
 		default:
 		}
 		select {
-		case <-e.gate:
+		case err := <-e.gate:
+			if err != nil {
+				return runtimeio.CreateSandboxResponse{}, err
+			}
 		case <-ctx.Done():
 			return runtimeio.CreateSandboxResponse{}, ctx.Err()
 		}
@@ -72,7 +89,7 @@ func warmFixture(t *testing.T, auto, block bool) (*Service, *warmEngine) {
 	s, f, c, repo, _, _, _ := openPreparedService(t, sandbox.Capabilities{Runtime: "fake", Security: sandbox.SecurityCapabilities{NetworkNone: true}})
 	engine := &warmEngine{runtimeEngineFake: f}
 	if block {
-		engine.gate = make(chan struct{})
+		engine.gate = make(chan error)
 		engine.entered = make(chan struct{}, 1)
 	}
 	adapter := runtimeio.New(engine, warmCache{c}, repo)
@@ -102,6 +119,86 @@ func TestWarmRemovalCancelsFillAndDoesNotWaitForMiss(t *testing.T) {
 	rows, err := s.repo.FindAll()
 	require.NoError(t, err)
 	require.Len(t, rows, 2)
+}
+
+func TestAutomaticWarmLearnsBurstsAndHonorsManualCapacity(t *testing.T) {
+	for _, runtime := range []string{"docker", "container"} {
+		t.Run(runtime, func(t *testing.T) {
+			s, engine := warmFixture(t, true, true)
+			s.caps.Runtime = runtime
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			engine.requestGate = make(chan struct{})
+			engine.requestEntered = make(chan struct{}, 6)
+			engine.entered = make(chan struct{}, 6)
+			done := make(chan error, 6)
+			for range 6 {
+				go func() {
+					_, err := s.Create(ctx, createOptions(warmRef))
+					done <- err
+				}()
+			}
+			await := func(ch chan struct{}) {
+				t.Helper()
+				select {
+				case <-ch:
+				case <-ctx.Done():
+					t.Fatal("timed out waiting for native create")
+				}
+			}
+			for range 6 {
+				await(engine.requestEntered)
+			}
+			// Finish only one caller. Its automatic replenishment must wait
+			// while other callers are still creating their sandboxes.
+			engine.requestGate <- struct{}{}
+			require.NoError(t, <-done)
+			require.Len(t, s.ListWarm(), 1)
+			select {
+			case <-engine.entered:
+				t.Fatal("background refill overtook foreground requests")
+			case <-time.After(50 * time.Millisecond):
+			}
+			close(engine.requestGate)
+			for range 5 {
+				require.NoError(t, <-done)
+			}
+			await(engine.entered)
+			await(engine.entered)
+			require.Len(t, s.warm.fill, 2)
+			close(engine.gate)
+			want := 4
+			if runtime == "container" {
+				want = 2
+			}
+			waitReady := func(n int) {
+				t.Helper()
+				require.Eventually(t, func() bool {
+					for _, target := range s.ListWarm() {
+						if target.Image == warmRef {
+							return !target.Manual && target.Ready == n && target.Target == n
+						}
+					}
+					return false
+				}, 5*time.Second, 5*time.Millisecond)
+			}
+			waitReady(want)
+			archive, platform := testsupport.OCIArchive(t)
+			require.NoError(t, s.images.Import(ctx, archive, "fixed:local", platform))
+			_, err := s.Warm(ctx, "fixed:local", 7)
+			require.NoError(t, err)
+			waitReady(1)
+			require.NoError(t, s.RemoveWarm(ctx, "fixed:local"))
+			waitReady(want)
+			_, err = s.Create(ctx, createOptions(warmRef))
+			require.NoError(t, err)
+			waitReady(want - 1)
+			require.NoError(t, s.RemoveWarm(ctx, ""))
+			rows, err := s.repo.FindAll()
+			require.NoError(t, err)
+			require.Len(t, rows, 7)
+		})
+	}
 }
 
 func TestWarmConcurrentAcquisitionAndPrivateAccess(t *testing.T) {
@@ -217,6 +314,38 @@ func TestWarmCancellationAbandonsUnconfirmedTarget(t *testing.T) {
 	_, err := s.Warm(t.Context(), warmRef, 1)
 	require.NoError(t, err)
 	require.NoError(t, s.RemoveWarm(t.Context(), warmRef))
+	rows, err := s.repo.FindAll()
+	require.NoError(t, err)
+	require.Empty(t, rows)
+}
+
+func TestWarmPartialBatchFailureDiscardsSuccessfulSibling(t *testing.T) {
+	s, engine := warmFixture(t, false, true)
+	engine.gate = make(chan error, 2)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	result := make(chan error, 1)
+	go func() {
+		_, err := s.Warm(ctx, warmRef, 2)
+		result <- err
+	}()
+	select {
+	case <-engine.entered:
+	case <-ctx.Done():
+		t.Fatal("manual fill did not start")
+	}
+	s.warm.mu.Lock()
+	done := s.warm.targets[warmRef].done
+	s.warm.mu.Unlock()
+	engine.gate <- nil
+	engine.gate <- sandbox.ErrUnsupported
+	require.ErrorIs(t, <-result, sandbox.ErrUnsupported)
+	select {
+	case <-done:
+	case <-ctx.Done():
+		t.Fatal("failed batch did not drain")
+	}
+	require.Empty(t, s.ListWarm())
 	rows, err := s.repo.FindAll()
 	require.NoError(t, err)
 	require.Empty(t, rows)

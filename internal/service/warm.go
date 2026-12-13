@@ -17,6 +17,7 @@ import (
 const (
 	maxWarm     = 8
 	historySize = 3
+	maxFills    = 2
 )
 
 // Each target owns its idle instances. Taking a sandbox removes it from
@@ -25,6 +26,7 @@ type warmTarget struct {
 	key                sandbox.WarmImage
 	manual             bool
 	count              int
+	desired            int // Automatic demand before applying the shared slot budget.
 	waiters, confirmed int
 	lastUsed           time.Time
 	ready              []sandbox.Created
@@ -56,10 +58,13 @@ type warmManager struct {
 	fill    chan struct{}
 	wg      sync.WaitGroup
 
-	mu      sync.Mutex
-	paused  bool // Host memory pressure suspends automatic targets only.
-	targets map[string]*warmTarget
-	changed chan struct{}
+	mu         sync.Mutex
+	paused     bool // Host memory pressure suspends automatic targets only.
+	foreground int
+	quiet      chan struct{}
+	demand     map[sandbox.WarmImage]*warmDemand
+	targets    map[string]*warmTarget
+	changed    chan struct{}
 	// SQLite writes must not hold up other targets' allocation or cleanup.
 	historyMu sync.Mutex
 	history   database.WarmHistory
@@ -86,7 +91,8 @@ func (s *Service) startWarming(ctx context.Context, auto bool, pressure func() b
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	p := &warmManager{app: s, runtime: runtime, policy: policy, auto: auto, ctx: ctx, cancel: cancel,
-		targets: make(map[string]*warmTarget), changed: make(chan struct{}), fill: make(chan struct{}, 1), history: history}
+		targets: make(map[string]*warmTarget), changed: make(chan struct{}), fill: make(chan struct{}, maxFills),
+		demand: make(map[sandbox.WarmImage]*warmDemand), history: history}
 	s.warm = p
 	if auto {
 		p.paused = pressure()
@@ -317,6 +323,7 @@ func (s *Service) Warm(ctx context.Context, ref string, count int) (sandbox.Warm
 			p.retireLocked(g)
 		} else if g.count > g.confirmed {
 			g.count = g.confirmed
+			p.rebalanceLocked()
 			g.signal()
 		}
 	}()

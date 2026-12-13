@@ -206,12 +206,19 @@ sets a new target. An explicit target takes priority over automatic warming
 and lasts until removal or daemon shutdown. `warm ls` shows ready and target
 counts, mode and last use. All warm commands support `--json`.
 
-With `--prewarm`, the daemon keeps one spare per recent image. It evicts the
-least recently used automatic target when it needs space. Targets do not
-expire with inactivity. Each hit consumes a fresh instance, starts the requested
-TTL and triggers background replenishment. A miss uses normal creation. The
-daemon prepares one guest at a time, with at most eight manual and automatic
-slots combined. This limits idle capacity, not concurrent user workloads.
+With `--prewarm`, the daemon starts with one spare per recent image. After a
+burst of overlapping creations it can prepare up to **four spares per image
+on Docker** or **two on Apple Container** for the next burst. A smaller burst
+reduces the target by at most one. For example, four simultaneous Docker
+requests can raise the target to four; a later isolated request brings it
+down to three. Learned counts reset on restart.
+
+Each hit consumes a fresh instance and starts the requested TTL. A miss uses
+normal creation immediately. New refills wait until foreground creations
+finish, then run up to two at a time. The eight slots shared by manual and
+automatic targets limit idle capacity, not concurrent user workloads.
+Manual counts take priority. The daemon evicts the least recently used
+automatic image when necessary. Targets do not expire with inactivity.
 `warm rm` releases current reserves; later use can train the daemon again.
 
 | Runtime | Automatic images | Idle size and assignment |
