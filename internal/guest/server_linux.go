@@ -110,7 +110,9 @@ func (a *agent) handle(f *os.File, req gp.Frame) error {
 		unix.Sync()
 		_ = gp.Write(f, gp.Frame{Kind: "ok"})
 		_ = f.Close()
-		return unix.Reboot(unix.LINUX_REBOOT_CMD_POWER_OFF)
+		// Firecracker exits on reboot (reboot=k on x86, PSCI on ARM).
+		// Power-off alone leaves the x86 VMM running until forced cleanup.
+		return unix.Reboot(unix.LINUX_REBOOT_CMD_RESTART)
 	case !a.ready:
 		a.mu.Unlock()
 		return errors.New("guest not configured")

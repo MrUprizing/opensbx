@@ -159,7 +159,7 @@ func launch(ctx context.Context, r host.Request, owner int) (fcnet.Config, error
 	}
 	cfg := map[string]any{
 		"boot-source":    map[string]string{"kernel_image_path": "/kernel", "initrd_path": "/initramfs", "boot_args": "quiet reboot=k panic=1 pci=off"},
-		"machine-config": map[string]any{"vcpu_count": r.CPUs, "mem_size_mib": r.Memory},
+		"machine-config": probe.MachineConfig(r.CPUs, r.Memory),
 		"drives":         []map[string]any{{"drive_id": "rootfs", "path_on_host": "/disk", "is_root_device": false, "is_read_only": r.ReadOnly, "cache_type": "Writeback"}},
 		"vsock":          map[string]any{"guest_cid": 3, "uds_path": "/guest.sock"},
 	}

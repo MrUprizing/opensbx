@@ -81,7 +81,7 @@ func validate(ctx context.Context, img sandbox.Image) (*source, error) {
 		variant(cfg.Architecture, cfg.Variant) != variant(p.Architecture, p.Variant) {
 		return nil, fmt.Errorf("%w: Firecracker image platform", sandbox.ErrUnsupported)
 	}
-	key := sha256.Sum256(fmt.Appendf(nil, "rootfs-v2:%s:%s:%s:%q", img.RootDigest, img.ManifestDigest, img.ConfigDigest, p))
+	key := sha256.Sum256(fmt.Appendf(nil, "rootfs-v3:%s:%s:%s:%q", img.RootDigest, img.ManifestDigest, img.ConfigDigest, p))
 	return &source{img.Content, m.Layers, cfg, raw, fmt.Sprintf("%x", key)}, ctx.Err()
 }
 

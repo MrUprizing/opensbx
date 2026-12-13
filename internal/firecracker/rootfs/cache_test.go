@@ -162,6 +162,35 @@ func TestMaterializeAndCloneBindSourceAndPrivateBytes(t *testing.T) {
 	require.NoFileExists(t, private)
 }
 
+func TestSealBindsSparseDataAcrossStripes(t *testing.T) {
+	const chunk = 128 << 10
+	const size = 33*chunk + 4096
+	disk, err := os.CreateTemp(t.TempDir(), "sparse")
+	require.NoError(t, err)
+	defer disk.Close()
+	require.NoError(t, disk.Truncate(size))
+	proof := func() string {
+		t.Helper()
+		sum, err := seal(t.Context(), []byte("key"), "id", nil, disk)
+		require.NoError(t, err)
+		return sum
+	}
+	empty := proof()
+	seen := map[string]bool{empty: true}
+	// Moving identical data across a chunk boundary, within a stripe,
+	// past a long hole or into a partial final chunk must change the proof.
+	for _, off := range []int64{0, chunk - 1, chunk, 2 * chunk, 3 * chunk, 4 * chunk, 31 * chunk, size - 1} {
+		_, err := disk.WriteAt([]byte{1}, off)
+		require.NoError(t, err)
+		sum := proof()
+		require.False(t, seen[sum], "unbound offset %d", off)
+		seen[sum] = true
+		_, err = disk.WriteAt([]byte{0}, off)
+		require.NoError(t, err)
+	}
+	require.Equal(t, empty, proof(), "allocated zeroes must authenticate like holes")
+}
+
 func TestCacheKeyConcurrentInitializationAndRejection(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "cache")
 	require.NoError(t, os.Mkdir(dir, 0700))
