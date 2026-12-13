@@ -160,8 +160,25 @@ func TestFirecrackerOfflineBoot(t *testing.T) {
 	require.NoError(t, err)
 	require.Zero(t, code, out.String())
 	require.Equal(t, "38 101", strings.TrimSpace(out.String()))
+	// Reproduce a disk reference outliving the VMM. Stop must wait for
+	// the bind mount to drain instead of returning EBUSY or detaching it.
+	pin, err := os.Open(host.Jail(id) + "/disk")
+	require.NoError(t, err)
+	defer pin.Close()
 	start = time.Now()
-	require.NoError(t, client.Stop(ctx, id))
+	stopped := make(chan error, 1)
+	go func() { stopped <- client.Stop(ctx, id) }()
+	require.Eventually(t, func() bool {
+		_, err := os.Stat("/sys/fs/cgroup/opensbx/" + id)
+		return os.IsNotExist(err)
+	}, 5*time.Second, 10*time.Millisecond)
+	select {
+	case err := <-stopped:
+		t.Fatalf("stop returned while the disk mount was busy: %v", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+	require.NoError(t, pin.Close())
+	require.NoError(t, <-stopped)
 	t.Log("stop and host cleanup", time.Since(start))
 	info, err := os.Stat(client.disk(id))
 	require.NoError(t, err)

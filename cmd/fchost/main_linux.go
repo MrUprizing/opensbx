@@ -245,28 +245,21 @@ func remove(ctx context.Context, r host.Request, owner int) error {
 		if err := os.WriteFile(cg+"/cgroup.kill", []byte("1"), 0200); err != nil {
 			return err
 		}
-		for {
-			err := os.Remove(cg)
-			if !errors.Is(err, unix.EBUSY) {
-				if err != nil {
-					return err
-				}
-				break
-			}
-			select {
-			case <-ctx.Done():
-				return ctx.Err()
-			case <-time.After(10 * time.Millisecond):
-			}
+		if err := waitNotBusy(ctx, func() error { return os.Remove(cg) }); err != nil {
+			return fmt.Errorf("remove VMM cgroup: %w", err)
 		}
 	} else if !os.IsNotExist(err) {
 		return err
 	}
-	if err := unix.Unmount(host.Jail(r.ID)+"/disk", unix.UMOUNT_NOFOLLOW); err != nil && !errors.Is(err, unix.EINVAL) && !errors.Is(err, unix.ENOENT) {
-		return err
+	// A mount reference can outlive the last process in the cgroup. Keep
+	// the UID reservation and ownership proof until the disk really unmounts.
+	disk := host.Jail(r.ID) + "/disk"
+	err = waitNotBusy(ctx, func() error { return unix.Unmount(disk, unix.UMOUNT_NOFOLLOW) })
+	if err != nil && !errors.Is(err, unix.EINVAL) && !errors.Is(err, unix.ENOENT) {
+		return fmt.Errorf("unmount VMM disk: %w", err)
 	}
 	if err := fcnet.Remove(ctx, r.ID); err != nil {
-		return err
+		return fmt.Errorf("remove VMM network: %w", err)
 	}
 	if target, err := os.Readlink(reservation); err == nil && target == r.ID {
 		if err := os.Remove(reservation); err != nil {
@@ -279,6 +272,20 @@ func remove(ctx context.Context, r host.Request, owner int) error {
 		return err
 	}
 	return os.RemoveAll(dir)
+}
+
+func waitNotBusy(ctx context.Context, release func() error) error {
+	for {
+		err := release()
+		if !errors.Is(err, unix.EBUSY) {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return errors.Join(ctx.Err(), err)
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
 }
 
 func confirmAbsent(id, reservation string, paths ...string) error {
