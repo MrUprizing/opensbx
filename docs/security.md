@@ -1,10 +1,47 @@
 # Sandbox security
 
-OpenSBX is a local, single-operator service. Use `restricted` on Docker when
-code needs no network and can work with a read-only root. Use `compatible`
-for development servers and other workloads that need ordinary networking or
-persistent writes. Unsupported controls fail creation; there is no automatic
-fallback to a weaker profile.
+OpenSBX is a local, single-operator service. The default `compatible` profile
+lets development servers, builds and package installs use the network and a
+writable root without extra flags on either runtime. Management authentication
+controls who can operate the daemon; it does not restrict guest traffic.
+
+Use `--network none` to disconnect a guest on either runtime. On Docker with
+PID limits, choose `--profile restricted` for code that can also run with a
+read-only root. To enforce it for every sandbox, [set a daemon minimum](#require-a-minimum).
+Unsupported controls fail creation; there is no automatic fallback to a weaker profile.
+
+## Management authentication
+
+The daemon listens only on loopback and requires a Bearer token for REST
+management, WebSocket terminals and MCP. The CLI, `opensbx doctor` and shell
+completion authenticate automatically. Health and Swagger remain public.
+
+Unless you supply `API_KEY`, the daemon generates a random 256-bit key on
+first start in `~/.local/share/opensbx/api.key` (mode `0600` on Unix, a
+private ACL on Windows). It reuses the key across restarts. If the file
+is invalid or insecure, startup fails rather than serving without authentication.
+Keep the directory and its backups private.
+
+- **Custom directory or port:** use the same `OPENSBX_DATA_DIR` and `ADDR` in
+  each shell, or match `--data-dir` and `--addr` on the server and CLI. The CLI
+  uses a generated key only for the active endpoint in that directory.
+- **Direct integrations:** read the first line of `api.key` in the selected
+  data directory and send `Authorization: Bearer <key>` on each request.
+  Existing REST and MCP clients that previously omitted the header must add it.
+  For example, with the generated key and default address:
+
+  ```sh
+  key_file="${OPENSBX_DATA_DIR:-$HOME/.local/share/opensbx}/api.key"
+  printf 'Authorization: Bearer %s\n' "$(cat "$key_file")" |
+    curl -fsS -H @- http://127.0.0.1:18089/v1/capabilities
+  ```
+
+- **Explicit credentials:** a nonempty `API_KEY` overrides the local key on
+  both server and CLI. Set the same value for each. The daemon does not save
+  the override to disk or replace an existing generated key.
+- **Rotation:** stop the daemon, remove `api.key` and restart without `API_KEY`.
+  Update external clients with the new token. For an explicit override, change
+  it on the server and clients and restart the daemon.
 
 ## Threat model
 
@@ -17,9 +54,7 @@ access. Docker containers share the Linux kernel of the host or Docker VM.
 Apple Container runs Linux guests in lightweight VMs. Neither protects against
 every kernel, hypervisor or runtime flaw. Keep those components up to date.
 
-- The management listener is loopback-only. Set `API_KEY` to require a Bearer
-  token for REST management and MCP. Health and Swagger remain public. The
-  token grants management of **all** local sandboxes; there is no per-user
+- The token grants management of **all** local sandboxes; there is no per-user
   authorization. Do not pass it to guests. Sandbox app URLs and published ports
   are separate from management authentication; protect app data in the app.
 - Treat images, commands, files and output as untrusted. Guests may run as

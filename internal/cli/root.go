@@ -55,7 +55,7 @@ func Execute(ctx context.Context, args []string, in io.Reader, out, stderr io.Wr
 func newRoot(io streams, hooks ServerHooks, afterSeparator bool) *cobra.Command {
 	root := &cobra.Command{
 		Use: "opensbx", Short: "Disposable local sandboxes",
-		Long:         "OpenSBX runs disposable local sandboxes. Management uses loopback HTTP; no automatic server startup, image pull or remote mode. API_KEY supplies the optional Bearer token. No arguments runs the foreground server.",
+		Long:         "OpenSBX runs disposable local sandboxes. Management uses loopback HTTP; no automatic server startup, image pull or remote mode. The CLI authenticates automatically. API_KEY overrides the local key. No arguments runs the foreground server.",
 		SilenceUsage: true, SilenceErrors: true, Args: cobra.NoArgs,
 		Example: "  opensbx image pull node:22\n  opensbx start\n  opensbx create node:22 --port 3000 --ttl 15m\n  opensbx exec SANDBOX -- node --version",
 	}

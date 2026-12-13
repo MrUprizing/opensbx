@@ -9,10 +9,12 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"opensbx/internal/config"
 	"opensbx/models"
 )
 
 type options struct {
+	dataDir                                     string
 	template, snapshot, snapshotName            string
 	interactive, tty                            bool
 	addr, ttl, memory, cpus, cwd, input, signal string
@@ -25,6 +27,8 @@ type options struct {
 func bindOptions(cmd *cobra.Command, spec commandSpec) *options {
 	o := &options{}
 	fs := cmd.Flags()
+	fs.StringVar(&o.dataDir, "data-dir", config.DefaultDataDir(), "Local server directory for automatic authentication")
+	_ = cmd.MarkFlagDirname("data-dir")
 	if spec.createsSandbox() || spec.name == "renew" {
 		fs.StringVar(&o.ttl, "ttl", "", "TTL duration in whole seconds, e.g. 15m")
 	}

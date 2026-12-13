@@ -35,6 +35,10 @@ dist/
 .env.local
 .env.*.local
 
+# Locally generated management credentials
+api.key
+.api.key-*
+
 # Logs
 *.log
 

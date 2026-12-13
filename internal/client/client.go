@@ -12,12 +12,14 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptrace"
+	"net/netip"
 	"net/url"
 	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
 
+	"opensbx/internal/localauth"
 	"opensbx/internal/terminaltext"
 	"opensbx/models"
 )
@@ -33,6 +35,12 @@ type Client struct {
 }
 
 func New(addr, token string) (*Client, error) {
+	return NewLocal(addr, token, "")
+}
+
+// NewLocal discovers credentials only for the selected daemon. An explicit
+// token takes precedence, and an empty data directory disables discovery.
+func NewLocal(addr, token, dataDir string) (*Client, error) {
 	if addr == "" {
 		addr = DefaultAddr
 	}
@@ -48,13 +56,42 @@ func New(addr, token string) (*Client, error) {
 	if err != nil || p == 0 {
 		return nil, errors.New("--addr port must be between 1 and 65535")
 	}
+	addr = net.JoinHostPort(ip.String(), strconv.Itoa(int(p)))
+	dial := (&net.Dialer{Timeout: 5 * time.Second, KeepAlive: 30 * time.Second}).DialContext
+	if token == "" && dataDir != "" {
+		endpoint := netip.MustParseAddrPort(addr)
+		active, err := localauth.Active(dataDir, endpoint)
+		if err != nil {
+			return nil, fmt.Errorf("check management endpoint: %w", err)
+		}
+		if active {
+			token, err = localauth.ReadKey(dataDir)
+			if err != nil {
+				return nil, fmt.Errorf("read management key: %w", err)
+			}
+			// Multi-request commands can outlive the daemon. Check after each
+			// connection, before any headers can reach a reused loopback port.
+			connect := dial
+			dial = func(ctx context.Context, network, address string) (net.Conn, error) {
+				conn, err := connect(ctx, network, address)
+				if err != nil {
+					return nil, err
+				}
+				if active, err := localauth.Active(dataDir, endpoint); err != nil || !active {
+					_ = conn.Close()
+					return nil, errors.New("local management endpoint is no longer active")
+				}
+				return conn, nil
+			}
+		}
+	}
 	transport := &http.Transport{
 		Proxy: nil,
 		// Transport can replay failures on reused connections, including a
 		// mutation if no bytes were written. One request per connection prevents
 		// that implicit retry without introducing a custom RoundTripper.
 		DisableKeepAlives:     true,
-		DialContext:           (&net.Dialer{Timeout: 5 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+		DialContext:           dial,
 		ResponseHeaderTimeout: OperationTimeout,
 		IdleConnTimeout:       30 * time.Second,
 	}
@@ -63,7 +100,7 @@ func New(addr, token string) (*Client, error) {
 	newHTTP := func(t *http.Transport) *http.Client {
 		return &http.Client{Transport: t, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	}
-	return &Client{addr: net.JoinHostPort(ip.String(), strconv.Itoa(int(p))), token: token, http: newHTTP(transport), streamHTTP: newHTTP(streamTransport)}, nil
+	return &Client{addr: addr, token: token, http: newHTTP(transport), streamHTTP: newHTTP(streamTransport)}, nil
 }
 
 func (c *Client) Close() { c.http.CloseIdleConnections(); c.streamHTTP.CloseIdleConnections() }

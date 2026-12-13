@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/signal"
 	"runtime"
+	"sync"
 	"time"
 
 	"opensbx/internal/api"
@@ -19,6 +20,7 @@ import (
 	"opensbx/internal/database"
 	"opensbx/internal/docker"
 	"opensbx/internal/images"
+	"opensbx/internal/localauth"
 	"opensbx/internal/logging"
 	"opensbx/internal/processctl"
 	"opensbx/internal/proxy"
@@ -100,6 +102,13 @@ func runServer(args []string) (result error) {
 		return err
 	}
 	defer serverLock.Close()
+	key := cfg.APIKey
+	if key == "" {
+		key, err = localauth.EnsureKey(cfg.DataDir)
+		if err != nil {
+			return fmt.Errorf("management authentication: %w", err)
+		}
+	}
 	var appleRunner applecontainer.Runner
 	if choice == "container" {
 		checkCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
@@ -179,6 +188,15 @@ func runServer(args []string) (result error) {
 		return fmt.Errorf("api listen: %w", listenError(cfg.Addr, err))
 	}
 	defer listener.Close()
+	unbind := func() {}
+	if cfg.APIKey == "" {
+		release, err := localauth.Bind(cfg.DataDir, listener.Addr().(*net.TCPAddr).AddrPort())
+		if err != nil {
+			return fmt.Errorf("management endpoint: %w", err)
+		}
+		unbind = sync.OnceFunc(release)
+		defer unbind()
+	}
 	app.SetAddress(listener.Addr())
 	proxyHandler := proxyServer.Handler()
 
@@ -188,10 +206,7 @@ func runServer(args []string) (result error) {
 	r := gin.New()
 	r.Use(logging.RequestLogger(), gin.Recovery())
 
-	v1 := r.Group("/v1")
-	if cfg.APIKey != "" {
-		v1.Use(api.APIKeyAuth(cfg.APIKey))
-	}
+	v1 := r.Group("/v1", api.APIKeyAuth(key))
 
 	h := api.New(app)
 	h.RegisterHealthCheck(r)
@@ -238,6 +253,7 @@ func runServer(args []string) (result error) {
 		return fmt.Errorf("api server stopped unexpectedly: %w", err)
 	}
 	log.Println("shutting down: stopping incoming traffic...")
+	unbind()
 
 	httpShutdownCtx, cancelHTTP := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancelHTTP()

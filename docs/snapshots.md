@@ -73,6 +73,10 @@ for native image loading and verification. Snapshot storage lives beside the
 execution database in `<database>.snapshots/`. Back up the execution database,
 that directory and the OCI store together while the daemon is off.
 
+Once a clone is created, failure to remove its temporary capture does not
+change the successful result. The daemon logs a warning and retries cleanup
+on the next startup. Keep the returned sandbox ID; do not repeat the clone.
+
 ## Management operations
 
 | REST under `/v1` | MCP | Input |

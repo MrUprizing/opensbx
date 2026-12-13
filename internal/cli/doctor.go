@@ -44,7 +44,7 @@ func newDoctorCommand(streams streams) *cobra.Command {
 			version = info.Main.Version
 		}
 		report := doctor.Local(cmd.Context(), doctor.Options{Runtime: runtimeName, DataDir: dataDir, LegacyDB: legacyDB, Version: version})
-		appendServerChecks(cmd.Context(), &report, addr, os.Getenv("API_KEY"), runtimeName)
+		appendServerChecks(cmd.Context(), &report, addr, dataDir, runtimeName)
 		var err error
 		if asJSON {
 			err = report.WriteJSON(streams.out)
@@ -62,10 +62,10 @@ func newDoctorCommand(streams streams) *cobra.Command {
 	return cmd
 }
 
-func appendServerChecks(ctx context.Context, report *doctor.Report, addr, token, expectedRuntime string) {
-	api, err := client.New(addr, token)
+func appendServerChecks(ctx context.Context, report *doctor.Report, addr, dataDir, expectedRuntime string) {
+	api, err := client.NewLocal(addr, os.Getenv("API_KEY"), dataDir)
 	if err != nil {
-		report.Add("server-health", doctor.Fail, "invalid loopback endpoint", "use --addr with a loopback IP and port")
+		report.Add("server-health", doctor.Fail, "cannot prepare local client", "check --addr and management key permissions in --data-dir")
 		report.Add("protected-access", doctor.Skipped, "endpoint not queried", "")
 		return
 	}
@@ -93,7 +93,7 @@ func appendServerChecks(ctx context.Context, report *doctor.Report, addr, token,
 	if err != nil {
 		message, fix := "authenticated capabilities unavailable", "start the daemon with the selected runtime"
 		if strings.Contains(err.Error(), "HTTP 401") {
-			report.Add("protected-access", doctor.Fail, "protected endpoint rejected credentials", "set API_KEY to the daemon's API key")
+			report.Add("protected-access", doctor.Fail, "protected endpoint rejected credentials", "match the daemon's --data-dir and check any API_KEY override")
 			return
 		}
 		if strings.Contains(err.Error(), "HTTP 404") {

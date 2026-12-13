@@ -47,7 +47,7 @@ Exhaustion can stop the whole sandbox.
 `doctor` reports Docker registration and its default under `docker-runsc`.
 Only the running daemon's `server-isolation` check reports the OpenSBX
 selection. With the daemon offline, registration alone cannot establish that
-selection. `GET /v1/capabilities` (with the usual Bearer token if configured)
+selection. `GET /v1/capabilities` (with the management Bearer token)
 reports `runtime: "docker"`, `isolation: "gvisor"` or `"default"`, and the
 minimum `profile` separately. Docker filesystem snapshots are advertised
 only for `default` with Docker reporting `runc` or `io.containerd.runc.v2`.

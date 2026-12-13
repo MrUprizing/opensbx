@@ -86,7 +86,8 @@ func snapshotCompletions(cmd *cobra.Command, _ []string, prefix string) ([]strin
 func targetCompletions(cmd *cobra.Command, prefix string, snapshots bool) ([]string, cobra.ShellCompDirective) {
 	const directive = cobra.ShellCompDirectiveNoFileComp
 	addr, _ := cmd.Flags().GetString("addr")
-	c, err := client.New(addr, os.Getenv("API_KEY"))
+	dir, _ := cmd.Flags().GetString("data-dir")
+	c, err := client.NewLocal(addr, os.Getenv("API_KEY"), dir)
 	if err != nil {
 		return nil, directive
 	}

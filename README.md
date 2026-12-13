@@ -62,10 +62,17 @@ For configuration, image import/export, completion, MCP and migration, see
 [Usage](docs/usage.md). The API reference is available at
 `http://localhost:18089/swagger/index.html` while the server is running.
 
-For offline work, use `opensbx create node:22 --network none` without published
-ports. On Docker with PID limits, `--profile restricted` also makes the root
-read-only, bounds `/tmp` and process count, drops all capabilities and prevents
-privilege gains on exec. See [isolation profiles and runtime limits](docs/security.md)
+## Security defaults
+
+OpenSBX uses `compatible` by default so development servers, package installs
+and builds work without extra flags. Guests can write to their filesystem and
+reach the network, including local services. Use `--network none` for offline
+work, or `opensbx create node:22 --profile restricted` on Docker with PID
+limits for a read-only root and additional isolation.
+
+The CLI authenticates automatically. Direct REST and MCP clients need a
+[management token](docs/security.md#management-authentication).
+See [isolation profiles and runtime limits](docs/security.md#profiles-and-controls)
 before running untrusted code.
 
 Command signals use verified guest PID/start-time identity, never argv matching

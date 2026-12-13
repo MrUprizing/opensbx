@@ -1,7 +1,9 @@
 # OpenSBX over MCP
 
-Connect a Streamable HTTP client to `http://localhost:18089/v1/mcp`. When
-`API_KEY` is configured, send `Authorization: Bearer <key>` on every request.
+Connect a Streamable HTTP client to `http://localhost:18089/v1/mcp` and send
+`Authorization: Bearer <key>` on every request. Use the daemon's `API_KEY`
+override or the [automatically generated key](security.md#management-authentication)
+from its data directory (`~/.local/share/opensbx/api.key` by default).
 The key manages all local sandboxes. Keep it out of guest files, command
 arguments and environment variables. See [server setup](usage.md) and
 [sandbox security](security.md).

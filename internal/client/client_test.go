@@ -8,10 +8,50 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"strings"
 	"testing"
 	"time"
+
+	"opensbx/internal/localauth"
+
+	"github.com/stretchr/testify/require"
 )
+
+func TestGeneratedCredentialOnlySentToLiveEndpoint(t *testing.T) {
+	dir := t.TempDir()
+	key, err := localauth.EnsureKey(dir)
+	require.NoError(t, err)
+	headers := make(chan string, 4)
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		headers <- r.Header.Get("Authorization")
+		w.WriteHeader(http.StatusNoContent)
+	})
+	server := httptest.NewServer(handler)
+	defer server.Close()
+	other := httptest.NewServer(handler)
+	defer other.Close()
+	addr := server.Listener.Addr().String()
+	release, err := localauth.Bind(dir, netip.MustParseAddrPort(addr))
+	require.NoError(t, err)
+	for _, tc := range []struct{ addr, override, want string }{
+		{addr, "", "Bearer " + key},
+		{addr, "explicit", "Bearer explicit"},
+		{other.Listener.Addr().String(), "", ""},
+	} {
+		c, err := NewLocal(tc.addr, tc.override, dir)
+		require.NoError(t, err)
+		require.NoError(t, c.Request(t.Context(), "GET", "/v1/capabilities", nil, nil))
+		c.Close()
+		require.Equal(t, tc.want, <-headers)
+	}
+	c, err := NewLocal(addr, "", dir)
+	require.NoError(t, err)
+	defer c.Close()
+	release()
+	require.Error(t, c.Request(t.Context(), "GET", "/v1/capabilities", nil, nil))
+	require.Empty(t, headers)
+}
 
 func localClient(t *testing.T, server *httptest.Server, token string) *Client {
 	t.Helper()

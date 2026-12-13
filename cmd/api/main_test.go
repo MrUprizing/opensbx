@@ -210,7 +210,20 @@ func TestMainUsesOneLoopbackListenerForControlAndSandboxHosts(t *testing.T) {
 	if control.StatusCode != http.StatusOK || !strings.Contains(body, "healthy") {
 		t.Fatalf("control host health status=%d body=%q", control.StatusCode, body)
 	}
-	images, imageBody := request(controlHost, "/v1/images", "")
+	for _, path := range []string{"/v1/images", "/v1/mcp", "/v1/mcp/session"} {
+		for _, token := range []string{"", "wrong"} {
+			resp, _ := request(controlHost, path, token)
+			if resp.StatusCode != http.StatusUnauthorized {
+				t.Fatalf("unauthorized %s returned %d", path, resp.StatusCode)
+			}
+		}
+	}
+	keyBytes, err := os.ReadFile(filepath.Join(workDir, "data", "api.key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := strings.TrimSpace(string(keyBytes))
+	images, imageBody := request(controlHost, "/v1/images", key)
 	if images.StatusCode != http.StatusOK || !strings.Contains(imageBody, `"images":[]`) {
 		t.Fatalf("control image catalog status=%d body=%q", images.StatusCode, imageBody)
 	}
@@ -220,6 +233,7 @@ func TestMainUsesOneLoopbackListenerForControlAndSandboxHosts(t *testing.T) {
 			t.Fatal(err)
 		}
 		req.Host = controlHost
+		req.Header.Set("Authorization", "Bearer "+key)
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		if origin != "" {
 			req.Header.Set("Origin", origin)
@@ -241,6 +255,7 @@ func TestMainUsesOneLoopbackListenerForControlAndSandboxHosts(t *testing.T) {
 			t.Fatal(err)
 		}
 		req.Host = controlHost
+		req.Header.Set("Authorization", "Bearer "+key)
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		req.Header.Set("Sec-Fetch-Site", site)
 		resp, err := client.Do(req)
@@ -274,13 +289,14 @@ func TestMainUsesOneLoopbackListenerForControlAndSandboxHosts(t *testing.T) {
 			t.Fatal(err)
 		}
 		mcpReq.Host = controlHost
+		mcpReq.Header.Set("Authorization", "Bearer "+key)
 		mcpReq.Header.Set("Content-Type", "application/json")
 		mcpResponse, err := client.Do(mcpReq)
 		if err != nil {
 			t.Fatal(err)
 		}
 		_ = mcpResponse.Body.Close()
-		if mcpResponse.StatusCode == http.StatusForbidden {
+		if mcpResponse.StatusCode == http.StatusForbidden || mcpResponse.StatusCode == http.StatusUnauthorized {
 			t.Fatal("originless MCP client was rejected")
 		}
 	})
@@ -319,6 +335,13 @@ func TestMainUsesOneLoopbackListenerForControlAndSandboxHosts(t *testing.T) {
 	}
 	finished = true
 	assertListenerReleased(t, apiAddr)
+	logs, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(logs), key) || strings.Contains(stdout.String()+stderr.String(), key) {
+		t.Fatal("management key leaked in server output")
+	}
 	engineMu.Lock()
 	requests := append([]string(nil), engineRequests...)
 	engineMu.Unlock()
@@ -533,6 +556,18 @@ func TestStartAndStopCLIControlsBackgroundServer(t *testing.T) {
 	_ = response.Body.Close()
 	if response.StatusCode != http.StatusOK {
 		t.Fatalf("health status=%d, want %d", response.StatusCode, http.StatusOK)
+	}
+	for _, byFlag := range []bool{true, false} {
+		list := exec.Command(bin, "ls", "--json", "--addr", addr)
+		list.Env = env
+		if byFlag {
+			list.Args = append(list.Args, "--data-dir", dataDir)
+		} else {
+			list.Env = append(env, "OPENSBX_DATA_DIR="+dataDir)
+		}
+		if got, err := list.CombinedOutput(); err != nil || !bytes.Contains(got, []byte(`"sandboxes":[]`)) {
+			t.Fatalf("automatic CLI authentication (byFlag=%v): %v, output=%s", byFlag, err, got)
+		}
 	}
 
 	second := exec.Command(bin, startArgs...)

@@ -145,7 +145,7 @@ func runOperation(ctx context.Context, spec commandSpec, pos, program []string, 
 			return err
 		}
 	}
-	c, err := client.New(o.addr, os.Getenv("API_KEY"))
+	c, err := client.NewLocal(o.addr, os.Getenv("API_KEY"), o.dataDir)
 	if err != nil {
 		return err
 	}

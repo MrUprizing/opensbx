@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -172,10 +173,16 @@ func (s *Store) Capture(ctx context.Context, source sandbox.SandboxID, name stri
 		return snap, created, err
 	}
 	defer func() {
-		if !row.Ready {
-			if cleanupErr := s.discard(id); cleanupErr != nil {
-				err = errors.Join(err, cleanupErr)
+		if row.Ready {
+			return
+		}
+		if cleanupErr := s.discard(id); cleanupErr != nil {
+			if clone != nil && err == nil {
+				// The clone is committed. Open retries the pending staging row.
+				log.Printf("warning: clone %s created; cleanup of %s deferred until restart: %q", created.ID, id, cleanupErr)
+				return
 			}
+			err = errors.Join(err, cleanupErr)
 		}
 	}()
 	dir := filepath.Join(s.dir, id)

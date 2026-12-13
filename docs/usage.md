@@ -451,18 +451,20 @@ blobs. Pull is always explicit; create never downloads or starts a runtime.
 | `ADDR` / `-addr` | `127.0.0.1:18089` | Loopback address for API and sandbox URLs |
 | `OPENSBX_DATA_DIR` / `-data-dir` | `~/.local/share/opensbx` | Image catalog and runtime state |
 | `LOG_FILE` / `-log-file` | `opensbx.log` | Server log file |
-| `API_KEY` | unset | Optional Bearer token for API requests |
+| `API_KEY` | automatic | Override the generated management token on the daemon and CLI |
 | `-runtime` | Docker | `docker` or `container` (Apple) |
 | `--isolation` | `default` | `gvisor` requires Docker with `runsc` registered; guest writes may disappear on stop |
 | `--minimum-profile` | `compatible` | `restricted` requires every existing and new sandbox to meet that profile |
 
-Use `127.0.0.1:<port>` or `[::1]:<port>`; wildcard addresses are rejected. If
-`API_KEY` is set, send `Authorization: Bearer <key>`. Keep the data directory
-private to the local user, on a local filesystem, and back it up with the server
-stopped.
+Use `127.0.0.1:<port>` or `[::1]:<port>`; wildcard addresses are rejected.
+The daemon generates `api.key` in its data directory and the CLI reads it
+automatically unless you supply `API_KEY`. For a custom directory, export
+`OPENSBX_DATA_DIR` once or pass the same `--data-dir` to management commands.
+Keep the directory private to the local user, on a local filesystem, and
+back it up with the server stopped.
 
 Management uses `--addr`/`ADDR` (default `127.0.0.1:18089`), with a nonzero port and
-a numeric loopback IP, including `[::1]:18089`. The client sends `API_KEY` as a
+a numeric loopback IP, including `[::1]:18089`. The client sends the key as a
 Bearer token, bypasses environment HTTP proxies and refuses redirects so the token
 cannot escape to another endpoint. Endpoint errors identify the selected address;
 custom ports must match the server. There is no remote/cloud mode, automatic
@@ -470,6 +472,10 @@ retry of mutations, automatic image pull or server startup. Only the server owns
 runtime connections, SQLite locks, recovery and TTL management.
 
 ## API and MCP
+
+Direct REST and MCP clients must send `Authorization: Bearer <key>`.
+See [management authentication](security.md#management-authentication) for
+the key location, a curl example and rotation instructions.
 
 See [agent workflows](mcp.md), [snapshot endpoints](snapshots.md) and
 [gVisor isolation](gvisor.md) for runtime-specific capabilities.

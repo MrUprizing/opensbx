@@ -6,11 +6,53 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/netip"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 	"opensbx/internal/doctor"
+	"opensbx/internal/localauth"
 )
+
+func TestDoctorAndCompletionDiscoverLocalKey(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("API_KEY", "")
+	t.Setenv("OPENSBX_DATA_DIR", dir)
+	key, err := localauth.EnsureKey(dir)
+	require.NoError(t, err)
+	_, addr := cliFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/v1/health" {
+			_, _ = io.WriteString(w, `{"status":"healthy"}`)
+			return
+		}
+		if r.Header.Get("Authorization") != "Bearer "+key {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		switch r.URL.Path {
+		case "/v1/capabilities":
+			_, _ = io.WriteString(w, `{"runtime":"docker"}`)
+		case "/v1/sandboxes":
+			_, _ = io.WriteString(w, `{"sandboxes":[{"id":"sbx-123","name":"demo"}]}`)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+	t.Setenv("ADDR", addr)
+	release, err := localauth.Bind(dir, netip.MustParseAddrPort(addr))
+	require.NoError(t, err)
+	defer release()
+	var report doctor.Report
+	appendServerChecks(t.Context(), &report, addr, dir, "docker")
+	require.False(t, report.Failed())
+	var out bytes.Buffer
+	require.NoError(t, report.WriteJSON(&out))
+	require.Contains(t, out.String(), "authenticated capabilities endpoint reachable")
+	require.NoError(t, Complete([]string{"inspect", "dem"}, &out))
+	require.Contains(t, out.String(), "demo")
+	require.NotContains(t, out.String(), key)
+}
 
 func TestDoctorCommandManagementJSONAndFailureExit(t *testing.T) {
 	var out, stderr bytes.Buffer
@@ -42,7 +84,8 @@ func TestDoctorRejectsInvalidCredentialsWithoutDisclosingThem(t *testing.T) {
 		_, _ = io.WriteString(w, `{"message":"secret-test-key"}`)
 	})
 	var report doctor.Report
-	appendServerChecks(t.Context(), &report, addr, key, "docker")
+	t.Setenv("API_KEY", key)
+	appendServerChecks(t.Context(), &report, addr, t.TempDir(), "docker")
 	require.True(t, report.Failed())
 	var buf bytes.Buffer
 	require.NoError(t, report.WriteJSON(&buf))

@@ -135,6 +135,47 @@ func TestCrashRecoveryAndFailedClone(t *testing.T) {
 	require.Empty(t, pending)
 }
 
+func TestCloneCleanupFailurePreservesCreationOutcome(t *testing.T) {
+	createErr := errors.New("creation failed")
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{{"created", nil}, {"failed", createErr}} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, ctx := newStore(t), t.Context()
+			dir := s.dir
+			snap, created, err := s.Capture(ctx, "source", "", func(sandbox.Snapshot, sandbox.Image, string) (sandbox.Created, error) {
+				// Fail RemoveAll after export, independent of OS and permissions.
+				s.dir = dir + "\x00"
+				if tc.err != nil {
+					return sandbox.Created{}, tc.err
+				}
+				return sandbox.Created{ID: "clone"}, nil
+			})
+			if tc.err == nil {
+				require.NoError(t, err)
+				require.Equal(t, sandbox.SandboxID("clone"), created.ID)
+			} else {
+				require.ErrorIs(t, err, createErr)
+				var pathErr *os.PathError
+				require.ErrorAs(t, err, &pathErr)
+			}
+			pending, err := s.repo.Snapshots(false)
+			require.NoError(t, err)
+			require.Len(t, pending, 1)
+			require.Equal(t, string(snap.ID), pending[0].ID)
+			stage := filepath.Join(dir, string(snap.ID))
+			require.DirExists(t, stage)
+			_, err = Open(ctx, dir, s.repo, s.images, s.caps, s.exporter)
+			require.NoError(t, err)
+			require.NoDirExists(t, stage)
+			pending, err = s.repo.Snapshots(false)
+			require.NoError(t, err)
+			require.Empty(t, pending)
+		})
+	}
+}
+
 func TestCaptureBoundAndCancellation(t *testing.T) {
 	s := newStore(t)
 	ctx, cancel := context.WithCancel(t.Context())
