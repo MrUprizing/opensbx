@@ -144,8 +144,8 @@ func TestPIDRecordFailuresCloseFileAndPreserveFirstError(t *testing.T) {
 			f, err := os.CreateTemp(t.TempDir(), "pid")
 			require.NoError(t, err)
 			require.ErrorIs(t, writePID(failingPIDFile{f, tc.syncErr}, 123), tc.want)
-			_, err = f.Stat()
-			require.ErrorIs(t, err, os.ErrClosed)
+			// Stat on a closed Windows handle may return ERROR_INVALID_HANDLE.
+			require.Equal(t, ^uintptr(0), f.Fd())
 		})
 	}
 }

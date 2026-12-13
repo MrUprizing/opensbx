@@ -126,7 +126,9 @@ func TestAutomaticWarmLearnsBurstsAndHonorsManualCapacity(t *testing.T) {
 		t.Run(runtime, func(t *testing.T) {
 			s, engine := warmFixture(t, true, true)
 			s.caps.Runtime = runtime
-			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			// This budget covers all six creates, two refills and seven
+			// durable manual reservations, including under -race on Windows.
+			ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
 			defer cancel()
 			engine.requestGate = make(chan struct{})
 			engine.requestEntered = make(chan struct{}, 6)
