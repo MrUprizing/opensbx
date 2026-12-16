@@ -6,10 +6,11 @@ import (
 	"fmt"
 	"io"
 	"reflect"
-	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	"github.com/stretchr/testify/require"
 	"opensbx/internal/database"
 	"opensbx/internal/runtimeio"
 )
@@ -71,57 +72,52 @@ func commandHandshakeRunner(t *testing.T, sandbox, mode string) (*synchronizedRu
 	return r, process
 }
 
+// Keep the database and process waiter in the same synctest bubble. The tests
+// exercise command persistence without tying the handshake to disk latency.
+func handshakeClient(t *testing.T, r Runner) *Client {
+	t.Helper()
+	db := database.New(":memory:")
+	pool, err := db.DB()
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, pool.Close()) })
+	repo := database.NewRepository(db)
+	require.NoError(t, repo.CreateOwnership(fixtureOwner()))
+	return New(repo, r, time.Now)
+}
+
 func TestExecCommandRejectsInvalidGuestIdentity(t *testing.T) {
-	const sandbox = "opensbx-16161616161616161616161616161616"
-	r, process := commandHandshakeRunner(t, sandbox, "invalid")
-	c, repo := testClient(t, r)
-	if err := repo.Save(database.Sandbox{ID: sandbox, Name: sandbox}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := c.ExecCommand(context.Background(), sandbox, runtimeio.ExecCommandRequest{Command: "echo"}); err == nil || !strings.Contains(err.Error(), "invalid guest command identity") {
-		t.Fatalf("invalid handshake identity error = %v", err)
-	}
-	_ = process.Kill()
+	synctest.Test(t, func(t *testing.T) {
+		r, process := commandHandshakeRunner(t, fixtureID, "invalid")
+		c := handshakeClient(t, r)
+		_, err := c.ExecCommand(t.Context(), fixtureID, runtimeio.ExecCommandRequest{Command: "echo"})
+		require.NoError(t, process.Kill())
+		require.ErrorContains(t, err, "invalid guest command identity")
+		synctest.Wait()
+	})
 }
 
 func TestExecCommandReturnsEarlyGuestExitWithoutWaitingForHandshakeTimeout(t *testing.T) {
-	const sandbox = "opensbx-17171717171717171717171717171717"
-	r, _ := commandHandshakeRunner(t, sandbox, "early-exit")
-	c, repo := testClient(t, r)
-	if err := repo.Save(database.Sandbox{ID: sandbox, Name: sandbox}); err != nil {
-		t.Fatal(err)
-	}
-	started := time.Now()
-	detail, err := c.ExecCommand(context.Background(), sandbox, runtimeio.ExecCommandRequest{Command: "exit"})
-	if err != nil || detail.ExitCode == nil || *detail.ExitCode != 17 {
-		t.Fatalf("early exit result=%+v err=%v", detail, err)
-	}
-	if time.Since(started) > 2*time.Second {
-		t.Fatal("completed guest process waited for the full command identity timeout")
-	}
+	synctest.Test(t, func(t *testing.T) {
+		r, _ := commandHandshakeRunner(t, fixtureID, "early-exit")
+		c := handshakeClient(t, r)
+		started := time.Now()
+		detail, err := c.ExecCommand(t.Context(), fixtureID, runtimeio.ExecCommandRequest{Command: "exit"})
+		require.NoError(t, err)
+		require.Equal(t, new(17), detail.ExitCode)
+		require.Less(t, time.Since(started), 2*time.Second)
+		synctest.Wait()
+	})
 }
 
 func TestExecCommandHandshakeTimeoutKillsAttachedCLIWithoutReleasingPayload(t *testing.T) {
-	const sandbox = "opensbx-18181818181818181818181818181818"
-	r, process := commandHandshakeRunner(t, sandbox, "timeout")
-	c, repo := testClient(t, r)
-	if err := repo.Save(database.Sandbox{ID: sandbox, Name: sandbox}); err != nil {
-		t.Fatal(err)
-	}
-	errDone := make(chan error, 1)
-	go func() {
-		_, err := c.ExecCommand(context.Background(), sandbox, runtimeio.ExecCommandRequest{Command: "sleep"})
-		errDone <- err
-	}()
-	select {
-	case err := <-errDone:
-		if err == nil || !strings.Contains(err.Error(), "handshake timed out") {
-			t.Fatalf("handshake result = %v", err)
-		}
-		if !process.isKilled() {
-			t.Fatal("handshake timeout did not kill attached CLI")
-		}
-	case <-time.After(12 * time.Second):
-		t.Fatal("command identity handshake exceeded its bounded 10-second timeout")
-	}
+	synctest.Test(t, func(t *testing.T) {
+		r, process := commandHandshakeRunner(t, fixtureID, "timeout")
+		c := handshakeClient(t, r)
+		started := time.Now()
+		_, err := c.ExecCommand(t.Context(), fixtureID, runtimeio.ExecCommandRequest{Command: "sleep"})
+		require.ErrorContains(t, err, "handshake timed out")
+		require.True(t, process.isKilled())
+		require.Equal(t, 10*time.Second, time.Since(started))
+		synctest.Wait()
+	})
 }

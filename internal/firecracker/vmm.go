@@ -16,19 +16,35 @@ import (
 	"syscall"
 	"time"
 
+	"opensbx/internal/firecracker/fcnet"
 	"opensbx/internal/firecracker/host"
+	"opensbx/internal/firecracker/probe"
 )
 
-type vmm struct{}
+// Keep the host helper and its jail layout together: the control and guest
+// sockets must resolve inside the same jail as the ownership marker.
+type vmm struct {
+	probeHost func(context.Context) (string, error)
+	run       func(context.Context, string, host.Request, *os.File) (fcnet.Config, error)
+	grantDisk func(context.Context, host.Request, *os.File) error
+	jailPath  func(string) string
+}
 
-func (vmm) start(ctx context.Context, m *instance, disk *os.File, preparing bool) error {
+func nativeVMM() vmm {
+	return vmm{probeHost: probe.Check, run: host.Run, grantDisk: host.GrantDisk, jailPath: host.Jail}
+}
+
+func (v vmm) check(ctx context.Context) (string, error) { return v.probeHost(ctx) }
+func (v vmm) jail(id string) string                     { return v.jailPath(id) }
+
+func (v vmm) start(ctx context.Context, m *instance, disk *os.File, preparing bool) error {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	action := "launch"
 	if preparing {
 		action = "prepare"
 	}
-	network, err := host.Run(ctx, action, m.Request, disk)
+	network, err := v.run(ctx, action, m.Request, disk)
 	if err != nil {
 		return err
 	}
@@ -37,15 +53,15 @@ func (vmm) start(ctx context.Context, m *instance, disk *os.File, preparing bool
 	return nil
 }
 
-func (vmm) configure(ctx context.Context, m *instance, newDisk *os.File) error {
+func (v vmm) configure(ctx context.Context, m *instance, newDisk *os.File) error {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	if newDisk != nil {
-		if err := host.GrantDisk(ctx, m.Request, newDisk); err != nil {
+		if err := v.grantDisk(ctx, m.Request, newDisk); err != nil {
 			return err
 		}
 	}
-	if err := configureGuest(ctx, host.Jail(m.Request.ID), m.Guest, newDisk != nil); err != nil {
+	if err := configureGuest(ctx, v.jail(m.Request.ID), m.Guest, newDisk != nil); err != nil {
 		return fmt.Errorf("guest initialization: %w", err)
 	}
 	return nil
@@ -77,8 +93,9 @@ func api(ctx context.Context, socket, method, path, body string, dst any) error 
 	return json.NewDecoder(io.LimitReader(resp.Body, 8192)).Decode(dst)
 }
 
-func (vmm) state(ctx context.Context, id, token string) (string, error) {
-	dir := filepath.Dir(host.Jail(id))
+func (v vmm) state(ctx context.Context, id, token string) (string, error) {
+	jail := v.jail(id)
+	dir := filepath.Dir(jail)
 	marker, err := os.ReadFile(dir + "/owner")
 	if errors.Is(err, os.ErrNotExist) {
 		if _, statErr := os.Lstat(dir); errors.Is(statErr, os.ErrNotExist) {
@@ -89,7 +106,7 @@ func (vmm) state(ctx context.Context, id, token string) (string, error) {
 		return "", errors.New("cannot verify Firecracker jail ownership")
 	}
 	var info struct{ ID, State string }
-	err = api(ctx, host.Jail(id)+"/api.sock", "GET", "/", "", &info)
+	err = api(ctx, jail+"/api.sock", "GET", "/", "", &info)
 	if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ECONNREFUSED) {
 		return "stopped", nil
 	}
@@ -102,8 +119,8 @@ func (vmm) state(ctx context.Context, id, token string) (string, error) {
 	return strings.ToLower(info.State), nil
 }
 
-func (vmm) patch(ctx context.Context, id, state string) error {
-	return api(ctx, host.Jail(id)+"/api.sock", "PATCH", "/vm", `{"state":"`+state+`"}`, nil)
+func (v vmm) patch(ctx context.Context, id, state string) error {
+	return api(ctx, v.jail(id)+"/api.sock", "PATCH", "/vm", `{"state":"`+state+`"}`, nil)
 }
 
 func (v vmm) remove(ctx context.Context, id, token string) error {
@@ -116,7 +133,7 @@ func (v vmm) remove(ctx context.Context, id, token string) error {
 		state = "running"
 	}
 	if state == "running" {
-		_ = shutdownGuest(grace, host.Jail(id)+"/guest.sock")
+		_ = shutdownGuest(grace, v.jail(id)+"/guest.sock")
 		for grace.Err() == nil {
 			state, err := v.state(grace, id, token)
 			if state == "stopped" || err != nil {
@@ -125,6 +142,6 @@ func (v vmm) remove(ctx context.Context, id, token string) error {
 			time.Sleep(10 * time.Millisecond)
 		}
 	}
-	_, err := host.Run(ctx, "remove", host.Request{ID: id, Token: token}, nil)
+	_, err := v.run(ctx, "remove", host.Request{ID: id, Token: token}, nil)
 	return err
 }

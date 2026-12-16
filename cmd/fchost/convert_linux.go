@@ -15,11 +15,11 @@ import (
 
 // The offline VMM runs as the operator, never as the privileged launcher.
 // Restrict the exec thread before Firecracker opens any guest-controlled data.
-func convert(config string) error {
-	if os.Geteuid() == 0 || os.Getuid() != os.Geteuid() {
+func (l launcher) convert(config string) error {
+	if l.euid == 0 || l.uid != l.euid {
 		return errors.New("conversion requires an unprivileged operator")
 	}
-	if err := probe.CheckKit(); err != nil {
+	if err := l.checkKit(); err != nil {
 		return err
 	}
 	f, err := os.Open(config)
@@ -53,20 +53,55 @@ func convert(config string) error {
 		}
 	}
 	runtime.LockOSThread()
-	if err := confineConverter(files); err != nil {
+	if err := l.confine(files); err != nil {
 		return fmt.Errorf("confine Firecracker converter: %w", err)
 	}
-	return unix.Exec(vmm, []string{vmm, "--no-api", "--config-file", config}, []string{})
+	return l.exec(vmm, []string{vmm, "--no-api", "--config-file", config}, []string{})
+}
+
+// Keep unsafe pointers at the syscall boundary. The policy below owns the
+// descriptors and installs each restriction before proceeding to the next.
+type converterKernel struct {
+	abi        func() (uintptr, error)
+	create     func(*unix.LandlockRulesetAttr) (uintptr, unix.Errno)
+	add        func(uintptr, *unix.LandlockPathBeneathAttr) unix.Errno
+	noNewPrivs func() error
+	restrict   func(uintptr) unix.Errno
+	seccomp    func(*unix.SockFprog) unix.Errno
 }
 
 func confineConverter(files map[string]uint64) error {
-	if _, err := probe.LandlockABI(); err != nil {
+	kernel := converterKernel{
+		abi: probe.LandlockABI,
+		create: func(attr *unix.LandlockRulesetAttr) (uintptr, unix.Errno) {
+			fd, _, errno := unix.Syscall(unix.SYS_LANDLOCK_CREATE_RULESET, uintptr(unsafe.Pointer(attr)), unsafe.Sizeof(*attr), 0)
+			return fd, errno
+		},
+		add: func(rules uintptr, rule *unix.LandlockPathBeneathAttr) unix.Errno {
+			_, _, errno := unix.Syscall6(unix.SYS_LANDLOCK_ADD_RULE, rules, unix.LANDLOCK_RULE_PATH_BENEATH, uintptr(unsafe.Pointer(rule)), 0, 0, 0)
+			return errno
+		},
+		noNewPrivs: func() error { return unix.Prctl(unix.PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) },
+		restrict: func(rules uintptr) unix.Errno {
+			_, _, errno := unix.Syscall(unix.SYS_LANDLOCK_RESTRICT_SELF, rules, 0, 0)
+			return errno
+		},
+		seccomp: func(prog *unix.SockFprog) unix.Errno {
+			_, _, errno := unix.Syscall(unix.SYS_SECCOMP, unix.SECCOMP_SET_MODE_FILTER, 0, uintptr(unsafe.Pointer(prog)))
+			return errno
+		},
+	}
+	return kernel.confine(files)
+}
+
+func (k converterKernel) confine(files map[string]uint64) error {
+	if _, err := k.abi(); err != nil {
 		return err
 	}
 	// All filesystem rights up to and including TRUNCATE (ABI 3).
 	// No directory or creation grants.
 	attr := unix.LandlockRulesetAttr{Handled_access_fs: (unix.LANDLOCK_ACCESS_FS_TRUNCATE << 1) - 1}
-	rules, _, errno := unix.Syscall(unix.SYS_LANDLOCK_CREATE_RULESET, uintptr(unsafe.Pointer(&attr)), unsafe.Sizeof(attr), 0)
+	rules, errno := k.create(&attr)
 	if errno != 0 {
 		return errno
 	}
@@ -83,27 +118,27 @@ func confineConverter(files map[string]uint64) error {
 			return errors.New("invalid converter input")
 		}
 		rule := unix.LandlockPathBeneathAttr{Allowed_access: access, Parent_fd: int32(fd)}
-		_, _, errno = unix.Syscall6(unix.SYS_LANDLOCK_ADD_RULE, rules, unix.LANDLOCK_RULE_PATH_BENEATH, uintptr(unsafe.Pointer(&rule)), 0, 0, 0)
+		errno = k.add(rules, &rule)
 		unix.Close(fd)
 		if errno != 0 {
 			return errno
 		}
 	}
-	if err := unix.Prctl(unix.PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0); err != nil {
+	if err := k.noNewPrivs(); err != nil {
 		return err
 	}
-	if _, _, errno := unix.Syscall(unix.SYS_LANDLOCK_RESTRICT_SELF, rules, 0, 0); errno != 0 {
+	if errno := k.restrict(rules); errno != 0 {
 		return errno
 	}
-	return denyConverterSockets()
+	return k.denyConverterSockets(runtime.GOARCH)
 }
 
 // The converter inherits only /dev/null and diagnostic pipes. Deny all
 // socket families before exec, including on kernels without Landlock network
 // rules. This filter stacks with Firecracker's own per-thread filters.
-func denyConverterSockets() error {
+func (k converterKernel) denyConverterSockets(goarch string) error {
 	var arch uint32
-	switch runtime.GOARCH {
+	switch goarch {
 	case "amd64":
 		arch = unix.AUDIT_ARCH_X86_64
 	case "arm64":
@@ -127,7 +162,7 @@ func denyConverterSockets() error {
 		{Code: ret, K: unix.SECCOMP_RET_ALLOW},
 	}
 	prog := unix.SockFprog{Len: uint16(len(filter)), Filter: &filter[0]}
-	_, _, errno := unix.Syscall(unix.SYS_SECCOMP, unix.SECCOMP_SET_MODE_FILTER, 0, uintptr(unsafe.Pointer(&prog)))
+	errno := k.seccomp(&prog)
 	runtime.KeepAlive(filter)
 	if errno != 0 {
 		return errno

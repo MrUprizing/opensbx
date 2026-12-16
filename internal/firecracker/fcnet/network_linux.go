@@ -17,10 +17,23 @@ import (
 	"opensbx/internal/sandbox"
 )
 
-const root = "/run/opensbx-fcnet"
+type network struct {
+	networkState
+	stat           func(string) (os.FileInfo, error)
+	pipe           func() (*os.File, *os.File, error)
+	start          func(*exec.Cmd) error
+	combinedOutput func(*exec.Cmd) ([]byte, error)
+}
 
-func create(ctx context.Context, id string, uid int, ports []sandbox.Port) (_ Config, err error) {
-	dir, err := acquire(id, true)
+func localNetwork() network {
+	return network{
+		networkState: localState(), stat: os.Stat, pipe: os.Pipe,
+		start: (*exec.Cmd).Start, combinedOutput: (*exec.Cmd).CombinedOutput,
+	}
+}
+
+func (n network) provision(ctx context.Context, id string, uid int, ports []sandbox.Port) (_ Config, err error) {
+	dir, err := n.acquire(id, true)
 	if err != nil {
 		return Config{}, err
 	}
@@ -29,28 +42,28 @@ func create(ctx context.Context, id string, uid int, ports []sandbox.Port) (_ Co
 		if err != nil {
 			cleanup, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
-			err = errors.Join(err, release(cleanup, dir.Name()))
+			err = errors.Join(err, n.release(cleanup, dir.Name()))
 		}
 	}()
-	ns, err := setup(ctx, dir.Name(), uid)
+	ns, err := n.setup(ctx, dir.Name(), uid)
 	if err != nil {
 		return Config{}, err
 	}
 	udp := slices.ContainsFunc(ports, func(p sandbox.Port) bool { return p.Protocol == "udp" })
 	if udp {
-		if err := guardLoopback(ctx, ns); err != nil {
+		if err := n.guardLoopback(ctx, ns); err != nil {
 			return Config{}, err
 		}
 	}
-	if err := launch(ctx, dir.Name(), ns, udp); err != nil {
+	if err := n.launch(ctx, dir.Name(), ns, udp); err != nil {
 		return Config{}, err
 	}
 	cfg := config(id, ns)
-	socket := dir.Name() + "/api"
-	if err := publish(ctx, cfg, ports, apiSocket(socket).bind); err != nil {
+	socket := apiSocket{path: dir.Name() + "/api"}
+	if err := publish(ctx, cfg, ports, socket.bind); err != nil {
 		return Config{}, err
 	}
-	if err := os.Remove(socket); err != nil {
+	if err := n.unlink(socket.path); err != nil {
 		return Config{}, err
 	}
 	if err := ctx.Err(); err != nil {
@@ -59,8 +72,8 @@ func create(ctx context.Context, id string, uid int, ports []sandbox.Port) (_ Co
 	return cfg, nil
 }
 
-func remove(ctx context.Context, id string) error {
-	dir, err := acquire(id, false)
+func (n network) remove(ctx context.Context, id string) error {
+	dir, err := n.acquire(id, false)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
@@ -68,15 +81,15 @@ func remove(ctx context.Context, id string) error {
 		return err
 	}
 	defer dir.Close()
-	return release(ctx, dir.Name())
+	return n.release(ctx, dir.Name())
 }
 
 // Use a child namespace from the first instruction of ip. Never setns on a
 // Go thread, modify /run/netns mount propagation or configure a host link.
 // The open batch pipe pins the child until we have recorded and bound its ns.
-func setup(ctx context.Context, dir string, uid int) (string, error) {
+func (n network) setup(ctx context.Context, dir string, uid int) (string, error) {
 	ip := "/usr/sbin/ip"
-	if _, err := os.Stat(ip); errors.Is(err, os.ErrNotExist) {
+	if _, err := n.stat(ip); errors.Is(err, os.ErrNotExist) {
 		ip = "/usr/bin/ip"
 	}
 	cmd := exec.CommandContext(ctx, ip, "-batch", "-")
@@ -88,10 +101,10 @@ func setup(ctx context.Context, dir string, uid int) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if err := cmd.Start(); err != nil {
+	if err := n.start(cmd); err != nil {
 		return "", fmt.Errorf("start ip in new network namespace: %w", err)
 	}
-	ns, err := pin(dir, fmt.Sprintf("/proc/%d/ns/net", cmd.Process.Pid))
+	ns, err := n.pin(dir, fmt.Sprintf("/proc/%d/ns/net", cmd.Process.Pid))
 	if err == nil {
 		_, err = fmt.Fprintf(in, `link add br0 type bridge
 tuntap add dev %s mode tap user %d vnet_hdr
@@ -113,7 +126,7 @@ link set lo up
 // clients, too. In UDP mode enforce the restriction on the private bridge
 // instead. Only replies to inbound flows may reach the gateway. Install
 // before starting slirp and fail closed if bridge conntrack is unavailable.
-func guardLoopback(ctx context.Context, ns string) error {
+func (n network) guardLoopback(ctx context.Context, ns string) error {
 	cmd := exec.CommandContext(ctx, "/usr/bin/nsenter", "--net="+ns, "--", "/usr/sbin/nft", "-f", "-")
 	cmd.Env = []string{"LC_ALL=C"}
 	cmd.Stdin = strings.NewReader(`table bridge fcnet {
@@ -128,7 +141,7 @@ func guardLoopback(ctx context.Context, ns string) error {
 	}
 }
 `)
-	if out, err := cmd.CombinedOutput(); err != nil {
+	if out, err := n.combinedOutput(cmd); err != nil {
 		return fmt.Errorf("guard Firecracker UDP forwarding: %w: %s", err, out)
 	}
 	return nil
@@ -137,16 +150,16 @@ func guardLoopback(ctx context.Context, ns string) error {
 // slirp runs in the host network namespace and attaches only its TAP to the bridge.
 // A separate session, no inherited stdio and no CommandContext let it outlive
 // the helper. The ready byte confirms both the TAP and the API are available.
-func launch(ctx context.Context, dir, ns string, udp bool) error {
+func (n network) launch(ctx context.Context, dir, ns string, udp bool) error {
 	if err := unix.Mkfifo(dir+"/exit", 0600); err != nil {
 		return err
 	}
-	exit, err := os.OpenFile(dir+"/exit", os.O_RDONLY|unix.O_NONBLOCK, 0)
+	exit, err := n.openFile(dir+"/exit", os.O_RDONLY|unix.O_NONBLOCK, 0)
 	if err != nil {
 		return err
 	}
 	defer exit.Close()
-	r, w, err := os.Pipe()
+	r, w, err := n.pipe()
 	if err != nil {
 		return err
 	}
@@ -163,7 +176,7 @@ func launch(ctx context.Context, dir, ns string, udp bool) error {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	cmd.Env = []string{"LC_ALL=C"}
 	cmd.ExtraFiles = []*os.File{exit, w}
-	err = cmd.Start()
+	err = n.start(cmd)
 	w.Close()
 	if err != nil {
 		return fmt.Errorf("start slirp4netns: %w", err)

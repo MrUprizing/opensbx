@@ -106,7 +106,12 @@ func Receive(fd int, wantDisk bool) (Request, *os.File, error) {
 	if err != nil {
 		return req, nil, err
 	}
-	msgs, err := unix.ParseSocketControlMessage(oob[:oobn])
+	return decodeRequest(data[:n], oob[:oobn], flags, wantDisk)
+}
+
+func decodeRequest(data, oob []byte, flags int, wantDisk bool) (Request, *os.File, error) {
+	var req Request
+	msgs, err := unix.ParseSocketControlMessage(oob)
 	if err != nil {
 		return req, nil, err
 	}
@@ -124,7 +129,7 @@ func Receive(fd int, wantDisk bool) (Request, *os.File, error) {
 		}
 		disk = os.NewFile(uintptr(fds[0]), "disk")
 	}
-	if flags&(unix.MSG_TRUNC|unix.MSG_CTRUNC) != 0 || len(msgs) > 1 || (disk != nil) != wantDisk || json.Unmarshal(data[:n], &req) != nil {
+	if flags&(unix.MSG_TRUNC|unix.MSG_CTRUNC) != 0 || len(msgs) > 1 || (disk != nil) != wantDisk || json.Unmarshal(data, &req) != nil {
 		if disk != nil {
 			disk.Close()
 		}
@@ -134,12 +139,16 @@ func Receive(fd int, wantDisk bool) (Request, *os.File, error) {
 }
 
 func Run(ctx context.Context, action string, request Request, disk *os.File) (fcnet.Config, error) {
-	var network fcnet.Config
 	if err := probe.CheckHelper(); err != nil {
-		return network, err
+		return fcnet.Config{}, err
 	}
+	return runHelper(ctx, action, request, disk, os.Geteuid(), (*exec.Cmd).Output)
+}
+
+func runHelper(ctx context.Context, action string, request Request, disk *os.File, euid int, output func(*exec.Cmd) ([]byte, error)) (fcnet.Config, error) {
+	var network fcnet.Config
 	args := []string{probe.Helper, action}
-	if os.Geteuid() != 0 {
+	if euid != 0 {
 		args = append([]string{"/usr/bin/sudo", "-n", "--"}, args...)
 	}
 	cmd := exec.CommandContext(ctx, args[0], args[1:]...)
@@ -164,7 +173,7 @@ func Run(ctx context.Context, action string, request Request, disk *os.File) (fc
 		defer input.Close()
 		cmd.Stdin = input
 	}
-	out, err := cmd.Output()
+	out, err := output(cmd)
 	if err != nil {
 		var exit *exec.ExitError
 		if errors.As(err, &exit) {

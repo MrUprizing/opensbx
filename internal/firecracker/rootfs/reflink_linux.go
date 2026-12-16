@@ -15,6 +15,28 @@ import (
 
 const assetDir = probe.Dir
 
+// Keep command execution and filesystem operations local to one conversion
+// or clone. Concurrent builds share only the per-reference locks.
+type host struct {
+	euid       func() int
+	checkKit   func() error
+	run        func(*exec.Cmd) error
+	mkdirTemp  func(string, string) (string, error)
+	createTemp func(string, string) (*os.File, error)
+	openFile   func(string, int, os.FileMode) (*os.File, error)
+	sync       func(*os.File) error
+	link       func(string, string) error
+	reflink    func(*os.File, *os.File) bool
+}
+
+func localHost() host {
+	return host{
+		euid: os.Geteuid, checkKit: probe.CheckKit, run: (*exec.Cmd).Run,
+		mkdirTemp: os.MkdirTemp, createTemp: os.CreateTemp, openFile: os.OpenFile,
+		sync: (*os.File).Sync, link: os.Link, reflink: reflink,
+	}
+}
+
 // The converter has no interactive console. Keep a bounded diagnostic tail
 // for operator logs without returning host paths to the API caller.
 type converterLog []byte
@@ -33,11 +55,11 @@ func (l *converterLog) Write(p []byte) (int, error) {
 	return n, nil
 }
 
-func launchConverter(ctx context.Context, config string) error {
-	if os.Geteuid() == 0 {
+func (h host) launchConverter(ctx context.Context, config string) error {
+	if h.euid() == 0 {
 		return errors.New("run the converter as an unprivileged operator with KVM access")
 	}
-	if err := probe.CheckKit(); err != nil {
+	if err := h.checkKit(); err != nil {
 		return err
 	}
 	// The helper applies a per-process Landlock allowlist, then execs the VMM.
@@ -47,7 +69,7 @@ func launchConverter(ctx context.Context, config string) error {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL}
 	var diagnostic converterLog
 	cmd.Stdout, cmd.Stderr = &diagnostic, &diagnostic
-	err := cmd.Run()
+	err := h.run(cmd)
 	if err != nil && ctx.Err() == nil {
 		log.Printf("Firecracker converter failed: %v, output: %q", err, []byte(diagnostic))
 	}

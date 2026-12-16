@@ -86,6 +86,23 @@ func TestSyntheticFixtureUsesProductionHostRouterAndProxyWithoutRuntimeResources
 	}
 }
 
+type unaddressableListener struct{ net.Listener }
+
+func (unaddressableListener) Addr() net.Addr { return &net.UnixAddr{Name: "no-tcp-port"} }
+
+func TestFixtureReleasesUpstreamWithoutTCPPort(t *testing.T) {
+	upstream, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _, _, err = startFixture(func(string, string) (net.Listener, error) {
+		return unaddressableListener{upstream}, nil
+	})
+	if !errors.Is(upstream.Close(), net.ErrClosed) || !errors.As(err, new(*net.AddrError)) {
+		t.Fatalf("expected an address error and a closed upstream, got %v", err)
+	}
+}
+
 func TestFixtureReleasesUpstreamOnListenerFailure(t *testing.T) {
 	unavailable := errors.New("no local ports")
 	for _, failAt := range []int{1, 2} {

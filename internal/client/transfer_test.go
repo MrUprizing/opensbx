@@ -56,6 +56,11 @@ func TestTransferRejectsInvalidInputAndCancellation(t *testing.T) {
 	cancel()
 	require.ErrorIs(t, c.UploadTransfer(ctx, "sb", "/", "application/x-tar", false, http.NoBody), context.Canceled)
 	require.ErrorIs(t, c.DownloadTransfer(ctx, "sb", "/", io.Discard), context.Canceled)
+
+	// Neither transfer direction may initiate I/O if the URL cannot be built.
+	c.addr = "[::1"
+	require.ErrorContains(t, c.UploadTransfer(t.Context(), "sb", "/", "application/x-tar", false, http.NoBody), "missing ']'")
+	require.ErrorContains(t, c.DownloadTransfer(t.Context(), "sb", "/", io.Discard), "missing ']'")
 }
 
 func TestTransferFailures(t *testing.T) {

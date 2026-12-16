@@ -46,6 +46,8 @@ type Client struct {
 type cloneFunc func(context.Context, string, string, string, func(*os.File) error) (rootfs.Disk, error)
 
 type machine interface {
+	jail(string) string
+	check(context.Context) (string, error)
 	start(context.Context, *instance, *os.File, bool) error
 	configure(context.Context, *instance, *os.File) error
 	state(context.Context, string, string) (string, error)
@@ -54,10 +56,14 @@ type machine interface {
 }
 
 func New(ctx context.Context, repo *database.Repository, dataDir string) (*Client, error) {
-	if _, err := probe.Check(ctx); err != nil {
+	return openClient(ctx, repo, dataDir, nativeVMM())
+}
+
+func openClient(ctx context.Context, repo *database.Repository, dataDir string, v vmm) (*Client, error) {
+	if _, err := v.check(ctx); err != nil {
 		return nil, err
 	}
-	if _, err := host.Run(ctx, "check", host.Request{}, nil); err != nil {
+	if _, err := v.run(ctx, "check", host.Request{}, nil); err != nil {
 		return nil, err
 	}
 	dir, err := filepath.Abs(filepath.Join(dataDir, "runtimes", kind))
@@ -67,7 +73,7 @@ func New(ctx context.Context, repo *database.Repository, dataDir string) (*Clien
 	if err := os.MkdirAll(filepath.Join(dir, "instances"), 0700); err != nil {
 		return nil, err
 	}
-	return newClient(repo, dir, vmm{}, rootfs.Clone), nil
+	return newClient(repo, dir, v, rootfs.Clone), nil
 }
 
 func newClient(repo *database.Repository, dir string, backend machine, clone cloneFunc) *Client {
@@ -75,7 +81,7 @@ func newClient(repo *database.Repository, dir string, backend machine, clone clo
 }
 
 func (c *Client) Ping(ctx context.Context) error {
-	_, err := probe.Check(ctx)
+	_, err := c.backend.check(ctx)
 	return err
 }
 
@@ -197,5 +203,5 @@ func (c *Client) guestSocket(ctx context.Context, id string) (string, error) {
 	if state != "running" || row.ExpiresAt != nil && !time.Now().Before(*row.ExpiresAt) {
 		return "", sandbox.ErrNotRunning
 	}
-	return host.Jail(id) + "/guest.sock", nil
+	return c.backend.jail(id) + "/guest.sock", nil
 }

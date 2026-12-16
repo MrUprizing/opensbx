@@ -155,7 +155,7 @@ func TestFirecrackerOfflineBoot(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
 	client, _ := testClient(t)
-	client.backend = vmm{}
+	client.backend = nativeVMM()
 	// Simulate a failed clone after the VMM is already running. The staged
 	// inode must still be private and rollback must reclaim the empty VM.
 	var failedID string

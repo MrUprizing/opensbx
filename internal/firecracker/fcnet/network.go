@@ -31,6 +31,10 @@ var validID = regexp.MustCompile(`^[0-9a-f]{32}$`)
 // Create sets up default networking. Each namespace uses its own instance of
 // slirp4netns, so guests can use identical addresses without host routes.
 func Create(ctx context.Context, id string, uid int, ports []string) (Config, error) {
+	return localNetwork().create(ctx, id, uid, ports)
+}
+
+func (n network) create(ctx context.Context, id string, uid int, ports []string) (Config, error) {
 	if !validID.MatchString(id) || uid <= 0 || uint64(uid) >= 1<<32-1 {
 		return Config{}, errors.New("invalid Firecracker network ID or jailer UID")
 	}
@@ -46,11 +50,15 @@ func Create(ctx context.Context, id string, uid int, ports []string) (Config, er
 	if err := ctx.Err(); err != nil {
 		return Config{}, err
 	}
-	return create(ctx, id, uid, parsed)
+	return n.provision(ctx, id, uid, parsed)
 }
 
 // Remove also handles interrupted creation. It never looks up a host PID.
 func Remove(ctx context.Context, id string) error {
+	return localNetwork().removeByID(ctx, id)
+}
+
+func (n network) removeByID(ctx context.Context, id string) error {
 	if !validID.MatchString(id) {
 		return errors.New("invalid Firecracker network ID")
 	}
@@ -59,7 +67,7 @@ func Remove(ctx context.Context, id string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	return remove(ctx, id)
+	return n.remove(ctx, id)
 }
 
 func config(id, ns string) Config {
@@ -93,16 +101,15 @@ func publish(ctx context.Context, cfg Config, ports []sandbox.Port, bind func(co
 	return nil
 }
 
-func candidate(ctx context.Context, proto string) (int, error) {
-	var lc net.ListenConfig
+func (s *apiSocket) candidate(ctx context.Context, proto string) (int, error) {
 	if proto == "udp" {
-		c, err := lc.ListenPacket(ctx, "udp4", "127.0.0.1:0")
+		c, err := s.listen.ListenPacket(ctx, "udp4", "127.0.0.1:0")
 		if err != nil {
 			return 0, err
 		}
 		return c.LocalAddr().(*net.UDPAddr).Port, c.Close()
 	}
-	l, err := lc.Listen(ctx, "tcp4", "127.0.0.1:0")
+	l, err := s.listen.Listen(ctx, "tcp4", "127.0.0.1:0")
 	if err != nil {
 		return 0, err
 	}

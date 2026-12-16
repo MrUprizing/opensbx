@@ -19,7 +19,7 @@ import (
 // File operations execute as the OCI user, with the same root, mount policy
 // and cgroup as a normal command. The privileged agent never resolves a path
 // supplied by a file request.
-func (a *agent) file(req gp.Frame) ([]byte, error) {
+func (a *agent) file(req gp.Frame, timeout time.Duration) ([]byte, error) {
 	if err := gp.ValidatePath(req.Path); err != nil {
 		return nil, err
 	}
@@ -34,7 +34,7 @@ func (a *agent) file(req gp.Frame) ([]byte, error) {
 		return nil, err
 	}
 	defer id.close()
-	timer := time.AfterFunc(10*time.Second, func() { _ = id.signal(9) })
+	timer := time.AfterFunc(timeout, func() { _ = id.signal(9) })
 	defer timer.Stop()
 	if err := cmd.Wait(); err != nil {
 		if detail := stderr.tail(); len(detail) != 0 {
@@ -95,6 +95,10 @@ func listDir(name string, out io.Writer) error {
 		return err
 	}
 	defer f.Close()
+	return writeListing(f, out, gp.MaxFile)
+}
+
+func writeListing(f *os.File, out io.Writer, limit int) error {
 	total := 0
 	for {
 		entries, err := f.Readdir(128)
@@ -107,7 +111,7 @@ func listDir(name string, out io.Writer) error {
 		for _, entry := range entries {
 			line := fmt.Sprintf("%s %12d %s %s\n", entry.Mode(), entry.Size(), entry.ModTime().UTC().Format(time.RFC3339), entry.Name())
 			total += len(line)
-			if total > gp.MaxFile {
+			if total > limit {
 				return errors.New("directory listing exceeds 4 MiB")
 			}
 			if _, err := io.WriteString(out, line); err != nil {

@@ -38,7 +38,7 @@ func diskSize(f *os.File) (int64, error) {
 
 // Stock mke2fs only sees an empty, private disk. Import guest entries in a
 // disposable conversion VM, not through host tar or a host filesystem mount.
-func (t *tree) format(ctx context.Context, spool, disk *os.File) error {
+func (h host) format(ctx context.Context, t *tree, spool, disk *os.File) error {
 	// Allow for block rounding, inodes, journal and guest writes.
 	size := (t.size + t.size/8 + int64(t.entries)*4096 + (512 << 20) + 4095) &^ 4095
 	if size > maxDiskBytes {
@@ -49,7 +49,7 @@ func (t *tree) format(ctx context.Context, spool, disk *os.File) error {
 	}
 	cmd := exec.CommandContext(ctx, "mke2fs", "-q", "-F", "-t", "ext4", "-b", "4096", "-m", "0",
 		"-N", strconv.Itoa(t.entries+32768), "-E", "lazy_journal_init=1", "--", disk.Name())
-	if err := cmd.Run(); err != nil {
+	if err := h.run(cmd); err != nil {
 		return fmt.Errorf("mke2fs: %w", err)
 	}
 	if got, err := diskSize(disk); err != nil || got != size {
@@ -63,7 +63,7 @@ func (t *tree) format(ctx context.Context, spool, disk *os.File) error {
 		return errors.New("mke2fs did not produce an ext4 superblock")
 	}
 	stage := filepath.Dir(disk.Name())
-	archive, err := os.CreateTemp(stage, ".import-*")
+	archive, err := h.createTemp(stage, ".import-*")
 	if err != nil {
 		return err
 	}
@@ -79,16 +79,16 @@ func (t *tree) format(ctx context.Context, spool, disk *os.File) error {
 	if err := spool.Close(); err != nil {
 		return err
 	}
-	_, err = convert(ctx, stage, disk.Name(), archive.Name(), false)
+	_, err = h.convert(ctx, stage, disk.Name(), archive.Name(), false)
 	return err
 }
 
-func copyDisk(ctx context.Context, dst, src *os.File) error {
+func (h host) copyDisk(ctx context.Context, dst, src *os.File) error {
 	size, err := diskSize(src)
 	if err != nil {
 		return err
 	}
-	if reflink(dst, src) {
+	if h.reflink(dst, src) {
 		return nil
 	}
 	// Preserve holes on hosts without FICLONE (including cross-device copies).
@@ -142,6 +142,10 @@ func diskChunks(ctx context.Context, src *os.File, size, lane, lanes int64, visi
 // lifecycle lock and passes the stream to images.WriteSnapshot for repacking.
 // Journal replay is allowed only in a disposable copy of the stopped disk.
 func Export(ctx context.Context, disk string, dst io.Writer) error {
+	return localHost().export(ctx, disk, dst)
+}
+
+func (h host) export(ctx context.Context, disk string, dst io.Writer) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -152,25 +156,25 @@ func Export(ctx context.Context, disk string, dst io.Writer) error {
 	if !info.Mode().IsRegular() {
 		return errors.New("invalid Firecracker snapshot disk")
 	}
-	src, err := os.Open(disk)
+	src, err := h.openFile(disk, os.O_RDONLY, 0)
 	if err != nil {
 		return err
 	}
 	defer src.Close()
-	stage, err := os.MkdirTemp(filepath.Dir(disk), ".export-*")
+	stage, err := h.mkdirTemp(filepath.Dir(disk), ".export-*")
 	if err != nil {
 		return err
 	}
 	defer os.RemoveAll(stage)
-	clone, err := os.CreateTemp(stage, ".disk-*")
+	clone, err := h.createTemp(stage, ".disk-*")
 	if err != nil {
 		return err
 	}
 	defer clone.Close()
-	if err := copyDisk(ctx, clone, src); err != nil {
+	if err := h.copyDisk(ctx, clone, src); err != nil {
 		return err
 	}
-	out, err := os.CreateTemp(stage, ".tar-*")
+	out, err := h.createTemp(stage, ".tar-*")
 	if err != nil {
 		return err
 	}
@@ -178,7 +182,7 @@ func Export(ctx context.Context, disk string, dst io.Writer) error {
 	if err := out.Truncate(images.MaxSnapshotBytes + 512); err != nil {
 		return err
 	}
-	n, err := convert(ctx, stage, clone.Name(), out.Name(), true)
+	n, err := h.convert(ctx, stage, clone.Name(), out.Name(), true)
 	if err != nil {
 		return err
 	}
@@ -195,12 +199,12 @@ func Export(ctx context.Context, disk string, dst io.Writer) error {
 // The converter has no network, API socket, shared host filesystem or guest
 // agent. Only disposable files are attached. A clean VMM exit can also mean
 // a guest panic, so require the completion record written after unmount.
-func convert(ctx context.Context, stage, disk, archive string, export bool) (int64, error) {
+func (h host) convert(ctx context.Context, stage, disk, archive string, export bool) (int64, error) {
 	mode := "import"
 	if export {
 		mode = "export"
 	}
-	result, err := os.CreateTemp(stage, ".result-*")
+	result, err := h.createTemp(stage, ".result-*")
 	if err != nil {
 		return 0, err
 	}
@@ -217,7 +221,7 @@ func convert(ctx context.Context, stage, disk, archive string, export bool) (int
 		"machine-config": probe.MachineConfig(1, 192),
 		"drives":         []map[string]any{drive("fs", disk, false), drive("tar", archive, !export), drive("result", result.Name(), false)},
 	}
-	f, err := os.CreateTemp(stage, ".vm-*")
+	f, err := h.createTemp(stage, ".vm-*")
 	if err != nil {
 		return 0, err
 	}
@@ -228,7 +232,7 @@ func convert(ctx context.Context, stage, disk, archive string, export bool) (int
 	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
-	if err := launch(ctx, f.Name()); err != nil {
+	if err := h.launchConverter(ctx, f.Name()); err != nil {
 		if ctx.Err() != nil {
 			return 0, ctx.Err()
 		}
@@ -246,5 +250,3 @@ func convert(ctx context.Context, stage, disk, archive string, export bool) (int
 	}
 	return n, ctx.Err()
 }
-
-var launch = launchConverter

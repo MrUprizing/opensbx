@@ -21,6 +21,32 @@ func TestCacheLocksRejectsPrecanceledContextWithoutRegisteringReference(t *testi
 	assertCacheLockEntries(t, &locks, 0)
 }
 
+type cancelOnRegistration struct {
+	context.Context
+	cancel context.CancelFunc
+	locks  *KeyLocks
+}
+
+func (c cancelOnRegistration) Err() error {
+	if c.locks.References("cache:registered") > 0 {
+		c.cancel()
+	}
+	return c.Context.Err()
+}
+
+func TestCacheLocksCancellationAfterRegistrationReleasesOwnership(t *testing.T) {
+	var locks KeyLocks
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	// With the key initially free, cancel at the first cancellation check
+	// after registration, before ownership can be returned to the caller.
+	release, err := locks.Acquire(cancelOnRegistration{ctx, cancel, &locks}, "cache:registered")
+	if release != nil || !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled acquisition returned release=%t err=%v", release != nil, err)
+	}
+	assertCacheLockEntries(t, &locks, 0)
+}
+
 func TestCacheLocksDeadlineWhileWaitingReturnsOriginalContextError(t *testing.T) {
 	var locks KeyLocks
 	ownerRelease, err := locks.Acquire(context.Background(), "cache:deadline")

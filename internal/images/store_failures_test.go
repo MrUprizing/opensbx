@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	v1 "github.com/google/go-containerregistry/pkg/v1"
@@ -254,6 +255,27 @@ func TestPublishCancellationAndBlobRenameFailureDoNotCommitCatalog(t *testing.T)
 	if refs, err := store.List(context.Background()); err != nil || len(refs) != 0 {
 		t.Fatalf("failed blob publication committed catalog entry: refs=%+v err=%v", refs, err)
 	}
+}
+
+func TestInspectDoesNotReportReferenceRemovedDuringVerification(t *testing.T) {
+	archive, platform := testsupport.OCIArchive(t)
+	s, err := Open(t.TempDir())
+	require.NoError(t, err)
+	require.NoError(t, s.Import(t.Context(), archive, fixtureRef, platform))
+	// Remove the alias after Resolve reads the catalog, while it verifies
+	// the pinned graph outside the transaction. The blobs remain valid.
+	remove := sync.OnceFunc(func() {
+		require.NoError(t, s.Remove(t.Context(), fixtureRef, false))
+	})
+	ctx := checkpointContext{t.Context(), func() {
+		if s.mu.TryLock() {
+			s.mu.Unlock()
+			remove()
+		}
+	}}
+	detail, err := s.Inspect(ctx, fixtureRef, platform)
+	require.ErrorIs(t, err, sandbox.ErrImageNotFound)
+	require.Empty(t, detail)
 }
 
 func TestResolveAndGraphSizeRejectMissingRootsAndCountSharedGraphOnce(t *testing.T) {

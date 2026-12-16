@@ -9,7 +9,6 @@ import (
 	"strings"
 	"testing"
 	"testing/synctest"
-	"time"
 
 	"github.com/stretchr/testify/require"
 	"opensbx/internal/database"
@@ -56,6 +55,17 @@ func TestCommandStartFailureRetainsHistoryAndEvictsOnlyOldestFinishedLogs(t *tes
 	require.ErrorIs(t, err, sandbox.ErrCommandFinished)
 	_, err = c.GetCommandLogs(t.Context(), fixtureID, id)
 	require.ErrorContains(t, err, "no longer retained")
+}
+
+func TestCommandHistoryRequiresReadableOwnership(t *testing.T) {
+	c, repo, db := lifecycleFixture(t, expectCLI(t))
+	require.NoError(t, repo.CreateOwnership(fixtureOwner()))
+	pool, err := db.DB()
+	require.NoError(t, err)
+	require.NoError(t, pool.Close())
+	history, err := c.ListCommands(t.Context(), fixtureID)
+	require.ErrorContains(t, err, "database is closed")
+	require.Nil(t, history)
 }
 
 func TestCommandLookupAndSignalRefuseUnconfirmedIdentity(t *testing.T) {
@@ -124,31 +134,48 @@ func TestHandshakeFailsClosedOnReservedPIDOrBrokenInput(t *testing.T) {
 		{"42", "guest command handshake failed"},
 	} {
 		t.Run(tc.message, func(t *testing.T) {
-			r, process, cleanup := activeCommandRunner(t, fixtureID)
-			start, run := r.start, r.run
-			r.start = func(args []string, in io.Reader, out, stderr io.Writer) (Process, error) {
-				if tc.pid == "42" {
-					require.NoError(t, in.(*os.File).Close())
+			synctest.Test(t, func(t *testing.T) {
+				r, process, cleanup := activeCommandRunner(t, fixtureID)
+				var input io.Reader
+				start, run := r.start, r.run
+				r.start = func(args []string, in io.Reader, out, stderr io.Writer) (Process, error) {
+					input = in
+					if tc.pid == "42" {
+						require.NoError(t, in.(*os.File).Close())
+					}
+					return start(args, in, out, stderr)
 				}
-				return start(args, in, out, stderr)
-			}
-			r.run = func(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer) error {
-				if len(args) == 7 && args[5] == "opensbx-identity" {
-					_, err := fmt.Fprintf(out, "%s %s 12345\n", strings.TrimPrefix(args[6], "/tmp/opensbx-"), tc.pid)
-					return err
+				r.run = func(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer) error {
+					if len(args) == 7 && args[5] == "opensbx-identity" {
+						_, err := fmt.Fprintf(out, "%s %s 12345\n", strings.TrimPrefix(args[6], "/tmp/opensbx-"), tc.pid)
+						return err
+					}
+					return run(ctx, args, in, out, stderr)
 				}
-				return run(ctx, args, in, out, stderr)
-			}
-			c, repo := testClient(t, r)
-			require.NoError(t, repo.CreateOwnership(fixtureOwner()))
-			_, err := c.ExecCommand(t.Context(), fixtureID, runtimeio.ExecCommandRequest{Command: "true"})
-			require.NoError(t, process.Kill())
-			require.ErrorContains(t, err, tc.message)
-			select {
-			case <-cleanup:
-			case <-time.After(3 * time.Second):
-				t.Fatal("failed handshake left an attached process")
-			}
+				c := handshakeClient(t, r)
+				_, err := c.ExecCommand(t.Context(), fixtureID, runtimeio.ExecCommandRequest{Command: "true"})
+				require.NotNil(t, input)
+				if tc.pid == "1" {
+					// The wrapper must see EOF without a token before it exits.
+					data, readErr := io.ReadAll(input)
+					require.NoError(t, readErr)
+					require.Empty(t, data)
+				}
+				require.NoError(t, process.Kill())
+				require.ErrorContains(t, err, tc.message)
+				// Wait for the process waiter, completion write and cleanup callback
+				// rather than timing the SQLite write on a busy CI runner.
+				synctest.Wait()
+				history, err := c.ListCommands(t.Context(), fixtureID)
+				require.NoError(t, err)
+				require.Len(t, history, 1)
+				require.NotNil(t, history[0].FinishedAt)
+				select {
+				case <-cleanup:
+				default:
+					t.Fatal("failed handshake did not clean up the identity directory")
+				}
+			})
 		})
 	}
 }

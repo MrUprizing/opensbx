@@ -1,8 +1,11 @@
-# Summarize a Go -covermode=set profile. With -coverpkg, each test binary
-# reports many of the same blocks. Count a block once if any binary hit it.
+# Summarize Go -covermode=set profiles from the same revision. With -coverpkg,
+# binaries and platforms share blocks. Count a block once if any binary hit it.
 { sub(/\r$/, "") }
 
-NR == 1 {
+FNR == 1 {
+    if (profiles && !profileStatements) invalid = 1
+    profiles++
+    profileStatements = 0
     if (NF != 2 || $1 != "mode:" || $2 != "set") invalid = 1
     next
 }
@@ -13,6 +16,7 @@ NF != 3 || $1 !~ /[.]go:[0-9]+[.][0-9]+,[0-9]+[.][0-9]+$/ || $2 !~ /^[0-9]+$/ ||
 }
 
 {
+    profileStatements += $2
     block = $1
     pkg = block
     sub("/[^/]+$", "", pkg)
@@ -35,7 +39,8 @@ END {
         print "Invalid coverage threshold" > "/dev/stderr"
         exit 2
     }
-    if (invalid || !statements) {
+    # Empty files never trigger FNR == 1. Count all explicit profile arguments.
+    if (invalid || !profileStatements || profiles != ARGC - 1) {
         print "Invalid or empty Go coverage profile" > "/dev/stderr"
         exit 2
     }

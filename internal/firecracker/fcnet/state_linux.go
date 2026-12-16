@@ -12,8 +12,29 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-func privateDir(path string) error {
-	info, err := os.Lstat(path)
+type networkState struct {
+	root     string
+	euid     func() int
+	lstat    func(string) (os.FileInfo, error)
+	openFile func(string, int, os.FileMode) (*os.File, error)
+	flock    func(int, int) error
+	mount    func(string, string, string, uintptr, string) error
+	readDir  func(string) ([]os.DirEntry, error)
+	statfs   func(string, *unix.Statfs_t) error
+	unmount  func(string, int) error
+	unlink   func(string) error
+}
+
+func localState() networkState {
+	return networkState{
+		root: "/run/opensbx-fcnet", euid: os.Geteuid,
+		lstat: os.Lstat, openFile: os.OpenFile, flock: unix.Flock, readDir: os.ReadDir,
+		mount: unix.Mount, statfs: unix.Statfs, unmount: unix.Unmount, unlink: os.Remove,
+	}
+}
+
+func (s networkState) privateDir(path string) error {
+	info, err := s.lstat(path)
 	if err != nil {
 		return err
 	}
@@ -26,27 +47,27 @@ func privateDir(path string) error {
 // An exclusive mkdir is the creation intent. Serialize only the handoff to
 // the per-ID lock: concurrent Remove must not unlink a just-created directory
 // before its creator has locked it. Both locks disappear on a helper crash.
-func acquire(id string, create bool) (_ *os.File, err error) {
-	if os.Geteuid() != 0 {
+func (s networkState) acquire(id string, create bool) (_ *os.File, err error) {
+	if s.euid() != 0 {
 		return nil, errors.New("configuring Firecracker networking requires root")
 	}
 	if create {
-		if err := os.Mkdir(root, 0700); err != nil && !errors.Is(err, os.ErrExist) {
+		if err := os.Mkdir(s.root, 0700); err != nil && !errors.Is(err, os.ErrExist) {
 			return nil, err
 		}
 	}
-	if err := privateDir(root); err != nil {
+	if err := s.privateDir(s.root); err != nil {
 		return nil, err
 	}
-	parent, err := os.Open(root)
+	parent, err := s.openFile(s.root, os.O_RDONLY, 0)
 	if err != nil {
 		return nil, err
 	}
 	defer parent.Close()
-	if err := unix.Flock(int(parent.Fd()), unix.LOCK_EX); err != nil {
+	if err := s.flock(int(parent.Fd()), unix.LOCK_EX); err != nil {
 		return nil, err
 	}
-	path := root + "/" + id
+	path := s.root + "/" + id
 	if create {
 		if err := os.Mkdir(path, 0700); err != nil {
 			return nil, err
@@ -57,18 +78,18 @@ func acquire(id string, create bool) (_ *os.File, err error) {
 			}
 		}()
 	}
-	if err := privateDir(path); err != nil {
+	if err := s.privateDir(path); err != nil {
 		return nil, err
 	}
-	dir, err := os.Open(path)
+	dir, err := s.openFile(path, os.O_RDONLY, 0)
 	if err != nil {
 		return nil, err
 	}
-	if err := unix.Flock(int(dir.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
+	if err := s.flock(int(dir.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
 		dir.Close()
 		return nil, fmt.Errorf("lock Firecracker network: %w", err)
 	}
-	if _, err := os.Lstat(path); err != nil {
+	if _, err := s.lstat(path); err != nil {
 		dir.Close()
 		return nil, err
 	}
@@ -77,20 +98,20 @@ func acquire(id string, create bool) (_ *os.File, err error) {
 
 // Record the exact nsfs identity before mounting. A crash can leave either
 // the empty mount target or the matching namespace, never an unrecorded mount.
-func pin(dir, source string) (string, error) {
+func (s networkState) pin(dir, source string) (string, error) {
 	info, err := os.Stat(source)
 	if err != nil {
 		return "", err
 	}
 	path := dir + "/" + namespaceName(info)
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL, 0600)
+	f, err := s.openFile(path, os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {
 		return "", err
 	}
 	if err := f.Close(); err != nil {
 		return "", err
 	}
-	if err := unix.Mount(source, path, "", unix.MS_BIND, ""); err != nil {
+	if err := s.mount(source, path, "", unix.MS_BIND, ""); err != nil {
 		return "", fmt.Errorf("pin Firecracker namespace: %w", err)
 	}
 	return path, nil
@@ -103,8 +124,8 @@ func namespaceName(info os.FileInfo) string {
 
 var namespaceTarget = regexp.MustCompile(`^net-[0-9]+-[0-9]+$`)
 
-func release(ctx context.Context, dir string) error {
-	entries, err := os.ReadDir(dir)
+func (s networkState) release(ctx context.Context, dir string) error {
+	entries, err := s.readDir(dir)
 	if err != nil {
 		return err
 	}
@@ -121,7 +142,7 @@ func release(ctx context.Context, dir string) error {
 		case entry.Name() == "api" && info.Mode().Type() == os.ModeSocket:
 		case namespaceTarget.MatchString(entry.Name()) && info.Mode().IsRegular():
 			var fs unix.Statfs_t
-			if err := unix.Statfs(path, &fs); err != nil {
+			if err := s.statfs(path, &fs); err != nil {
 				return err
 			}
 			if fs.Type == unix.NSFS_MAGIC {
@@ -142,12 +163,12 @@ func release(ctx context.Context, dir string) error {
 		}
 	}
 	if mounted != "" {
-		if err := unix.Unmount(mounted, unix.MNT_DETACH|unix.UMOUNT_NOFOLLOW); err != nil {
+		if err := s.unmount(mounted, unix.MNT_DETACH|unix.UMOUNT_NOFOLLOW); err != nil {
 			return err
 		}
 	}
 	for _, entry := range entries {
-		if err := os.Remove(dir + "/" + entry.Name()); err != nil && !errors.Is(err, os.ErrNotExist) {
+		if err := s.unlink(dir + "/" + entry.Name()); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
 	}

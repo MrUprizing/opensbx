@@ -25,16 +25,26 @@ type launch struct {
 	reply chan error
 }
 
+type namespaceOps struct {
+	pipe  func() (*os.File, *os.File, error)
+	start func(*exec.Cmd) error
+	setns func(int, int) error
+}
+
+func linuxNamespace() namespaceOps {
+	return namespaceOps{pipe: os.Pipe, start: (*exec.Cmd).Start, setns: unix.Setns}
+}
+
 // setns(CLONE_NEWPID) affects only future children of this thread. The
 // agent stays outside the workload PID namespace, including for /proc, signal
 // delivery and ptrace. All commands share the same namespace and orphan reaper.
-func (a *agent) startNamespace() error {
+func (n namespaceOps) startNamespace(a *agent) error {
 	ready := make(chan error, 1)
 	a.launch = make(chan launch)
 	go func() {
 		runtime.LockOSThread()
 		// Never return a thread with a changed child namespace to the pool.
-		r, w, err := os.Pipe()
+		r, w, err := n.pipe()
 		if err != nil {
 			ready <- err
 			return
@@ -43,7 +53,7 @@ func (a *agent) startNamespace() error {
 		init.SysProcAttr = &syscall.SysProcAttr{Cloneflags: unix.CLONE_NEWPID}
 		init.ExtraFiles = []*os.File{w}
 		init.Env = []string{"GOMAXPROCS=1"}
-		err = init.Start()
+		err = n.start(init)
 		_ = w.Close()
 		if err == nil {
 			a.init = &identity{pid: init.Process.Pid, fd: -1}
@@ -51,7 +61,6 @@ func (a *agent) startNamespace() error {
 			if err == nil {
 				a.init.start, err = processStart(a.init.pid)
 			}
-			go init.Wait()
 		}
 		if err == nil {
 			_ = r.SetReadDeadline(time.Now().Add(3 * time.Second))
@@ -63,14 +72,23 @@ func (a *agent) startNamespace() error {
 			var ns *os.File
 			ns, err = os.Open(fmt.Sprintf("/proc/%d/ns/pid", a.init.pid))
 			if err == nil {
-				err = unix.Setns(int(ns.Fd()), unix.CLONE_NEWPID)
+				err = n.setns(int(ns.Fd()), unix.CLONE_NEWPID)
 				_ = ns.Close()
 			}
 		}
-		ready <- err
 		if err != nil {
+			// Keep the PID pinned until the namespace handshake completes.
+			if init.Process != nil {
+				_ = init.Process.Kill()
+				_ = init.Wait()
+				a.init.close()
+				a.init = nil
+			}
+			ready <- err
 			return
 		}
+		go init.Wait()
+		ready <- nil
 		for item := range a.launch {
 			item.reply <- item.cmd.Start()
 		}
@@ -78,27 +96,72 @@ func (a *agent) startNamespace() error {
 	return <-ready
 }
 
+// The reaper and launcher run in separate processes. Both must enter the
+// guest root and disable dumps before handing control to the workload.
+type childOps struct {
+	chroot func(string) error
+	chdir  func(string) error
+	prctl  func(int, uintptr, uintptr, uintptr, uintptr) error
+
+	mount func(string, string, string, uintptr, string) error
+	write func(int, []byte) (int, error)
+	close func(int) error
+	wait4 func(int, *unix.WaitStatus, int, *unix.Rusage) (int, error)
+	sleep func(time.Duration)
+
+	newFile       func(uintptr, string) *os.File
+	restrict      func(credentials, sandbox.SecurityPolicy) error
+	verifyFilter  func() error
+	fileOperation func(gp.Frame) error
+	setenv        func(string, string) error
+	lookPath      func(string) (string, error)
+	exec          func(string, []string, []string) error
+}
+
+func linuxChild() childOps {
+	security := linuxSecurity()
+	return childOps{
+		chroot: unix.Chroot, chdir: os.Chdir, prctl: unix.Prctl,
+		mount: linuxBoot().mount, write: unix.Write, close: unix.Close,
+		wait4: unix.Wait4, sleep: time.Sleep, newFile: os.NewFile,
+		restrict: security.restrict, verifyFilter: security.verifyWorkloadFilter,
+		fileOperation: fileOperation, setenv: os.Setenv, lookPath: exec.LookPath, exec: unix.Exec,
+	}
+}
+
 func reap() error {
-	if os.Getpid() != 1 {
+	c := linuxChild()
+	if err := c.prepareReaper(os.Getpid()); err != nil {
+		return err
+	}
+	for {
+		c.reapOne()
+	}
+}
+
+func (c childOps) prepareReaper(pid int) error {
+	if pid != 1 {
 		return errors.New("not a namespace init")
 	}
-	if err := mount("proc", rootfs+"/proc", "proc", pseudo|unix.MS_RDONLY, "hidepid=2"); err != nil {
+	if err := c.mount("proc", rootfs+"/proc", "proc", pseudo|unix.MS_RDONLY, "hidepid=2"); err != nil {
 		return err
 	}
-	if err := enterRoot(); err != nil {
+	if err := c.enterRoot(); err != nil {
 		return err
 	}
-	if err := unix.Prctl(unix.PR_SET_DUMPABLE, 0, 0, 0, 0); err != nil {
+	if err := c.prctl(unix.PR_SET_DUMPABLE, 0, 0, 0, 0); err != nil {
 		return err
 	}
-	if _, err := unix.Write(3, []byte{1}); err != nil {
+	if _, err := c.write(3, []byte{1}); err != nil {
 		return err
 	}
-	_ = unix.Close(3)
-	for {
-		if _, err := unix.Wait4(-1, nil, 0, nil); err != nil && !errors.Is(err, unix.EINTR) {
-			time.Sleep(100 * time.Millisecond)
-		}
+	_ = c.close(3)
+	return nil
+}
+
+func (c childOps) reapOne() {
+	if _, err := c.wait4(-1, nil, 0, nil); err != nil && !errors.Is(err, unix.EINTR) {
+		c.sleep(100 * time.Millisecond)
 	}
 }
 
@@ -206,45 +269,49 @@ func (a *agent) start(cmd *exec.Cmd, req gp.Frame) (*identity, error) {
 	return id, nil
 }
 
-func enterRoot() error {
-	if err := unix.Chroot(rootfs); err != nil {
+func (c childOps) enterRoot() error {
+	if err := c.chroot(rootfs); err != nil {
 		return err
 	}
-	return os.Chdir("/")
+	return c.chdir("/")
 }
 
 func runPayload() error {
 	runtime.LockOSThread()
-	if err := unix.Prctl(unix.PR_SET_DUMPABLE, 0, 0, 0, 0); err != nil {
+	return linuxChild().runPayload()
+}
+
+func (c childOps) runPayload() error {
+	if err := c.prctl(unix.PR_SET_DUMPABLE, 0, 0, 0, 0); err != nil {
 		return err
 	}
-	f := os.NewFile(3, "launch")
+	f := c.newFile(3, "launch")
 	var p payload
 	err := json.NewDecoder(io.LimitReader(f, 2<<20)).Decode(&p)
 	_ = f.Close()
 	if err != nil {
 		return err
 	}
-	if err := enterRoot(); err != nil {
+	if err := c.enterRoot(); err != nil {
 		return err
 	}
-	if err := restrict(p.User, p.Config.Security); err != nil {
+	if err := c.restrict(p.User, p.Config.Security); err != nil {
 		return err
 	}
 	if p.Request.Kind == "probe" {
-		return verifyWorkloadFilter()
+		return c.verifyFilter()
 	}
 	if p.Config.WorkingDir != "" {
-		if err := os.Chdir(p.Config.WorkingDir); err != nil {
+		if err := c.chdir(p.Config.WorkingDir); err != nil {
 			return err
 		}
 	}
 	if p.Request.Process == nil {
-		return fileOperation(p.Request)
+		return c.fileOperation(p.Request)
 	}
 	req := p.Request.Process
 	if req.Cwd != "" {
-		if err := os.Chdir(req.Cwd); err != nil {
+		if err := c.chdir(req.Cwd); err != nil {
 			return err
 		}
 	}
@@ -252,13 +319,13 @@ func runPayload() error {
 	file := req.Command
 	if !strings.Contains(file, "/") {
 		// Resolve PATH only after chroot and credential changes.
-		if err := os.Setenv("PATH", search); err != nil {
+		if err := c.setenv("PATH", search); err != nil {
 			return err
 		}
-		file, err = exec.LookPath(file)
+		file, err = c.lookPath(file)
 		if err != nil && !errors.Is(err, exec.ErrDot) {
 			return err
 		}
 	}
-	return unix.Exec(file, append([]string{req.Command}, req.Args...), env)
+	return c.exec(file, append([]string{req.Command}, req.Args...), env)
 }

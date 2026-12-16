@@ -105,26 +105,16 @@ func WriteSnapshot(ctx context.Context, dir string, base *v1.ConfigFile, src io.
 	if err != nil {
 		return "", err
 	}
-	defer f.Close()
+	defer os.Remove(f.Name())
 	raw, compressed := sha256.New(), sha256.New()
-	z, err := gzip.NewWriterLevel(io.MultiWriter(f, compressed), gzip.BestSpeed)
-	if err != nil {
-		return "", err
-	}
-	if err := repackRootFS(contextReader{ctx, src}, io.MultiWriter(z, raw)); err != nil {
-		return "", err
-	}
-	if err := z.Close(); err != nil {
-		return "", err
-	}
-	if err := f.Sync(); err != nil {
-		return "", err
-	}
-	info, err := f.Stat()
-	if err != nil {
-		return "", err
-	}
-	if err := f.Close(); err != nil {
+	var info os.FileInfo
+	if err := writePending(f, func(dst io.Writer) error {
+		if err := compressSnapshot(contextReader{ctx, src}, io.MultiWriter(dst, compressed), raw); err != nil {
+			return err
+		}
+		info, err = f.Stat()
+		return err
+	}); err != nil {
 		return "", err
 	}
 	layer := v1.Descriptor{MediaType: types.OCILayer, Size: info.Size(),
@@ -142,6 +132,19 @@ func WriteSnapshot(ctx context.Context, dir string, base *v1.ConfigFile, src io.
 	manifest := v1.Manifest{SchemaVersion: 2, MediaType: types.OCIManifestSchema1, Config: config, Layers: []v1.Descriptor{layer}}
 	d, err := snapshotMetadata(dir, manifest, manifest.MediaType)
 	return d.Digest.String(), err
+}
+
+// Closing the gzip writer flushes buffered layer data and its checksum. A
+// failure at that point must prevent the pending layer from being published.
+func compressSnapshot(src io.Reader, dst, raw io.Writer) error {
+	z, err := gzip.NewWriterLevel(dst, gzip.BestSpeed)
+	if err != nil {
+		return err
+	}
+	if err := repackRootFS(src, io.MultiWriter(z, raw)); err != nil {
+		return err
+	}
+	return z.Close()
 }
 
 func rootPath(name string) bool {

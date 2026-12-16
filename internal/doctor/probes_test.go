@@ -156,6 +156,10 @@ func TestDirectoryAndLegacyDiagnostics(t *testing.T) {
 }
 
 func TestDiskSpaceThresholdAndUnavailableVolume(t *testing.T) {
+	// An invalid path must not be truncated to an existing volume.
+	available, err := freeDisk(t.TempDir() + "\x00other")
+	require.Error(t, err)
+	require.Zero(t, available)
 	free, err := freeDisk(filepath.Join(t.TempDir(), "missing"))
 	require.Error(t, err)
 	var r Report

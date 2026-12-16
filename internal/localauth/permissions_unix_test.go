@@ -18,3 +18,12 @@ func TestEnsureKeyRejectsSharedWritableDirectory(t *testing.T) {
 	require.Empty(t, key)
 	require.NoFileExists(t, filepath.Join(dir, keyFile))
 }
+
+func TestReadKeyRejectsForeignControlDirectory(t *testing.T) {
+	// The filesystem root is owned by root even on a single-user runner.
+	if os.Geteuid() != 0 {
+		key, err := ReadKey("/")
+		require.ErrorContains(t, err, "must belong to the current user")
+		require.Empty(t, key)
+	}
+}

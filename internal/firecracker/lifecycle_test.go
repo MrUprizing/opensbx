@@ -4,6 +4,7 @@ package firecracker
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"io"
 	"os"
@@ -23,16 +24,24 @@ import (
 // A separate inventory survives simulated daemon crashes. Recording the token
 // here, not in the fixture database, catches mutations against foreign jails.
 type testMachine struct {
-	mu                     sync.Mutex
-	tokens, states         map[string]string
-	starts                 int
-	bootError, removeError error
+	dir                                string
+	db                                 *sql.DB
+	mu                                 sync.Mutex
+	tokens, states                     map[string]string
+	starts                             int
+	startError, bootError, removeError error
 }
+
+func (v *testMachine) jail(id string) string                     { return filepath.Join(v.dir, "instances", id) }
+func (v *testMachine) check(ctx context.Context) (string, error) { return "fixture", ctx.Err() }
 
 func (v *testMachine) start(_ context.Context, m *instance, _ *os.File, _ bool) error {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	v.starts++
+	if v.startError != nil {
+		return v.startError
+	}
 	id := m.Request.ID
 	if v.tokens[id] != "" {
 		return errors.New("two VMMs for one disk")
@@ -86,14 +95,17 @@ func (v *testMachine) remove(_ context.Context, id, token string) error {
 
 func testClient(t *testing.T) (*Client, *testMachine) {
 	t.Helper()
-	dir := t.TempDir()
+	// Unix sockets must fit in sockaddr_un even for long subtest names.
+	dir, err := os.MkdirTemp("", "fc")
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, os.RemoveAll(dir)) })
 	require.NoError(t, os.Mkdir(filepath.Join(dir, "instances"), 0700))
 	db, err := database.Open(filepath.Join(dir, "test.db"))
 	require.NoError(t, err)
 	sql, err := db.DB()
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, sql.Close()) })
-	v := &testMachine{tokens: map[string]string{}, states: map[string]string{}}
+	v := &testMachine{dir: dir, db: sql, tokens: map[string]string{}, states: map[string]string{}}
 	c := newClient(database.NewRepository(db), dir, v, func(_ context.Context, _, _, disk string, prepare func(*os.File) error) (rootfs.Disk, error) {
 		if err := os.WriteFile(disk, []byte("private disk"), 0600); err != nil {
 			return rootfs.Disk{}, err

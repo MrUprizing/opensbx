@@ -13,54 +13,70 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
 	v1 "github.com/google/go-containerregistry/pkg/v1"
 	"github.com/stretchr/testify/require"
 
+	"opensbx/internal/firecracker/probe"
 	"opensbx/internal/images"
 	"opensbx/internal/sandbox"
 )
 
-func tool(t *testing.T, name, body string) string {
+func fakeVM(t *testing.T, export []byte) host {
 	t.Helper()
-	dir := t.TempDir()
-	t.Setenv("PATH", dir)
-	p := filepath.Join(dir, name)
-	require.NoError(t, os.WriteFile(p, []byte("#!/bin/sh\nset -eu\n"+body), 0700))
-	return p
-}
-
-// Only emulate the formatter boundary. No host mounts, KVM, root or system
-// tools beyond POSIX sh, cat and dd are required for the default suite.
-const fakeFormatter = `
-while [ "$1" != -- ]; do shift; done
-printf '\123\357' | /bin/dd of="$2" bs=1 seek=1080 conv=notrunc
-`
-
-func fakeVM(t *testing.T, export []byte) {
-	t.Helper()
-	old := launch
-	t.Cleanup(func() { launch = old })
-	launch = func(ctx context.Context, config string) error {
-		raw, err := os.ReadFile(config)
+	h := localHost()
+	h.euid = func() int { return 1000 }
+	h.checkKit = func() error { return nil }
+	h.run = func(cmd *exec.Cmd) error {
+		if cmd.Args[0] == "mke2fs" {
+			require.Nil(t, export)
+			require.Equal(t, "--", cmd.Args[len(cmd.Args)-2])
+			disk, err := os.OpenFile(cmd.Args[len(cmd.Args)-1], os.O_WRONLY, 0)
+			require.NoError(t, err)
+			defer disk.Close()
+			_, err = disk.WriteAt([]byte{0x53, 0xef}, 1080)
+			return err
+		}
+		require.Len(t, cmd.Args, 3)
+		require.Equal(t, []string{probe.Helper, "convert"}, cmd.Args[:2])
+		require.Equal(t, []string{}, cmd.Env)
+		require.Equal(t, syscall.SIGKILL, cmd.SysProcAttr.Pdeathsig)
+		raw, err := os.ReadFile(cmd.Args[2])
 		require.NoError(t, err)
 		var vm struct {
+			Boot   map[string]string `json:"boot-source"`
 			Drives []struct {
+				ID       string `json:"drive_id"`
 				Path     string `json:"path_on_host"`
 				ReadOnly bool   `json:"is_read_only"`
 			} `json:"drives"`
 		}
 		require.NoError(t, json.Unmarshal(raw, &vm))
 		require.Len(t, vm.Drives, 3)
+		require.Equal(t, "fs", vm.Drives[0].ID)
+		require.Equal(t, "tar", vm.Drives[1].ID)
+		require.Equal(t, "result", vm.Drives[2].ID)
+		require.False(t, vm.Drives[0].ReadOnly)
 		require.Equal(t, export == nil, vm.Drives[1].ReadOnly)
+		require.False(t, vm.Drives[2].ReadOnly)
 		if export != nil {
+			require.Contains(t, vm.Boot["boot_args"], "opensbx.export")
 			require.NoError(t, os.WriteFile(vm.Drives[0].Path, []byte("replay"), 0600))
 			require.NoError(t, os.WriteFile(vm.Drives[1].Path, export, 0600))
+		} else {
+			require.Contains(t, vm.Boot["boot_args"], "opensbx.import")
+			data, err := os.ReadFile(vm.Drives[1].Path)
+			require.NoError(t, err)
+			root, err := tar.NewReader(bytes.NewReader(data)).Next()
+			require.NoError(t, err)
+			require.Equal(t, ".", root.Name)
 		}
 		return os.WriteFile(vm.Drives[2].Path, []byte(fmt.Sprintf("ok %d\n%064d", len(export), 0)), 0600)
 	}
+	return h
 }
 
 func snapshot(t *testing.T) (sandbox.Image, []byte) {
@@ -79,14 +95,13 @@ func snapshot(t *testing.T) (sandbox.Image, []byte) {
 func noBoot(*os.File) error { return nil }
 
 func TestMaterializeAndCloneBindSourceAndPrivateBytes(t *testing.T) {
-	formatter := tool(t, "mke2fs", fakeFormatter)
-	fakeVM(t, nil)
+	h := fakeVM(t, nil)
 	img, _ := snapshot(t)
 	ctx, dir := t.Context(), filepath.Join(t.TempDir(), "cache")
-	ref, err := Materialize(ctx, dir, img)
+	ref, err := h.materialize(ctx, dir, img)
 	require.NoError(t, err)
 	require.NotContains(t, ref, "/")
-	require.NoError(t, os.Remove(formatter))
+	h.run = func(*exec.Cmd) error { return fmt.Errorf("unexpected cache rebuild") }
 
 	other := img
 	other.Validate = func(context.Context) error { return io.ErrUnexpectedEOF }
@@ -132,7 +147,7 @@ func TestMaterializeAndCloneBindSourceAndPrivateBytes(t *testing.T) {
 	require.True(t, os.SameFile(verified, info), "the jail must pin the inode that passed verification")
 	require.Equal(t, os.FileMode(0600), info.Mode().Perm())
 	require.NoError(t, os.WriteFile(dest, []byte("private mutation"), 0600))
-	again, err := Materialize(ctx, dir, img)
+	again, err := h.materialize(ctx, dir, img)
 	require.NoError(t, err)
 	require.Equal(t, ref, again)
 	_, err = Clone(ctx, dir, ref, dest, noBoot)
@@ -226,7 +241,7 @@ func TestCacheKeyConcurrentInitializationAndRejection(t *testing.T) {
 	results := make(chan result, 8)
 	for range cap(results) {
 		go func() {
-			key, err := cacheKey(dir, true)
+			key, err := localHost().cacheKey(dir, true)
 			results <- result{key, err}
 		}()
 	}
@@ -238,10 +253,10 @@ func TestCacheKeyConcurrentInitializationAndRejection(t *testing.T) {
 		require.Equal(t, first.key, r.key)
 	}
 	replace(t, filepath.Join(dir, keyFile), []byte("short"))
-	_, err := cacheKey(dir, true)
+	_, err := localHost().cacheKey(dir, true)
 	require.ErrorContains(t, err, "cache key")
 	require.NoError(t, os.Chmod(dir, 0755))
-	_, err = cacheKey(dir, true)
+	_, err = localHost().cacheKey(dir, true)
 	require.ErrorContains(t, err, "private directory")
 }
 
@@ -252,11 +267,13 @@ func replace(t *testing.T, name string, data []byte) {
 }
 
 func TestFailedAndCanceledBuildsLeaveNoEntry(t *testing.T) {
-	tool(t, "mke2fs", "exit 1")
+	h := fakeVM(t, nil)
+	h.run = func(*exec.Cmd) error { return io.ErrClosedPipe }
 	dir := filepath.Join(t.TempDir(), "cache")
 	img, _ := snapshot(t)
-	_, err := Materialize(t.Context(), dir, img)
+	_, err := h.materialize(t.Context(), dir, img)
 	require.ErrorContains(t, err, "mke2fs")
+	require.ErrorIs(t, err, io.ErrClosedPipe)
 	files, err := os.ReadDir(dir)
 	require.NoError(t, err)
 	require.Len(t, files, 1)
@@ -275,18 +292,18 @@ func TestExportUsesDisposableCopyAndPropagatesFailures(t *testing.T) {
 	disk := filepath.Join(t.TempDir(), "disk with spaces")
 	original := bytes.Repeat([]byte("d"), 4096)
 	require.NoError(t, os.WriteFile(disk, original, 0600))
-	fakeVM(t, b)
+	h := fakeVM(t, b)
 	var out bytes.Buffer
-	require.NoError(t, Export(t.Context(), disk, &out))
+	require.NoError(t, h.export(t.Context(), disk, &out))
 	require.Equal(t, b, out.Bytes())
 	after, err := os.ReadFile(disk)
 	require.NoError(t, err)
 	require.Equal(t, original, after)
-	require.ErrorIs(t, Export(t.Context(), disk, failWrite{}), io.ErrClosedPipe)
-	launch = func(context.Context, string) error { return nil }
-	require.ErrorContains(t, Export(t.Context(), disk, io.Discard), "did not complete")
-	launch = func(context.Context, string) error { return io.ErrUnexpectedEOF }
-	require.ErrorIs(t, Export(t.Context(), disk, io.Discard), io.ErrUnexpectedEOF)
+	require.ErrorIs(t, h.export(t.Context(), disk, failWrite{}), io.ErrClosedPipe)
+	h.run = func(*exec.Cmd) error { return nil }
+	require.ErrorContains(t, h.export(t.Context(), disk, io.Discard), "did not complete")
+	h.run = func(*exec.Cmd) error { return io.ErrUnexpectedEOF }
+	require.ErrorIs(t, h.export(t.Context(), disk, io.Discard), io.ErrUnexpectedEOF)
 	link := disk + ".link"
 	require.NoError(t, os.Symlink(disk, link))
 	require.Error(t, Export(t.Context(), link, io.Discard))

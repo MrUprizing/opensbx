@@ -8,6 +8,13 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+func TestPrivateFileRejectsEmbeddedNUL(t *testing.T) {
+	dir := t.TempDir()
+	file, err := createPrivate(dir + "\x00other")
+	require.Error(t, err)
+	require.Nil(t, file)
+}
+
 func TestRejectKeyReadableByEveryone(t *testing.T) {
 	dir := t.TempDir()
 	_, err := EnsureKey(dir)

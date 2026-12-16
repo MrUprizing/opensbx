@@ -29,9 +29,9 @@ commit SHA and uses the Go version in `go.mod`. It defines:
 
 - Hermetic unit and race tests on native Linux, macOS and Windows, with five-minute
   package timeouts, coverage profiles and per-package/function coverage reports.
-  The macOS 26 job enforces **99% repository-wide statement coverage**. Linux and
-  Windows report their own profiles because platform-specific files and tests
-  differ. Unit and race tests must pass on all three platforms.
+  CI requires **99% repository-wide statement coverage** across the union of all
+  three native profiles and retains the existing 99% macOS 26 baseline. Unit and
+  race tests must pass on all three platforms.
 - Default, race and integration/E2E/performance-tagged vet, pinned Staticcheck
   `v0.8.2` and govulncheck `v1.11.0`, and runtime-free performance regressions
   (normal and race) and informational API/SQLite microbenchmarks.
@@ -54,19 +54,30 @@ commit SHA and uses the Go version in `go.mod`. It defines:
   `CGO_ENABLED=1 go build -race ./cmd/api`. `OPENSBX_E2E_BINARY` selects the
   executable. These runs are sequential, never simultaneous on one runtime.
 
-To reproduce the coverage gate on macOS 26 (Apple Silicon), run from the repository root:
+To reproduce the native profile on each platform, run from the repository root:
 
 ```sh
 mkdir -p diagnostics
 go test -count=1 -timeout=5m -coverpkg=./... -coverprofile=diagnostics/coverage.out ./...
 go tool cover -func=diagnostics/coverage.out
-LC_ALL=C awk -v minimum=99 -f scripts/coverage.awk diagnostics/coverage.out
+LC_ALL=C awk -f scripts/coverage.awk diagnostics/coverage.out
 ```
 
-The gate counts each block once across all test binaries and compares the exact
-number of covered statements against the total before rounding. Package and
-function percentages are diagnostic. The default suite includes every package
-in `./...`; tagged integration and E2E tests run separately.
+To check the global gate, extract the three `native-*` artifacts from **one CI
+run** into matching directories under `diagnostics/`, then run:
+
+```sh
+bash scripts/test-coverage.sh
+LC_ALL=C awk -v minimum=99 -f scripts/coverage.awk \
+  diagnostics/native-{ubuntu-24.04,macos-26,windows-2025}/coverage.out
+```
+
+The gate counts each source block once across all binaries and platforms. A
+block is covered if any profile hit it. The exact ratio of covered statements
+to total statements is compared before rounding; individual files and packages
+have no thresholds. The macOS check uses the same command with only its profile.
+The default suite includes every package in `./...`; tagged integration and E2E
+tests run separately.
 
 Go test commands retain structured JSON output, command failures propagate
 through `pipefail`, and diagnostics are uploaded even on failure. Job timeouts

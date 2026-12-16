@@ -53,7 +53,7 @@ GOTOOLCHAIN=go1.26.12 go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
 ```
 
 - **Manual runs:** Launch the built binary from a clean working directory with a fresh `OPENSBX_DATA_DIR` exported for the session. Either `sandbox.db` or `sandbox-container.db` in the working directory blocks normal startup even with a new data directory. Leave legacy databases in place.
-- **CI parity:** Match the analyzer toolchain to `go.mod`. Only macOS 26 enforces 99% aggregate statement coverage, using `-coverpkg=./...` and `scripts/coverage.awk`. See [CONTRIBUTING.md](CONTRIBUTING.md) for reproduction and opt-in Apple and cross-runtime tests.
+- **CI parity:** Match the analyzer toolchain to `go.mod`. Require 99% aggregate statement coverage across the union of the Linux, macOS and Windows profiles, plus the existing macOS 26 baseline. Use `-coverpkg=./...` and `scripts/coverage.awk` on profiles from the same commit. See [CONTRIBUTING.md](CONTRIBUTING.md) for reproduction and opt-in Apple and cross-runtime tests.
 - **Fuzzing:** CI discovers and runs each `Fuzz*` target separately. Zero targets in any of `internal/{proxy,client,terminaltext,sandbox}` fails verification.
 - **Performance:** With `-tags='e2e performance'`, use the `SYNTHETIC_TESTS` filter from [verify.yml](.github/workflows/verify.yml) for runtime-free tests. An unfiltered run also selects [live benchmarks](docs/performance.md).
 

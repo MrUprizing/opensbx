@@ -160,30 +160,35 @@ func (c *Client) schedule(id string, deadline time.Time, delay time.Duration) {
 	key := "firecracker:ttl:" + id + ":" + randomID()
 	c.timers[id] = time.AfterFunc(delay, func() {
 		c.recovery.Schedule(key, func(ctx context.Context) error {
-			unlock, err := c.lifecycle.Lock(ctx, id)
-			if err != nil {
-				return err
-			}
-			defer unlock()
-			row, err := c.repo.WithContext(ctx).FindByNativeID(id)
-			if err != nil || row == nil || row.ExpiresAt == nil || !row.ExpiresAt.Equal(deadline) {
-				return err
-			}
-			if time.Now().Before(deadline) {
-				c.schedule(id, deadline, time.Until(deadline))
-				return nil
-			}
-			if err := c.repo.RequireIdle(kind, id); err != nil {
-				return err
-			}
-			action := "stop"
-			if row.Ephemeral {
-				action = "delete"
-			}
-			return c.finish(ctx, id, action)
+			return c.expire(ctx, id, deadline)
 		})
 		_ = c.recovery.Run(context.Background(), key)
 	})
+}
+
+// A queued expiration may have been superseded by a renewal or warm claim.
+func (c *Client) expire(ctx context.Context, id string, deadline time.Time) error {
+	unlock, err := c.lifecycle.Lock(ctx, id)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	row, err := c.repo.WithContext(ctx).FindByNativeID(id)
+	if err != nil || row == nil || row.ExpiresAt == nil || !row.ExpiresAt.Equal(deadline) {
+		return err
+	}
+	if time.Now().Before(deadline) {
+		c.schedule(id, deadline, time.Until(deadline))
+		return nil
+	}
+	if err := c.repo.RequireIdle(kind, id); err != nil {
+		return err
+	}
+	action := "stop"
+	if row.Ephemeral {
+		action = "delete"
+	}
+	return c.finish(ctx, id, action)
 }
 
 func (c *Client) Shutdown(ctx context.Context) {

@@ -16,19 +16,22 @@ import (
 
 var errBind = errors.New("slirp4netns could not bind the host port")
 
-type apiSocket string
+type apiSocket struct {
+	path   string
+	listen net.ListenConfig
+}
 
-func (s apiSocket) bind(ctx context.Context, p sandbox.Port) (int, error) {
-	n, err := candidate(ctx, p.Protocol)
+func (s *apiSocket) bind(ctx context.Context, p sandbox.Port) (int, error) {
+	n, err := s.candidate(ctx, p.Protocol)
 	if err != nil {
 		return 0, err
 	}
 	return n, s.forward(ctx, p, n)
 }
 
-func (s apiSocket) forward(ctx context.Context, p sandbox.Port, host int) error {
+func (s *apiSocket) forward(ctx context.Context, p sandbox.Port, host int) error {
 	var d net.Dialer
-	c, err := d.DialContext(ctx, "unix", string(s))
+	c, err := d.DialContext(ctx, "unix", s.path)
 	if err != nil {
 		return err
 	}

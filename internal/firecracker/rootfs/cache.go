@@ -41,6 +41,10 @@ const (
 // Materialize returns an opaque, immutable reference, never a host path. Only
 // a missing entry is a cache miss; corrupted entries require explicit removal.
 func Materialize(ctx context.Context, cacheDir string, image sandbox.Image) (string, error) {
+	return localHost().materialize(ctx, cacheDir, image)
+}
+
+func (h host) materialize(ctx context.Context, cacheDir string, image sandbox.Image) (string, error) {
 	s, err := validate(ctx, image)
 	if err != nil {
 		return "", err
@@ -53,31 +57,31 @@ func Materialize(ctx context.Context, cacheDir string, image sandbox.Image) (str
 	if err := os.MkdirAll(cacheDir, 0700); err != nil {
 		return "", err
 	}
-	key, err := cacheKey(cacheDir, true)
+	key, err := h.cacheKey(cacheDir, true)
 	if err != nil {
 		return "", err
 	}
 	dir := filepath.Join(cacheDir, s.key)
 	if _, err := os.Lstat(dir); errors.Is(err, os.ErrNotExist) {
-		return s.build(ctx, cacheDir, key)
+		return h.build(ctx, s, cacheDir, key)
 	} else if err != nil {
 		return "", err
 	}
 	if err := privateDir(dir); err != nil {
 		return "", err
 	}
-	raw, err := readPrivate(dir, configFile, maxMetadata)
+	raw, err := h.readPrivate(dir, configFile, maxMetadata)
 	if err != nil {
 		return "", err
 	}
 	if !bytes.Equal(raw, s.raw) {
 		return "", errors.New("cached OCI configuration mismatch")
 	}
-	proof, err := readPrivate(dir, proofFile, 64)
+	proof, err := h.readPrivate(dir, proofFile, 64)
 	if err != nil {
 		return "", err
 	}
-	f, err := openPrivate(dir, diskFile)
+	f, err := h.openPrivate(dir, diskFile)
 	if err != nil {
 		return "", err
 	}
@@ -92,13 +96,13 @@ func Materialize(ctx context.Context, cacheDir string, image sandbox.Image) (str
 	return s.key + "." + got, nil
 }
 
-func (s *source) build(ctx context.Context, cacheDir string, key []byte) (string, error) {
-	stage, err := os.MkdirTemp(cacheDir, ".build-*")
+func (h host) build(ctx context.Context, s *source, cacheDir string, key []byte) (string, error) {
+	stage, err := h.mkdirTemp(cacheDir, ".build-*")
 	if err != nil {
 		return "", err
 	}
 	defer os.RemoveAll(stage)
-	spool, err := os.CreateTemp(stage, ".data-*")
+	spool, err := h.createTemp(stage, ".data-*")
 	if err != nil {
 		return "", err
 	}
@@ -111,31 +115,31 @@ func (s *source) build(ctx context.Context, cacheDir string, key []byte) (string
 	if err != nil {
 		return "", err
 	}
-	disk, err := os.OpenFile(filepath.Join(stage, diskFile), os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600)
+	disk, err := h.openFile(filepath.Join(stage, diskFile), os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600)
 	if err != nil {
 		return "", err
 	}
 	defer disk.Close()
-	if err := t.format(ctx, spool, disk); err != nil {
+	if err := h.format(ctx, t, spool, disk); err != nil {
 		return "", err
 	}
 	if err := disk.Chmod(0400); err != nil {
 		return "", err
 	}
-	if err := disk.Sync(); err != nil {
+	if err := h.sync(disk); err != nil {
 		return "", err
 	}
 	proof, err := seal(ctx, key, s.key, s.raw, disk)
 	if err != nil {
 		return "", err
 	}
-	if err := writePrivate(stage, configFile, s.raw); err != nil {
+	if err := h.writePrivate(stage, configFile, s.raw); err != nil {
 		return "", err
 	}
-	if err := writePrivate(stage, proofFile, []byte(proof)); err != nil {
+	if err := h.writePrivate(stage, proofFile, []byte(proof)); err != nil {
 		return "", err
 	}
-	if err := syncDir(stage); err != nil {
+	if err := h.syncDir(stage); err != nil {
 		return "", err
 	}
 	if err := ctx.Err(); err != nil {
@@ -144,7 +148,7 @@ func (s *source) build(ctx context.Context, cacheDir string, key []byte) (string
 	if err := os.Rename(stage, filepath.Join(cacheDir, s.key)); err != nil {
 		return "", err
 	}
-	if err := syncDir(cacheDir); err != nil {
+	if err := h.syncDir(cacheDir); err != nil {
 		return "", err
 	}
 	return s.key + "." + proof, nil
@@ -160,6 +164,10 @@ type Disk struct {
 // While the disk is staged, prepare may pin its inode but must boot with a
 // separate empty drive. The caller must close File on success.
 func Clone(ctx context.Context, cacheDir, ref, dest string, prepare func(*os.File) error) (Disk, error) {
+	return localHost().clone(ctx, cacheDir, ref, dest, prepare)
+}
+
+func (h host) clone(ctx context.Context, cacheDir, ref, dest string, prepare func(*os.File) error) (Disk, error) {
 	var zero Disk
 	if err := ctx.Err(); err != nil {
 		return zero, err
@@ -168,7 +176,7 @@ func Clone(ctx context.Context, cacheDir, ref, dest string, prepare func(*os.Fil
 	if !ok || !isHex(id) || !isHex(proof) {
 		return zero, errors.New("invalid Firecracker rootfs reference")
 	}
-	key, err := cacheKey(cacheDir, false)
+	key, err := h.cacheKey(cacheDir, false)
 	if err != nil {
 		return zero, err
 	}
@@ -176,23 +184,23 @@ func Clone(ctx context.Context, cacheDir, ref, dest string, prepare func(*os.Fil
 	if err := privateDir(dir); err != nil {
 		return zero, err
 	}
-	stored, err := readPrivate(dir, proofFile, 64)
+	stored, err := h.readPrivate(dir, proofFile, 64)
 	if err != nil {
 		return zero, err
 	}
 	if !hmac.Equal(stored, []byte(proof)) {
 		return zero, errors.New("stale Firecracker rootfs reference")
 	}
-	raw, err := readPrivate(dir, configFile, maxMetadata)
+	raw, err := h.readPrivate(dir, configFile, maxMetadata)
 	if err != nil {
 		return zero, err
 	}
-	src, err := openPrivate(dir, diskFile)
+	src, err := h.openPrivate(dir, diskFile)
 	if err != nil {
 		return zero, err
 	}
 	defer src.Close()
-	tmp, err := os.CreateTemp(filepath.Dir(dest), ".clone-*")
+	tmp, err := h.createTemp(filepath.Dir(dest), ".clone-*")
 	if err != nil {
 		return zero, err
 	}
@@ -205,7 +213,7 @@ func Clone(ctx context.Context, cacheDir, ref, dest string, prepare func(*os.Fil
 	}()
 	var group errgroup.Group
 	group.Go(func() error { return prepare(tmp) })
-	group.Go(func() error { return verifyCopy(ctx, tmp, src, key, id, raw, proof) })
+	group.Go(func() error { return h.verifyCopy(ctx, tmp, src, key, id, raw, proof) })
 	if err := group.Wait(); err != nil {
 		return zero, err
 	}
@@ -233,14 +241,14 @@ func Clone(ctx context.Context, cacheDir, ref, dest string, prepare func(*os.Fil
 	return Disk{File: tmp, Config: cfg.Config}, nil
 }
 
-func verifyCopy(ctx context.Context, tmp, src *os.File, key []byte, id string, raw []byte, proof string) error {
-	if err := copyDisk(ctx, tmp, src); err != nil {
+func (h host) verifyCopy(ctx context.Context, tmp, src *os.File, key []byte, id string, raw []byte, proof string) error {
+	if err := h.copyDisk(ctx, tmp, src); err != nil {
 		return err
 	}
 	// Read back the actual clone while flushing it. Neither operation may
 	// outlive the staging file or the caller's lifecycle lock.
 	synced := make(chan error, 1)
-	go func() { synced <- tmp.Sync() }()
+	go func() { synced <- h.sync(tmp) }()
 	got, err := seal(ctx, key, id, raw, tmp)
 	if err := errors.Join(err, <-synced); err != nil {
 		return err
@@ -266,7 +274,7 @@ func privateDir(dir string) error {
 	return nil
 }
 
-func openPrivate(dir, name string) (*os.File, error) {
+func (h host) openPrivate(dir, name string) (*os.File, error) {
 	path := filepath.Join(dir, name)
 	before, err := os.Lstat(path)
 	if err != nil {
@@ -275,7 +283,7 @@ func openPrivate(dir, name string) (*os.File, error) {
 	if !before.Mode().IsRegular() || before.Mode().Perm() != 0400 {
 		return nil, errors.New("invalid Firecracker cache file")
 	}
-	f, err := os.Open(path)
+	f, err := h.openFile(path, os.O_RDONLY, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -287,8 +295,8 @@ func openPrivate(dir, name string) (*os.File, error) {
 	return f, nil
 }
 
-func readPrivate(dir, name string, max int64) ([]byte, error) {
-	f, err := openPrivate(dir, name)
+func (h host) readPrivate(dir, name string, max int64) ([]byte, error) {
+	f, err := h.openPrivate(dir, name)
 	if err != nil {
 		return nil, err
 	}
@@ -300,8 +308,8 @@ func readPrivate(dir, name string, max int64) ([]byte, error) {
 	return b, err
 }
 
-func writePrivate(dir, name string, data []byte) error {
-	f, err := os.OpenFile(filepath.Join(dir, name), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0400)
+func (h host) writePrivate(dir, name string, data []byte) error {
+	f, err := h.openFile(filepath.Join(dir, name), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0400)
 	if err != nil {
 		return err
 	}
@@ -309,43 +317,43 @@ func writePrivate(dir, name string, data []byte) error {
 	if _, err := f.Write(data); err != nil {
 		return err
 	}
-	return f.Sync()
+	return h.sync(f)
 }
 
-func syncDir(dir string) error {
+func (h host) syncDir(dir string) error {
 	f, err := os.Open(dir)
 	if err != nil {
 		return err
 	}
 	defer f.Close()
-	return f.Sync()
+	return h.sync(f)
 }
 
 // The cache key is the trust anchor, separate from all image entries. Link
 // the complete key into place once, including when two images race on startup.
-func cacheKey(dir string, create bool) ([]byte, error) {
+func (h host) cacheKey(dir string, create bool) ([]byte, error) {
 	if err := privateDir(dir); err != nil {
 		return nil, err
 	}
-	key, err := readPrivate(dir, keyFile, sha256.Size)
+	key, err := h.readPrivate(dir, keyFile, sha256.Size)
 	if create && errors.Is(err, os.ErrNotExist) {
-		stage, err := os.MkdirTemp(dir, ".key-*")
+		stage, err := h.mkdirTemp(dir, ".key-*")
 		if err != nil {
 			return nil, err
 		}
 		defer os.RemoveAll(stage)
 		key = make([]byte, sha256.Size)
 		rand.Read(key)
-		if err := writePrivate(stage, keyFile, key); err != nil {
+		if err := h.writePrivate(stage, keyFile, key); err != nil {
 			return nil, err
 		}
-		if err := os.Link(filepath.Join(stage, keyFile), filepath.Join(dir, keyFile)); err != nil {
+		if err := h.link(filepath.Join(stage, keyFile), filepath.Join(dir, keyFile)); err != nil {
 			if errors.Is(err, os.ErrExist) {
-				return cacheKey(dir, false)
+				return h.cacheKey(dir, false)
 			}
 			return nil, err
 		}
-		return key, syncDir(dir)
+		return key, h.syncDir(dir)
 	}
 	if err != nil {
 		return nil, err

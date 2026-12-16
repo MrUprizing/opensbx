@@ -147,6 +147,8 @@ func TestSnapshotRejectsInvalidPinnedMetadata(t *testing.T) {
 
 func TestSnapshotStreamFailures(t *testing.T) {
 	src := snapshotRootFS(t)
+	// Allow the header, but fail when the compressed payload is flushed.
+	require.ErrorIs(t, compressSnapshot(bytes.NewReader(src), &limitedArchiveWriter{remaining: 10}, io.Discard), io.ErrClosedPipe)
 	require.ErrorIs(t, repackRootFS(bytes.NewReader(src[:30]), io.Discard), io.ErrUnexpectedEOF)
 	require.ErrorIs(t, repackRootFS(bytes.NewReader(src), failingCLIWriter{io.ErrClosedPipe}), io.ErrClosedPipe)
 	require.ErrorIs(t, repackRootFS(io.MultiReader(bytes.NewReader(src), iotest.ErrReader(io.ErrClosedPipe)), io.Discard), io.ErrClosedPipe)
@@ -155,9 +157,13 @@ func TestSnapshotStreamFailures(t *testing.T) {
 	require.ErrorIs(t, repackRootFS(&truncated, io.Discard), io.ErrUnexpectedEOF)
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	digest, err := WriteSnapshot(ctx, t.TempDir(), &v1.ConfigFile{}, bytes.NewReader(src))
+	dir := t.TempDir()
+	digest, err := WriteSnapshot(ctx, dir, &v1.ConfigFile{}, bytes.NewReader(src))
 	require.ErrorIs(t, err, context.Canceled)
 	require.Empty(t, digest)
+	entries, err := os.ReadDir(filepath.Join(dir, "blobs", "sha256"))
+	require.NoError(t, err)
+	require.Empty(t, entries)
 }
 
 func TestSnapshotBudgetIncludesHeadersAndTrailingPadding(t *testing.T) {

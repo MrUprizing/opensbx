@@ -11,7 +11,32 @@ import (
 	"opensbx/internal/sandbox"
 )
 
-func restrict(user credentials, p sandbox.SecurityPolicy) error {
+type securityOps struct {
+	prctlRetInt func(int, uintptr, uintptr, uintptr, uintptr) (int, error)
+	prctl       func(int, uintptr, uintptr, uintptr, uintptr) error
+	setgroups   func([]int) error
+	setgid      func(int) error
+	setuid      func(int) error
+	capset      func(*unix.CapUserHeader, *unix.CapUserData) error
+	install     func(*unix.SockFprog) unix.Errno
+	socket      func(int, int, int) (int, error)
+	close       func(int) error
+	syscall     func(uintptr, uintptr, uintptr, uintptr) (uintptr, uintptr, unix.Errno)
+}
+
+func linuxSecurity() securityOps {
+	return securityOps{
+		prctlRetInt: unix.PrctlRetInt, prctl: unix.Prctl, setgroups: unix.Setgroups,
+		setgid: unix.Setgid, setuid: unix.Setuid, capset: unix.Capset,
+		install: func(prog *unix.SockFprog) unix.Errno {
+			_, _, errno := unix.Syscall(unix.SYS_SECCOMP, unix.SECCOMP_SET_MODE_FILTER, 0, uintptr(unsafe.Pointer(prog)))
+			return errno
+		},
+		socket: unix.Socket, close: unix.Close, syscall: unix.Syscall,
+	}
+}
+
+func (s securityOps) restrict(user credentials, p sandbox.SecurityPolicy) error {
 	// Never permit mount, raw device creation, ptrace, module loading,
 	// networking administration or access to the initramfs from a workload.
 	var allowed uint32
@@ -21,7 +46,7 @@ func restrict(user credentials, p sandbox.SecurityPolicy) error {
 		}
 	}
 	for cap := uintptr(0); ; cap++ {
-		_, err := unix.PrctlRetInt(unix.PR_CAPBSET_READ, cap, 0, 0, 0)
+		_, err := s.prctlRetInt(unix.PR_CAPBSET_READ, cap, 0, 0, 0)
 		if errors.Is(err, unix.EINVAL) {
 			break
 		}
@@ -29,37 +54,37 @@ func restrict(user credentials, p sandbox.SecurityPolicy) error {
 			return err
 		}
 		if allowed&(1<<cap) == 0 {
-			if err := unix.Prctl(unix.PR_CAPBSET_DROP, cap, 0, 0, 0); err != nil {
+			if err := s.prctl(unix.PR_CAPBSET_DROP, cap, 0, 0, 0); err != nil {
 				return err
 			}
 		}
 	}
-	if err := unix.Setgroups(nil); err != nil {
+	if err := s.setgroups(nil); err != nil {
 		return err
 	}
-	if err := unix.Setgid(user.GID); err != nil {
+	if err := s.setgid(user.GID); err != nil {
 		return err
 	}
-	if err := unix.Setuid(user.UID); err != nil {
+	if err := s.setuid(user.UID); err != nil {
 		return err
 	}
 	hdr := unix.CapUserHeader{Version: unix.LINUX_CAPABILITY_VERSION_3}
 	data := [2]unix.CapUserData{{Effective: allowed, Permitted: allowed}, {}}
-	if err := unix.Capset(&hdr, &data[0]); err != nil {
+	if err := s.capset(&hdr, &data[0]); err != nil {
 		return err
 	}
 	// Also required for installing the unprivileged filter in compatible mode.
-	if err := unix.Prctl(unix.PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0); err != nil {
+	if err := s.prctl(unix.PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0); err != nil {
 		return err
 	}
-	return blockVsock()
+	return s.blockVsock(runtime.GOARCH)
 }
 
 // Keep the control transport host-only, including from root workloads.
 // Reject foreign ABIs and io_uring socket creation as well as direct vsock.
-func blockVsock() error {
+func (s securityOps) blockVsock(machine string) error {
 	var arch uint32
-	switch runtime.GOARCH {
+	switch machine {
 	case "amd64":
 		arch = unix.AUDIT_ARCH_X86_64
 	case "arm64":
@@ -85,7 +110,7 @@ func blockVsock() error {
 		{Code: ret, K: unix.SECCOMP_RET_ALLOW},
 	}
 	prog := unix.SockFprog{Len: uint16(len(rules)), Filter: &rules[0]}
-	_, _, errno := unix.Syscall(unix.SYS_SECCOMP, unix.SECCOMP_SET_MODE_FILTER, 0, uintptr(unsafe.Pointer(&prog)))
+	errno := s.install(&prog)
 	runtime.KeepAlive(rules)
 	if errno != 0 {
 		return errno
@@ -95,16 +120,16 @@ func blockVsock() error {
 
 // Exercise the installed filter on the actual workload thread, after the same
 // credential changes used for exec. Never connect to a peer or create a ring.
-func verifyWorkloadFilter() error {
-	fd, err := unix.Socket(unix.AF_VSOCK, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
+func (s securityOps) verifyWorkloadFilter() error {
+	fd, err := s.socket(unix.AF_VSOCK, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
 	if err == nil {
-		unix.Close(fd)
+		s.close(fd)
 	}
 	if !errors.Is(err, unix.EPERM) {
 		return errors.New("workload vsock filter not enforced")
 	}
 	// Invalid arguments would fail with EINVAL/EFAULT without the filter.
-	if _, _, errno := unix.Syscall(unix.SYS_IO_URING_SETUP, 0, 0, 0); errno != unix.EPERM {
+	if _, _, errno := s.syscall(unix.SYS_IO_URING_SETUP, 0, 0, 0); errno != unix.EPERM {
 		return errors.New("workload io_uring filter not enforced")
 	}
 	return nil

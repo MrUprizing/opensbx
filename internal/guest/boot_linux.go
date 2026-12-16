@@ -18,22 +18,52 @@ import (
 const rootfs = "/rootfs"
 const pseudo = unix.MS_NOSUID | unix.MS_NODEV | unix.MS_NOEXEC
 
-func mount(src, target, typ string, flags uintptr, data string) error {
-	if err := os.Mkdir(target, 0755); err != nil && !errors.Is(err, os.ErrExist) {
+// The initramfs filesystem and kernel operations belong to one boot attempt.
+type bootOps struct {
+	mkdir          func(string, os.FileMode) error
+	lstat          func(string) (os.FileInfo, error)
+	mountFS        func(string, string, string, uintptr, string) error
+	readFile       func(string) ([]byte, error)
+	stat           func(string) (os.FileInfo, error)
+	now            func() time.Time
+	sleep          func(time.Duration)
+	mknod          func(string, uint32, int) error
+	chmod          func(string, os.FileMode) error
+	symlink        func(string, string) error
+	command        func(string, ...string) *exec.Cmd
+	writeFile      func(string, []byte, os.FileMode) error
+	open           func(string) (*os.File, error)
+	openRoot       func(string) (*os.Root, error)
+	startNamespace func(*agent) error
+	start          func(*agent, *exec.Cmd, gp.Frame) (*identity, error)
+}
+
+func linuxBoot() bootOps {
+	return bootOps{
+		mkdir: os.Mkdir, lstat: os.Lstat, mountFS: unix.Mount,
+		readFile: os.ReadFile, stat: os.Stat, now: time.Now, sleep: time.Sleep,
+		mknod: unix.Mknod, chmod: os.Chmod, symlink: os.Symlink,
+		command: exec.Command, writeFile: os.WriteFile, open: os.Open, openRoot: os.OpenRoot,
+		startNamespace: linuxNamespace().startNamespace, start: (*agent).start,
+	}
+}
+
+func (b bootOps) mount(src, target, typ string, flags uintptr, data string) error {
+	if err := b.mkdir(target, 0755); err != nil && !errors.Is(err, os.ErrExist) {
 		return err
 	}
 	// No workload has been admitted. Never follow an OCI symlink from a
 	// mount target into the initramfs, even on a reused writable disk.
-	if info, err := os.Lstat(target); err != nil || !info.IsDir() {
+	if info, err := b.lstat(target); err != nil || !info.IsDir() {
 		return fmt.Errorf("unsafe mount target %s", target)
 	}
-	if err := unix.Mount(src, target, typ, flags, data); err != nil {
+	if err := b.mountFS(src, target, typ, flags, data); err != nil {
 		return fmt.Errorf("mount %s: %w", target, err)
 	}
 	return nil
 }
 
-func mountSystem(readOnly bool) error {
+func (b bootOps) mountSystem(readOnly bool) error {
 	for _, m := range []struct {
 		src, target string
 		flags       uintptr
@@ -44,55 +74,55 @@ func mountSystem(readOnly bool) error {
 		{"devtmpfs", "/dev", unix.MS_NOSUID, ""},
 		{"devpts", "/dev/pts", unix.MS_NOSUID | unix.MS_NOEXEC, "mode=620,ptmxmode=0666"},
 	} {
-		if err := mount(m.src, m.target, m.src, m.flags, m.data); err != nil {
+		if err := b.mount(m.src, m.target, m.src, m.flags, m.data); err != nil {
 			return err
 		}
 	}
-	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); {
+	for deadline := b.now().Add(5 * time.Second); b.now().Before(deadline); {
 		// A virtio capacity change is asynchronous. Wait for the real drive
 		// before attempting to mount a zero-capacity placeholder.
-		size, err := os.ReadFile("/sys/class/block/vda/size")
-		if _, statErr := os.Stat("/dev/vda"); statErr == nil && err == nil && string(size) != "0\n" {
+		size, err := b.readFile("/sys/class/block/vda/size")
+		if _, statErr := b.stat("/dev/vda"); statErr == nil && err == nil && string(size) != "0\n" {
 			flags := uintptr(unix.MS_NODEV | unix.MS_NOSUID)
 			if readOnly {
 				flags |= unix.MS_RDONLY
 			}
-			return mount("/dev/vda", rootfs, "ext4", flags, "")
+			return b.mount("/dev/vda", rootfs, "ext4", flags, "")
 		}
-		time.Sleep(time.Millisecond)
+		b.sleep(time.Millisecond)
 	}
 	return errors.New("missing guest root disk /dev/vda")
 }
 
-func mountDevices() error {
-	if err := mount("tmpfs", rootfs+"/dev", "tmpfs", unix.MS_NOSUID|unix.MS_NOEXEC, "size=4m,mode=755"); err != nil {
+func (b bootOps) mountDevices() error {
+	if err := b.mount("tmpfs", rootfs+"/dev", "tmpfs", unix.MS_NOSUID|unix.MS_NOEXEC, "size=4m,mode=755"); err != nil {
 		return err
 	}
 	for name, dev := range map[string][2]uint32{
 		"null": {1, 3}, "zero": {1, 5}, "full": {1, 7}, "random": {1, 8}, "urandom": {1, 9}, "tty": {5, 0},
 	} {
 		target := rootfs + "/dev/" + name
-		if err := unix.Mknod(target, unix.S_IFCHR|0666, int(unix.Mkdev(dev[0], dev[1]))); err != nil {
+		if err := b.mknod(target, unix.S_IFCHR|0666, int(unix.Mkdev(dev[0], dev[1]))); err != nil {
 			return err
 		}
-		if err := os.Chmod(target, 0666); err != nil {
+		if err := b.chmod(target, 0666); err != nil {
 			return err
 		}
 	}
-	if err := mount("/dev/pts", rootfs+"/dev/pts", "", unix.MS_BIND, ""); err != nil {
+	if err := b.mount("/dev/pts", rootfs+"/dev/pts", "", unix.MS_BIND, ""); err != nil {
 		return err
 	}
 	for link, to := range map[string]string{"ptmx": "pts/ptmx", "fd": "/proc/self/fd", "stdin": "fd/0", "stdout": "fd/1", "stderr": "fd/2"} {
-		if err := os.Symlink(to, rootfs+"/dev/"+link); err != nil {
+		if err := b.symlink(to, rootfs+"/dev/"+link); err != nil {
 			return err
 		}
 	}
-	return mount("tmpfs", rootfs+"/dev/shm", "tmpfs", pseudo, "size=64m,mode=1777")
+	return b.mount("tmpfs", rootfs+"/dev/shm", "tmpfs", pseudo, "size=64m,mode=1777")
 }
 
-func network(c gp.Config) error {
+func (b bootOps) network(c gp.Config) error {
 	ip := func(args ...string) error {
-		return exec.Command("/bin/busybox", append([]string{"ip"}, args...)...).Run()
+		return b.command("/bin/busybox", append([]string{"ip"}, args...)...).Run()
 	}
 	if err := ip("link", "set", "lo", "up"); err != nil {
 		return fmt.Errorf("bring up loopback: %w", err)
@@ -115,61 +145,66 @@ func network(c gp.Config) error {
 		return nil
 	}
 	etc := rootfs + "/etc"
-	if err := os.Mkdir(etc, 0755); err != nil && !errors.Is(err, os.ErrExist) {
+	if err := b.mkdir(etc, 0755); err != nil && !errors.Is(err, os.ErrExist) {
 		return err
 	}
-	if info, err := os.Lstat(etc); err != nil || !info.IsDir() {
+	if info, err := b.lstat(etc); err != nil || !info.IsDir() {
 		return errors.New("unsafe /etc mount target")
 	}
 	// Avoid truncating an image hard link or following an absolute symlink.
 	target := etc + "/resolv.conf"
-	if info, err := os.Lstat(target); errors.Is(err, os.ErrNotExist) {
-		if err := os.WriteFile(target, nil, 0644); err != nil {
+	if info, err := b.lstat(target); errors.Is(err, os.ErrNotExist) {
+		if err := b.writeFile(target, nil, 0644); err != nil {
 			return err
 		}
 	} else if err != nil || !info.Mode().IsRegular() {
 		return errors.New("unsafe resolver mount target")
 	}
-	if err := os.WriteFile("/resolver", []byte("nameserver "+c.DNS+"\n"), 0644); err != nil {
+	if err := b.writeFile("/resolver", []byte("nameserver "+c.DNS+"\n"), 0644); err != nil {
 		return err
 	}
-	if err := unix.Mount("/resolver", target, "", unix.MS_BIND, ""); err != nil {
-		return err
-	}
-	return unix.Mount("", target, "", unix.MS_REMOUNT|unix.MS_BIND|unix.MS_RDONLY|pseudo, "")
+	return b.bindReadOnly("/resolver", target)
 }
 
-func taskLimit(limit int64) (*os.File, error) {
-	if err := mount("cgroup2", "/cgroup", "cgroup2", pseudo, ""); err != nil {
+func (b bootOps) bindReadOnly(source, target string) error {
+	if err := b.mountFS(source, target, "", unix.MS_BIND, ""); err != nil {
+		return err
+	}
+	return b.mountFS("", target, "", unix.MS_REMOUNT|unix.MS_BIND|unix.MS_RDONLY|pseudo, "")
+}
+
+func (b bootOps) taskLimit(limit int64) (*os.File, error) {
+	if err := b.mount("cgroup2", "/cgroup", "cgroup2", pseudo, ""); err != nil {
 		return nil, err
 	}
-	if err := os.WriteFile("/cgroup/cgroup.subtree_control", []byte("+pids"), 0600); err != nil {
+	if err := b.writeFile("/cgroup/cgroup.subtree_control", []byte("+pids"), 0600); err != nil {
 		return nil, err
 	}
-	if err := os.Mkdir("/cgroup/workload", 0755); err != nil {
+	if err := b.mkdir("/cgroup/workload", 0755); err != nil {
 		return nil, err
 	}
-	if err := os.WriteFile("/cgroup/workload/pids.max", []byte(strconv.FormatInt(limit, 10)), 0600); err != nil {
+	if err := b.writeFile("/cgroup/workload/pids.max", []byte(strconv.FormatInt(limit, 10)), 0600); err != nil {
 		return nil, err
 	}
 	target := rootfs + "/sys/fs/cgroup"
-	if err := unix.Mount("/cgroup/workload", target, "", unix.MS_BIND, ""); err != nil {
+	if err := b.bindReadOnly("/cgroup/workload", target); err != nil {
 		return nil, err
 	}
-	if err := unix.Mount("", target, "", unix.MS_BIND|unix.MS_REMOUNT|unix.MS_RDONLY|pseudo, ""); err != nil {
-		return nil, err
-	}
-	return os.Open("/cgroup/workload")
+	return b.open("/cgroup/workload")
 }
 
 func (a *agent) configure(c gp.Config) error {
+	return linuxBoot().configure(a, c)
+}
+
+func (b bootOps) configure(a *agent, c gp.Config) error {
 	if err := validateConfig(c); err != nil {
 		return err
 	}
-	if err := mountSystem(c.Security.ReadOnly); err != nil {
+	if err := b.mountSystem(c.Security.ReadOnly); err != nil {
 		return err
 	}
-	root, err := os.OpenRoot(rootfs)
+	root, err := b.openRoot(rootfs)
 	if err != nil {
 		return err
 	}
@@ -178,37 +213,37 @@ func (a *agent) configure(c gp.Config) error {
 	if err != nil {
 		return err
 	}
-	if err := network(c); err != nil {
+	if err := b.network(c); err != nil {
 		return err
 	}
-	if err := mountDevices(); err != nil {
+	if err := b.mountDevices(); err != nil {
 		return err
 	}
-	if err := mount("sysfs", rootfs+"/sys", "sysfs", pseudo|unix.MS_RDONLY, ""); err != nil {
+	if err := b.mount("sysfs", rootfs+"/sys", "sysfs", pseudo|unix.MS_RDONLY, ""); err != nil {
 		return err
 	}
-	if err := os.Mkdir(rootfs+"/proc", 0555); err != nil && !errors.Is(err, os.ErrExist) {
+	if err := b.mkdir(rootfs+"/proc", 0555); err != nil && !errors.Is(err, os.ErrExist) {
 		return err
 	}
 	if c.Security.ReadOnly {
-		if err := mount("tmpfs", rootfs+"/tmp", "tmpfs", pseudo, "size=64m,mode=1777"); err != nil {
+		if err := b.mount("tmpfs", rootfs+"/tmp", "tmpfs", pseudo, "size=64m,mode=1777"); err != nil {
 			return fmt.Errorf("%w: bounded tmp: %v", sandbox.ErrUnsupported, err)
 		}
 	}
 	if c.Security.PIDs > 0 {
-		a.cgroup, err = taskLimit(c.Security.PIDs)
+		a.cgroup, err = b.taskLimit(c.Security.PIDs)
 		if err != nil {
 			return fmt.Errorf("%w: pids cgroup: %v", sandbox.ErrUnsupported, err)
 		}
 	}
 	a.config, a.user = c, user
-	if err := a.startNamespace(); err != nil {
+	if err := b.startNamespace(a); err != nil {
 		return fmt.Errorf("%w: workload PID namespace: %v", sandbox.ErrUnsupported, err)
 	}
 	// Exercise the exact same cgroup, credential and seccomp path before
 	// acknowledging configuration. Never downgrade unavailable controls.
 	probe := helperCommand()
-	id, err := a.start(probe, gp.Frame{Kind: "probe"})
+	id, err := b.start(a, probe, gp.Frame{Kind: "probe"})
 	if err != nil {
 		return fmt.Errorf("%w: guest launcher: %v", sandbox.ErrUnsupported, err)
 	}

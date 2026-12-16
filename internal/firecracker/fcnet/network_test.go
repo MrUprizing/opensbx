@@ -11,6 +11,7 @@ import (
 	"net/netip"
 	"os"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -107,14 +108,15 @@ func TestSlirpProtocol(t *testing.T) {
 		_, _ = io.WriteString(c, `{"return":{"id":0}}`)
 	}()
 	p, _ := sandbox.ParsePort("53/udp")
-	if err := apiSocket("api").forward(ctx, p, 45678); err != nil {
+	socket := apiSocket{path: "api"}
+	if err := socket.forward(ctx, p, 45678); err != nil {
 		t.Fatal(err)
 	}
 	if got := <-request; got != `{"execute":"add_hostfwd","arguments":{"proto":"udp","host_addr":"127.0.0.1","host_port":45678,"guest_addr":"10.0.2.100","guest_port":53}}` {
 		t.Fatal(got)
 	}
 	l.Close()
-	if err := apiSocket("api").forward(ctx, p, 45678); !errors.Is(err, os.ErrNotExist) {
+	if err := socket.forward(ctx, p, 45678); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal(err)
 	}
 	for _, body := range []string{`{"return":{}}`, `{"return":{"id":-1}}`, `{}`, `{"error":{"desc":"bad request"}}`, `{"return":`} {
@@ -124,5 +126,41 @@ func TestSlirpProtocol(t *testing.T) {
 	}
 	if err := readReply(strings.NewReader(`{"error":{"desc":"bad request: add_hostfwd: slirp_add_hostfwd failed"}}`)); !errors.Is(err, errBind) {
 		t.Fatal(err)
+	}
+}
+
+func TestCandidateReturnsAvailableLoopbackPorts(t *testing.T) {
+	for _, proto := range []string{"tcp", "udp"} {
+		var socket apiSocket
+		port, err := socket.candidate(t.Context(), proto)
+		if err != nil || port < 1 || port > 65535 {
+			t.Fatalf("candidate(%q) = %d, %v", proto, port, err)
+		}
+		socket.listen.Control = func(network, address string, _ syscall.RawConn) error {
+			if network != proto+"4" || address != "127.0.0.1:0" {
+				t.Errorf("unexpected allocation: %s %s", network, address)
+			}
+			return syscall.EACCES
+		}
+		p, _ := sandbox.ParsePort("8080/" + proto)
+		if port, err := socket.bind(t.Context(), p); port != 0 || !errors.Is(err, syscall.EACCES) {
+			t.Fatalf("allocation failure: %d, %v", port, err)
+		}
+	}
+}
+
+func TestSlirpBindAndForwardFailures(t *testing.T) {
+	p, err := sandbox.ParsePort("8080/tcp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	socket := apiSocket{path: t.TempDir() + "/missing"}
+	if _, err := socket.bind(t.Context(), p); err == nil {
+		t.Fatal("bind succeeded without an API socket")
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := socket.forward(ctx, p, 40000); !errors.Is(err, context.Canceled) {
+		t.Fatalf("forward with canceled context: %v", err)
 	}
 }

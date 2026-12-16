@@ -59,6 +59,11 @@ func openTerminal() (*os.File, *os.File, error) {
 	if err != nil {
 		return nil, nil, err
 	}
+	return prepareTerminal(master, slave)
+}
+
+// Take ownership of both ends. On failure neither descriptor escapes.
+func prepareTerminal(master, slave *os.File) (*os.File, *os.File, error) {
 	defer master.Close()
 	fd, err := unix.FcntlInt(master.Fd(), unix.F_DUPFD_CLOEXEC, 0)
 	if err == nil {

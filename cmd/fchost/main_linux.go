@@ -20,19 +20,65 @@ import (
 )
 
 func main() {
-	if err := run(); err != nil {
+	if err := nativeLauncher().run(os.Args, 0, os.Stdout); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
 }
 
-func run() error {
-	if len(os.Args) == 3 && os.Args[1] == "convert" {
-		return convert(os.Args[2])
+// Keep process-wide changes and privileged operations local to one invocation.
+// The installed helper always uses fixed paths, independent of the caller.
+type launcher struct {
+	jails
+	uid, euid   int
+	clearenv    func()
+	setenv      func(string, string) error
+	chdir       func(string) error
+	umask       func(int) int
+	checkBase   func(string) error
+	checkKit    func() error
+	landlockABI func() (uintptr, error)
+	kvm         string
+	ioctl       func(int, uint) (int, error)
+	flock       func(int, int) error
+	confine     func(map[string]uint64) error
+	exec        func(string, []string, []string) error
+}
+
+type jails struct {
+	base, kit, cgroups, networks string
+	mount                        func(string, string, string, uintptr, string) error
+	unmount                      func(string, int) error
+	chown                        func(string, int, int) error
+	createNetwork                func(context.Context, string, int, []string) (fcnet.Config, error)
+	removeNetwork                func(context.Context, string) error
+	publish                      func(context.Context, string, int, int) error
+	removePath                   func(string) error
+}
+
+func nativeLauncher() launcher {
+	return launcher{
+		uid: os.Getuid(), euid: os.Geteuid(),
+		clearenv: os.Clearenv, setenv: os.Setenv, chdir: os.Chdir, umask: unix.Umask,
+		checkBase: probe.CheckJailBase, checkKit: probe.CheckKit, landlockABI: probe.LandlockABI,
+		kvm: "/dev/kvm", ioctl: unix.IoctlRetInt, flock: unix.Flock,
+		confine: confineConverter, exec: unix.Exec,
+		jails: jails{
+			base: host.Base, kit: probe.Dir, cgroups: "/sys/fs/cgroup", networks: "/run/opensbx-fcnet",
+			mount: unix.Mount, unmount: unix.Unmount, chown: os.Chown,
+			createNetwork: fcnet.Create, removeNetwork: fcnet.Remove, publish: publish, removePath: os.Remove,
+		},
 	}
-	if os.Geteuid() != 0 || len(os.Args) != 2 {
+}
+
+func (l launcher) run(args []string, input int, output io.Writer) error {
+	if len(args) == 3 && args[1] == "convert" {
+		return l.convert(args[2])
+	}
+	if l.euid != 0 || len(args) != 2 {
 		return errors.New("expected privileged launcher operation")
 	}
+	action := args[1]
 	owner, err := strconv.Atoi(os.Getenv("SUDO_UID"))
 	if os.Getenv("SUDO_UID") == "" {
 		owner, err = 0, nil
@@ -40,43 +86,43 @@ func run() error {
 	if err != nil || owner < 0 {
 		return errors.New("invalid operator identity")
 	}
-	os.Clearenv()
-	if err := os.Setenv("PATH", "/usr/sbin:/usr/bin:/sbin:/bin"); err != nil {
+	l.clearenv()
+	if err := l.setenv("PATH", "/usr/sbin:/usr/bin:/sbin:/bin"); err != nil {
 		return err
 	}
-	if err := os.Chdir("/"); err != nil {
+	if err := l.chdir("/"); err != nil {
 		return err
 	}
-	unix.Umask(0022)
-	if err := probe.CheckJailBase(host.Base); err != nil {
+	l.umask(0022)
+	if err := l.checkBase(l.base); err != nil {
 		return err
 	}
-	if os.Args[1] != "remove" {
-		if err := probe.CheckKit(); err != nil {
+	if action != "remove" {
+		if err := l.checkKit(); err != nil {
 			return err
 		}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 	defer cancel()
 	var result fcnet.Config
-	if _, err := os.Stat("/sys/fs/cgroup/cgroup.controllers"); err != nil {
+	if _, err := os.Stat(l.cgroups + "/cgroup.controllers"); err != nil {
 		return fmt.Errorf("cgroup v2 required: %w", err)
 	}
-	if os.Args[1] == "check" {
-		if _, err := probe.LandlockABI(); err != nil {
+	if action == "check" {
+		if _, err := l.landlockABI(); err != nil {
 			return err
 		}
-		f, err := os.OpenFile("/dev/kvm", os.O_RDWR, 0)
+		f, err := os.OpenFile(l.kvm, os.O_RDWR, 0)
 		if err != nil {
 			return err
 		}
 		defer f.Close()
-		if v, err := unix.IoctlRetInt(int(f.Fd()), 0xae00); err != nil || v != 12 {
+		if v, err := l.ioctl(int(f.Fd()), 0xae00); err != nil || v != 12 {
 			return fmt.Errorf("KVM API version %d: %v", v, err)
 		}
-		return json.NewEncoder(os.Stdout).Encode(result)
+		return json.NewEncoder(output).Encode(result)
 	}
-	req, disk, err := host.Receive(0, os.Args[1] == "launch" || os.Args[1] == "prepare")
+	req, disk, err := host.Receive(input, action == "launch" || action == "prepare")
 	if err != nil {
 		return err
 	}
@@ -87,32 +133,32 @@ func run() error {
 		return errors.New("invalid jail identity")
 	}
 	// Serialize even a canceled caller's in-flight helper against recovery.
-	lock, err := os.Open(host.Base)
+	lock, err := os.Open(l.base)
 	if err != nil {
 		return err
 	}
 	defer lock.Close()
-	if err := unix.Flock(int(lock.Fd()), unix.LOCK_EX); err != nil {
+	if err := l.flock(int(lock.Fd()), unix.LOCK_EX); err != nil {
 		return err
 	}
-	switch os.Args[1] {
+	switch action {
 	case "launch", "prepare":
 		if err := req.Validate(); err != nil {
 			return err
 		}
-		result, err = launch(ctx, req, owner, os.Args[1] == "prepare", disk)
+		result, err = l.launch(ctx, req, owner, action == "prepare", disk)
 	case "remove":
-		err = remove(ctx, req, owner)
+		err = l.remove(ctx, req, owner)
 	default:
 		return errors.New("unsupported launcher operation")
 	}
 	if err != nil {
 		return err
 	}
-	return json.NewEncoder(os.Stdout).Encode(result)
+	return json.NewEncoder(output).Encode(result)
 }
 
-func launch(ctx context.Context, r host.Request, owner int, preparing bool, disk *os.File) (fcnet.Config, error) {
+func (j jails) launch(ctx context.Context, r host.Request, owner int, preparing bool, disk *os.File) (fcnet.Config, error) {
 	var network fcnet.Config
 	var st unix.Stat_t
 	if err := unix.Fstat(int(disk.Fd()), &st); err != nil {
@@ -128,45 +174,24 @@ func launch(ctx context.Context, r host.Request, owner int, preparing bool, disk
 	if st.Mode&unix.S_IFMT != unix.S_IFREG || int(st.Uid) != owner || st.Nlink != 1 || (!preparing && st.Size < 4096) || st.Mode&07777 != mode {
 		return network, errors.New("expected private disk owned by operator")
 	}
-	dir := host.Base + "/firecracker/" + r.ID
-	root := host.Jail(r.ID)
-	for _, path := range []string{dir, "/sys/fs/cgroup/opensbx/" + r.ID, "/run/opensbx-fcnet/" + r.ID} {
+	dir := j.base + "/firecracker/" + r.ID
+	root := dir + "/root"
+	for _, path := range []string{dir, j.cgroups + "/opensbx/" + r.ID, j.networks + "/" + r.ID} {
 		if _, err := os.Lstat(path); !os.IsNotExist(err) {
 			return network, fmt.Errorf("cannot reserve Firecracker resource %s", path)
 		}
 	}
 	// Publish the ownership proof before any mounts, processes or cgroups.
-	stage, err := os.MkdirTemp(host.Base+"/firecracker", ".launch-")
+	stage, err := os.MkdirTemp(j.base+"/firecracker", ".launch-")
 	if err != nil {
 		return network, err
 	}
 	defer os.RemoveAll(stage)
-	if err := os.WriteFile(stage+"/owner", []byte(host.Marker(owner, r.ID, r.Token)), 0644); err != nil {
+	if err := j.reserveJail(stage, dir, r, owner); err != nil {
 		return network, err
 	}
-	if err := os.Chmod(stage, 0711); err != nil {
+	if err := j.bindDisk(root, disk, r.ReadOnly); err != nil {
 		return network, err
-	}
-	if err := unix.Renameat2(unix.AT_FDCWD, stage, unix.AT_FDCWD, dir, unix.RENAME_NOREPLACE); err != nil {
-		return network, err
-	}
-	uid := strconv.Itoa(r.UID())
-	if err := os.Symlink(r.ID, host.Base+"/uids/"+uid); err != nil {
-		return network, err
-	}
-	if err := os.Mkdir(root, 0711); err != nil {
-		return network, err
-	}
-	if err := os.WriteFile(root+"/disk", nil, 0600); err != nil {
-		return network, err
-	}
-	if err := unix.Mount(fmt.Sprintf("/proc/self/fd/%d", disk.Fd()), root+"/disk", "", unix.MS_BIND, ""); err != nil {
-		return network, err
-	}
-	if r.ReadOnly {
-		if err := unix.Mount("", root+"/disk", "", unix.MS_BIND|unix.MS_REMOUNT|unix.MS_RDONLY|unix.MS_NODEV|unix.MS_NOSUID|unix.MS_NOEXEC, ""); err != nil {
-			return network, err
-		}
 	}
 	// During creation the private disk may still be copying. Only expose a
 	// separate zero-capacity drive until the daemon authenticates the clone.
@@ -176,21 +201,22 @@ func launch(ctx context.Context, r host.Request, owner int, preparing bool, disk
 		if err := os.WriteFile(root+drive, nil, 0600); err != nil {
 			return network, err
 		}
-		if err := os.Chown(root+drive, r.UID(), r.UID()); err != nil {
+		if err := j.chown(root+drive, r.UID(), r.UID()); err != nil {
 			return network, err
 		}
 	}
 	for _, name := range []string{"kernel", "initramfs"} {
-		if err := installAsset(probe.Dir+"/"+name, root+"/"+name); err != nil {
+		if err := installAsset(j.kit+"/"+name, root+"/"+name); err != nil {
 			return network, err
 		}
 	}
-	args := []string{"--id", r.ID, "--exec-file", probe.Dir + "/firecracker", "--uid", uid, "--gid", uid,
-		"--chroot-base-dir", host.Base, "--new-pid-ns", "--daemonize", "--cgroup-version", "2", "--parent-cgroup", "opensbx",
+	uid := strconv.Itoa(r.UID())
+	args := []string{"--id", r.ID, "--exec-file", j.kit + "/firecracker", "--uid", uid, "--gid", uid,
+		"--chroot-base-dir", j.base, "--new-pid-ns", "--daemonize", "--cgroup-version", "2", "--parent-cgroup", "opensbx",
 		"--cgroup", fmt.Sprintf("memory.max=%d", (r.Memory+128)<<20), "--cgroup", fmt.Sprintf("cpu.max=%d 100000", r.CPUs*100000)}
 	if r.Network {
 		var err error
-		network, err = fcnet.Create(ctx, r.ID, r.UID(), r.Ports)
+		network, err = j.createNetwork(ctx, r.ID, r.UID(), r.Ports)
 		if err != nil {
 			return network, err
 		}
@@ -215,7 +241,7 @@ func launch(ctx context.Context, r host.Request, owner int, preparing bool, disk
 		return network, err
 	}
 	args = append(args, "--", "--api-sock", "/api.sock", "--config-file", "/config.json")
-	cmd := exec.CommandContext(ctx, probe.Dir+"/jailer", args...)
+	cmd := exec.CommandContext(ctx, j.kit+"/jailer", args...)
 	cmd.Stderr = os.Stderr
 	if err := cmd.Run(); err != nil {
 		return network, err
@@ -224,11 +250,40 @@ func launch(ctx context.Context, r host.Request, owner int, preparing bool, disk
 		return network, err
 	}
 	for _, name := range []string{"/api.sock", "/guest.sock"} {
-		if err := publish(ctx, root+name, owner, r.UID()); err != nil {
+		if err := j.publish(ctx, root+name, owner, r.UID()); err != nil {
 			return network, err
 		}
 	}
 	return network, nil
+}
+
+func (j jails) reserveJail(stage, dir string, r host.Request, owner int) error {
+	if err := os.WriteFile(stage+"/owner", []byte(host.Marker(owner, r.ID, r.Token)), 0644); err != nil {
+		return err
+	}
+	if err := os.Chmod(stage, 0711); err != nil {
+		return err
+	}
+	if err := unix.Renameat2(unix.AT_FDCWD, stage, unix.AT_FDCWD, dir, unix.RENAME_NOREPLACE); err != nil {
+		return err
+	}
+	if err := os.Symlink(r.ID, j.base+"/uids/"+strconv.Itoa(r.UID())); err != nil {
+		return err
+	}
+	return os.Mkdir(dir+"/root", 0711)
+}
+
+func (j jails) bindDisk(root string, disk *os.File, readOnly bool) error {
+	if err := os.WriteFile(root+"/disk", nil, 0600); err != nil {
+		return err
+	}
+	if err := j.mount(fmt.Sprintf("/proc/self/fd/%d", disk.Fd()), root+"/disk", "", unix.MS_BIND, ""); err != nil {
+		return err
+	}
+	if readOnly {
+		return j.mount("", root+"/disk", "", unix.MS_BIND|unix.MS_REMOUNT|unix.MS_RDONLY|unix.MS_NODEV|unix.MS_NOSUID|unix.MS_NOEXEC, "")
+	}
+	return nil
 }
 
 func publish(ctx context.Context, path string, owner, uid int) error {
@@ -260,6 +315,10 @@ func installAsset(src, dst string) error {
 	if err := os.Link(src, dst); !errors.Is(err, unix.EXDEV) {
 		return err
 	}
+	return copyAsset(src, dst)
+}
+
+func copyAsset(src, dst string) error {
 	in, err := os.Open(src)
 	if err != nil {
 		return err
@@ -273,14 +332,14 @@ func installAsset(src, dst string) error {
 	return errors.Join(err, out.Close())
 }
 
-func remove(ctx context.Context, r host.Request, owner int) error {
-	dir := host.Base + "/firecracker/" + r.ID
-	cg := "/sys/fs/cgroup/opensbx/" + r.ID
-	reservation := host.Base + "/uids/" + strconv.Itoa(r.UID())
+func (j jails) remove(ctx context.Context, r host.Request, owner int) error {
+	dir := j.base + "/firecracker/" + r.ID
+	cg := j.cgroups + "/opensbx/" + r.ID
+	reservation := j.base + "/uids/" + strconv.Itoa(r.UID())
 	if _, err := os.Lstat(dir); os.IsNotExist(err) {
 		// Never acknowledge deletion or touch orphaned resources when the
 		// independent ownership proof has disappeared.
-		return confirmAbsent(r.ID, reservation, cg, "/run/opensbx-fcnet/"+r.ID)
+		return confirmAbsent(r.ID, reservation, cg, j.networks+"/"+r.ID)
 	}
 	token, err := os.ReadFile(dir + "/owner")
 	if err != nil || string(token) != host.Marker(owner, r.ID, r.Token) {
@@ -290,7 +349,7 @@ func remove(ctx context.Context, r host.Request, owner int) error {
 		if err := os.WriteFile(cg+"/cgroup.kill", []byte("1"), 0200); err != nil {
 			return err
 		}
-		if err := waitNotBusy(ctx, func() error { return os.Remove(cg) }); err != nil {
+		if err := waitNotBusy(ctx, func() error { return j.removePath(cg) }); err != nil {
 			return fmt.Errorf("remove VMM cgroup: %w", err)
 		}
 	} else if !os.IsNotExist(err) {
@@ -298,22 +357,22 @@ func remove(ctx context.Context, r host.Request, owner int) error {
 	}
 	// A mount reference can outlive the last process in the cgroup. Keep
 	// the UID reservation and ownership proof until the disk really unmounts.
-	disk := host.Jail(r.ID) + "/disk"
-	err = waitNotBusy(ctx, func() error { return unix.Unmount(disk, unix.UMOUNT_NOFOLLOW) })
+	disk := dir + "/root/disk"
+	err = waitNotBusy(ctx, func() error { return j.unmount(disk, unix.UMOUNT_NOFOLLOW) })
 	if err != nil && !errors.Is(err, unix.EINVAL) && !errors.Is(err, unix.ENOENT) {
 		return fmt.Errorf("unmount VMM disk: %w", err)
 	}
-	if err := fcnet.Remove(ctx, r.ID); err != nil {
+	if err := j.removeNetwork(ctx, r.ID); err != nil {
 		return fmt.Errorf("remove VMM network: %w", err)
 	}
 	if target, err := os.Readlink(reservation); err == nil && target == r.ID {
-		if err := os.Remove(reservation); err != nil {
+		if err := j.removePath(reservation); err != nil {
 			return err
 		}
 	} else if err != nil && !os.IsNotExist(err) {
 		return err
 	}
-	if err := os.RemoveAll(host.Jail(r.ID)); err != nil {
+	if err := os.RemoveAll(dir + "/root"); err != nil {
 		return err
 	}
 	return os.RemoveAll(dir)
