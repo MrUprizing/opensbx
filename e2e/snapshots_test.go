@@ -28,7 +28,18 @@ func (h *harness) snapshots(t *testing.T) {
 	require.NoError(t, h.captureOwnership())
 	base := "/v1/sandboxes/" + source.ID
 	h.api(t, "POST", base+"/snapshots", nil, 409, nil)
-	cmd := h.command(t, source.ID, "sh", "-ec", `mkdir /work; printf '\000\377' >/work/data; chmod 751 /work/data; ln -s data /work/link; echo "$1" >/work/id`, "sh", source.ID)
+	// Only this sandbox needs a shell-only filesystem. Removing the Node
+	// toolchain avoids repeatedly compressing it under -race and exercises
+	// deletion of files inherited from the image, not just new files.
+	cmd := h.command(t, source.ID, "sh", "-ec", `
+		rm /usr/local/bin/node
+		rm -rf /usr/local/include/node /usr/local/lib/node_modules /opt/yarn-v*
+		mkdir /work
+		printf '\000\377' >/work/data
+		chmod 751 /work/data
+		ln -s data /work/link
+		echo "$1" >/work/id
+	`, "sh", source.ID)
 	require.Zero(t, *h.waitCommand(t, source.ID, cmd.ID).ExitCode)
 	h.api(t, "POST", base+"/stop", nil, 200, nil)
 	var snap models.Snapshot
@@ -53,7 +64,14 @@ func (h *harness) snapshots(t *testing.T) {
 	h.remove(t, source.ID)
 	check := func(id string) {
 		t.Helper()
-		command := h.command(t, id, "sh", "-ec", `test -z "${SNAP_SECRET+x}" && test -L /work/link && test -x /work/data && test "$(cat /work/id)" = "$1" && test "$(od -An -tx1 /work/link | tr -d ' ')" = 00ff`, "sh", source.ID)
+		command := h.command(t, id, "sh", "-ec", `
+			test ! -e /usr/local/bin/node
+			test -z "${SNAP_SECRET+x}"
+			test -L /work/link
+			test -x /work/data
+			test "$(cat /work/id)" = "$1"
+			test "$(od -An -tx1 /work/link | tr -d ' ')" = 00ff
+		`, "sh", source.ID)
 		require.Zero(t, *h.waitCommand(t, id, command.ID).ExitCode)
 	}
 	check(clone.ID)

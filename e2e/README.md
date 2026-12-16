@@ -110,7 +110,7 @@ throughput. Run it separately from other native suites; see
 | AuthenticationAndOrigins | Health/readiness, valid API key, missing/wrong keys rejected on REST and MCP, foreign Origin rejected |
 | ImagesPullExportImport | Missing image rejected, explicit pull/list/inspect, CLI export/remove/import/inspect, selected OCI manifest preserved |
 | Prewarming | Private manual slots, override bypass, single-use run and create, Docker resizing, Apple VM sizing, TTL reset, refill, pressure status, crash cleanup, history replay and opt-out |
-| SnapshotAndClone | Stopped source, immutable filesystem, rejected policy downgrade, fresh CLI and MCP restores after daemon restart and source removal, binary data and permissions, second generation after parent deletion, exact cache cleanup |
+| SnapshotAndClone | Stopped source, immutable filesystem, rejected policy downgrade, fresh CLI and MCP restores after daemon restart and source removal, inherited file deletion, binary data and permissions, second generation after parent deletion, exact cache cleanup |
 | IsolationPolicy | Constrained CLI creation, inspection, guest network, capabilities and mounts across restart; Docker also checks no-new-privileges, PID and tmpfs limits and daemon minimum after reopening SQLite |
 | CLITransportWorkflow | Real binary CLI authentication/create/exec/file operations, empty and large Unicode text, guest exit status, detached kill/wait, a >10-second silent `logs --follow`, API/MCP visibility of the CLI-owned resource, and two identical-argv commands where CLI signaling must terminate only the selected command |
 | DeveloperWorkflow | Authenticated doctor, offline template validation and overrides, ephemeral cleanup after nonzero exit and TTL, PTY, direct binary stdin, terminal size, and 1.5 MB file and directory round-trips including an empty directory and executable bits |
@@ -121,6 +121,11 @@ throughput. Run it separately from other native suites; see
 | AbruptProcessRecovery | Disconnect from a live run and verify removal. SIGKILL the daemon during another run, restart against the same DB, verify ephemeral cleanup and persistent sandbox identity, files and command history, then stop and delete the persistent sandbox |
 | AbruptExpirationRecovery | SIGKILL the process while a short-TTL sandbox is live, wait past its persisted deadline, restart, then verify the listener remains available while same-process background recovery stops the exact owned resource and clears its deadline |
 | ShutdownAndPersistence | SIGTERM exits within budget and stops the native sandbox, restart using the same DB preserves identity/history/files, API deletion clears state |
+
+`SnapshotAndClone` removes the Node toolchain only in its own writable sandbox
+before capture. This keeps repeated compression and restores small under `-race`.
+Every clone and restore must preserve the deletion. The shared image stays intact
+for the Node application scenarios and the separate performance benchmarks.
 
 The domain test passes the **exact URL returned by OpenSBX** to curl, without a
 Host override, `--resolve`, `--connect-to`, or a custom dialer. It checks the
