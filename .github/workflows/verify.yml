@@ -109,6 +109,10 @@ jobs:
       - uses: actions/setup-go@4b73464bb391d4059bd26b0524d20df3927bd417 # v6.3.0
         with:
           go-version-file: go.mod
+          # Include the pinned analyzer versions in this job's cache key.
+          cache-dependency-path: |
+            go.sum
+            .github/workflows/verify.yml
       - name: Check formatting and whitespace
         run: |
           set -euo pipefail
@@ -243,8 +247,51 @@ jobs:
           path: diagnostics/
           if-no-files-found: warn
 
+  builds:
+    name: Build E2E binaries (${{ matrix.variant }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [packaged, race]
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: ${{ inputs.sha }}
+          persist-credentials: false
+      - uses: actions/setup-go@4b73464bb391d4059bd26b0524d20df3927bd417 # v6.3.0
+        with:
+          go-version-file: go.mod
+          # Cross-builds and race builds must not compete for the same immutable cache.
+          cache-dependency-path: |
+            go.sum
+            ${{ matrix.variant == 'packaged' && '.goreleaser.yml' || 'scripts/verify-e2e.sh' }}
+      - name: Build release archives
+        if: matrix.variant == 'packaged'
+        uses: goreleaser/goreleaser-action@ec59f474b9834571250b370d4735c50f8e2d1e29 # v7.0.0
+        with:
+          distribution: goreleaser
+          version: v2.14.1
+          args: release --clean --snapshot --skip=publish
+      - name: Build Linux race daemon
+        if: matrix.variant == 'race'
+        run: CGO_ENABLED=1 go build -race -o dist/opensbx-race ./cmd/api
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: binaries-${{ matrix.variant }}-${{ inputs.sha }}
+          path: |
+            dist/opensbx_*_linux_amd64.tar.gz
+            dist/opensbx_*_macos_arm64.tar.gz
+            dist/opensbx-firecracker_*_linux_amd64.tar.gz
+            dist/checksums.txt
+            dist/opensbx-race
+          compression-level: ${{ matrix.variant == 'packaged' && '0' || '1' }}
+          if-no-files-found: error
+
   e2e:
-    name: Packaged and race daemon E2E (${{ matrix.runtime }})
+    name: E2E (${{ matrix.runtime }}, ${{ matrix.variant }})
+    needs: builds
     runs-on: ${{ matrix.runtime == 'container' && vars.OPENSBX_APPLE_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 55
     strategy:
@@ -252,6 +299,11 @@ jobs:
       matrix:
         # Hosted macOS runners cannot start Apple Container VMs.
         runtime: ${{ fromJSON(vars.OPENSBX_APPLE_RUNNER && '["docker","firecracker","container"]' || '["docker","firecracker"]') }}
+        variant: [packaged, race]
+        # Run both variants sequentially on the one dedicated Apple host.
+        exclude:
+          - runtime: container
+            variant: race
     env:
       OPENSBX_E2E_RUNTIME: ${{ matrix.runtime }}
       OPENSBX_E2E_LOCAL_REGISTRY: '1'
@@ -277,24 +329,39 @@ jobs:
       - uses: actions/setup-go@4b73464bb391d4059bd26b0524d20df3927bd417 # v6.3.0
         with:
           go-version-file: go.mod
-      - name: Build release archives
-        uses: goreleaser/goreleaser-action@ec59f474b9834571250b370d4735c50f8e2d1e29 # v7.0.0
+          cache-dependency-path: |
+            go.sum
+            scripts/verify-e2e.sh
+      - name: Download release archives and Firecracker kit
+        if: matrix.variant == 'packaged' || matrix.runtime == 'firecracker'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          distribution: goreleaser
-          version: v2.14.1
-          args: release --clean --snapshot --skip=publish
-      - name: Verify installer and build complementary race daemon
+          name: binaries-packaged-${{ inputs.sha }}
+          path: dist
+      - name: Download Linux race daemon
+        if: matrix.variant == 'race'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: binaries-race-${{ inputs.sha }}
+          path: ${{ runner.temp }}
+      - name: Prepare E2E diagnostics
+        run: |
+          mkdir -p diagnostics
+          printf 'OPENSBX_E2E_ARTIFACTS=%s/opensbx-e2e-artifacts\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+      - name: Verify installer against the native package
+        if: matrix.variant == 'packaged'
         env:
           ARCHIVE: ${{ matrix.runtime == 'container' && 'macos_arm64' || 'linux_amd64' }}
         run: |
           set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/opensbx-release" diagnostics
-          printf 'OPENSBX_E2E_ARTIFACTS=%s/opensbx-e2e-artifacts\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/opensbx-release"
           shopt -s nullglob
           archives=(dist/opensbx_*_"$ARCHIVE".tar.gz)
           test "${#archives[@]}" -eq 1
           bash scripts/test-install.sh "${archives[0]}" "$RUNNER_TEMP/opensbx-release"
-          CGO_ENABLED=1 go build -race -o "$RUNNER_TEMP/opensbx-race" ./cmd/api
+      - name: Build native Apple race daemon
+        if: matrix.runtime == 'container'
+        run: CGO_ENABLED=1 go build -race -o "$RUNNER_TEMP/opensbx-race" ./cmd/api
       - name: Require Docker runtime
         if: ${{ matrix.runtime == 'docker' }}
         run: timeout 30s docker info
@@ -350,22 +417,25 @@ jobs:
             test "$(plutil -extract server.version raw -o - - <<<"$status")" = 1.7.1
           } 2>&1 | tee diagnostics/apple-bootstrap.log
       - name: Packaged-binary E2E (harness race only)
+        if: matrix.variant == 'packaged'
         env:
           OPENSBX_E2E_BINARY: ${{ runner.temp }}/opensbx-release/opensbx
         run: |
           set -euo pipefail
           bash scripts/verify-e2e.sh 18m 2>&1 | tee diagnostics/packaged-e2e.jsonl
-      - name: Race-instrumented daemon E2E (sequential after package cleanup)
+      - name: Race-instrumented daemon E2E
+        if: matrix.variant == 'race' || matrix.runtime == 'container'
         env:
           OPENSBX_E2E_BINARY: ${{ runner.temp }}/opensbx-race
         run: |
           set -euo pipefail
+          chmod +x "$OPENSBX_E2E_BINARY"
           bash scripts/verify-e2e.sh 20m 2>&1 | tee diagnostics/race-daemon-e2e.jsonl
       - name: Upload all E2E diagnostics
         if: ${{ always() }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: e2e-${{ matrix.runtime }}
+          name: e2e-${{ matrix.runtime }}-${{ matrix.variant }}
           path: |
             diagnostics/
             ${{ runner.temp }}/opensbx-e2e-artifacts/
@@ -381,7 +451,7 @@ jobs:
     name: Verification Gate
     runs-on: ubuntu-24.04
     timeout-minutes: 5
-    needs: [native, coverage, analysis, fuzz, integration, e2e]
+    needs: [native, coverage, analysis, fuzz, integration, builds, e2e]
     if: ${{ always() }}
     steps:
       - name: Reject failed, canceled or skipped mandatory jobs
@@ -391,8 +461,9 @@ jobs:
           ANALYSIS: ${{ needs.analysis.result }}
           FUZZ: ${{ needs.fuzz.result }}
           INTEGRATION: ${{ needs.integration.result }}
+          BUILDS: ${{ needs.builds.result }}
           E2E: ${{ needs.e2e.result }}
         run: |
-          for result in "$NATIVE" "$COVERAGE" "$ANALYSIS" "$FUZZ" "$INTEGRATION" "$E2E"; do
+          for result in "$NATIVE" "$COVERAGE" "$ANALYSIS" "$FUZZ" "$INTEGRATION" "$BUILDS" "$E2E"; do
             test "$result" = success || exit 1
           done

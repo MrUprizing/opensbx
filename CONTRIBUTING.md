@@ -49,10 +49,12 @@ commit SHA and uses the Go version in `go.mod`. It defines:
   runtime/client/proxy/domain package tests under race instrumentation.
 - [Real-process E2E](e2e/README.md) on Docker and Firecracker Linux amd64 and, when
   `OPENSBX_APPLE_RUNNER` is configured, Apple macOS 26+ arm64.
-  Each native job runs the GoReleaser-produced **CGO-disabled package**
-  first, then a complementary daemon built with
-  `CGO_ENABLED=1 go build -race ./cmd/api`. `OPENSBX_E2E_BINARY` selects the
-  executable. These runs are sequential, never simultaneous on one runtime.
+  CI builds the **CGO-disabled packages** once with GoReleaser and the Linux
+  race daemon once with `CGO_ENABLED=1 go build -race ./cmd/api`. Four isolated
+  Linux runners test the two variants on both runtimes in parallel. The optional
+  Apple host builds its own race daemon and runs the variants sequentially.
+  `OPENSBX_E2E_BINARY` selects the executable. Never run two suites on the
+  same runtime concurrently.
 
 To reproduce the native profile on each platform, run from the repository root:
 
@@ -155,8 +157,8 @@ against a real runtime, visits returned sandbox domains, and verifies runtime
 resource cleanup and empty database tables before removing its temporary
 database/catalog directory. CI installs the native GoReleaser snapshot through
 `scripts/test-install.sh` with offline release downloads, checks that corrupt or
-ambiguous packages cannot replace the CLI, and passes the installed binary,
-then the separately race-instrumented daemon. Locally it builds
+ambiguous packages cannot replace the CLI, and tests both the installed binary
+and the separately race-instrumented daemon. Locally it builds
 `cmd/api` unless `OPENSBX_E2E_BINARY` names an executable to test. `go test -race`
 instruments the harness, **not** a separately packaged child executable:
 
@@ -176,8 +178,9 @@ go test -tags=firecrackerintegration ./internal/firecracker -run '^TestFirecrack
 ```
 
 The offline test uses the distribution's static BusyBox. The service test
-pulls `alpine:3.22`. CI also runs a root-only network integration test before
-the two daemon E2E variants. The CI Apple job requires an ephemeral arm64 runner, installs signed Apple
+pulls `alpine:3.22`. Both Firecracker runners use the same packaged kit and
+run the root-only network integration and real KVM tests before their E2E suite.
+The CI Apple job requires an ephemeral arm64 runner, installs signed Apple
 Container 1.7.1, prepares the recommended kernel and vminit, and stops the
 ephemeral runtime afterward.
 

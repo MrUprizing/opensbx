@@ -6,15 +6,20 @@ listener. Runtime operations use actual Docker containers, Apple containers or
 Firecracker microVMs.
 The `e2e` build tag keeps these tests out of `go test ./...`.
 
-CI packages the release archive with GoReleaser, verifies and installs the native artifact,
-and runs this suite against that exact executable with a race-instrumented
-harness. The packaged daemon uses `CGO_ENABLED=0`: `go test -race` does **not**
-instrument that child. CI then builds a complementary daemon with
-`CGO_ENABLED=1 go build -race` and runs the suite again using `OPENSBX_E2E_BINARY`,
-sequentially after packaged-run cleanup. Docker and Firecracker are required. Setting
+CI builds the GoReleaser archives and a Linux race daemon in parallel from the
+same commit. The packaged jobs verify and install the native archive and test
+that exact executable. The packaged daemon uses `CGO_ENABLED=0`: `go test -race`
+instruments the harness, **not** that child. The race jobs use a daemon built
+with `CGO_ENABLED=1 go build -race`. Each combination of Docker or Firecracker
+and packaged or race daemon runs the full suite on a separate Linux runner.
+Both Firecracker runners install the same kit. Never run suites concurrently
+on one runtime or split the ordered scenarios of `TestEndToEnd`.
+
+Docker and Firecracker are required. Setting
 `OPENSBX_APPLE_RUNNER` adds a required Apple Container job on an ephemeral
 [virtualization-capable macOS runner](../CONTRIBUTING.md#real-process-end-to-end-tests)
-with the pinned signed runtime and kernel prerequisites.
+with the pinned signed runtime and kernel prerequisites. On that host the
+packaged suite finishes cleanup before the native race-daemon suite starts.
 When `OPENSBX_E2E_BINARY` is unset, local runs build `cmd/api` directly.
 
 CI sets `GORACE=halt_on_error=1 exitcode=66` for the harness; the harness explicitly
