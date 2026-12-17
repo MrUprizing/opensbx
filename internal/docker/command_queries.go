@@ -101,33 +101,29 @@ func (c *Client) GetCommandLogs(ctx context.Context, sandboxID, cmdID string) (r
 
 // WaitCommand blocks until a command finishes and returns the updated detail.
 func (c *Client) WaitCommand(ctx context.Context, sandboxID, cmdID string) (runtimeio.CommandDetail, error) {
-	v, ok := c.commands.Load(cmdID)
-	if !ok {
-		// Already finished and cleaned up, or doesn't exist.
-		detail, err := c.GetCommand(ctx, sandboxID, cmdID)
-		if err == nil && detail.ExitCode == nil {
-			return runtimeio.CommandDetail{}, errors.New("runtime: Docker command has no confirmed exit and is no longer observed")
+	if v, ok := c.commands.Load(cmdID); ok {
+		rc := v.(*runningCommand)
+		if rc.sandboxID != sandboxID {
+			return runtimeio.CommandDetail{}, sandbox.ErrCommandNotFound
 		}
-		return detail, err
+		select {
+		case <-rc.done:
+		case <-ctx.Done():
+			return runtimeio.CommandDetail{}, ctx.Err()
+		}
+		rc.mu.Lock()
+		streamErr := rc.streamErr
+		rc.mu.Unlock()
+		if streamErr != nil {
+			return runtimeio.CommandDetail{}, streamErr
+		}
 	}
 
-	rc := v.(*runningCommand)
-	if rc.sandboxID != sandboxID {
-		return runtimeio.CommandDetail{}, sandbox.ErrCommandNotFound
+	detail, err := c.GetCommand(ctx, sandboxID, cmdID)
+	if err == nil && detail.ExitCode == nil {
+		return runtimeio.CommandDetail{}, errors.New("runtime: Docker command has no confirmed exit and is no longer observed")
 	}
-	select {
-	case <-rc.done:
-	case <-ctx.Done():
-		return runtimeio.CommandDetail{}, ctx.Err()
-	}
-	rc.mu.Lock()
-	streamErr := rc.streamErr
-	rc.mu.Unlock()
-	if streamErr != nil {
-		return runtimeio.CommandDetail{}, streamErr
-	}
-
-	return c.GetCommand(ctx, sandboxID, cmdID)
+	return detail, err
 }
 
 // dbCommandToDetail reconstructs an adapter-local command record.

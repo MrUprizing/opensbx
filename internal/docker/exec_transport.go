@@ -32,7 +32,7 @@ func copyExecOutput(stdout, stderr io.Writer, src io.Reader) error {
 		case stdcopy.Stderr:
 			dst = stderr
 		case stdcopy.Systemerr:
-			return errors.New("Docker daemon reported an error in the exec stream")
+			return errors.New("runtime: Docker daemon reported an error in the exec stream")
 		default:
 			return fmt.Errorf("unrecognized stream: %d", header[0])
 		}

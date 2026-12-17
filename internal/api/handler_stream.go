@@ -86,13 +86,14 @@ func (h *Handler) streamLogs(c *gin.Context, sandboxID, cmdID string) {
 			if end > 0 && !send(streamType, string(buffer[:end])) {
 				return
 			}
-			if invalid || errors.Is(err, io.EOF) && end != total {
+			if invalid || err == io.EOF && end != total {
 				send("error", streamType+" log source contains invalid or incomplete UTF-8 text")
 				return
 			}
 			carry = copy(buffer, buffer[end:total])
 			if err != nil {
-				if !errors.Is(err, io.EOF) {
+				// Only a bare EOF is a clean end. An attach failure can wrap EOF.
+				if err != io.EOF {
 					message := streamType + " log source read failed"
 					if errors.Is(err, sandbox.ErrLogTruncated) {
 						message = streamType + " logs truncated: retained output was overwritten; full history is unavailable"

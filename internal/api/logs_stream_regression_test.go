@@ -38,6 +38,8 @@ func TestLogStreamPreservesValidPrefixAndSignalsSourceFailure(t *testing.T) {
 		{"invalid UTF-8", strings.NewReader("\xff"), "invalid or incomplete UTF-8"},
 		{"unfinished rune", strings.NewReader("\xe2\x82"), "invalid or incomplete UTF-8"},
 		{"overwritten", iotest.ErrReader(errors.Join(sandbox.ErrLogTruncated, errors.New("secret"))), "logs truncated"},
+		{"incomplete frame", iotest.ErrReader(io.ErrUnexpectedEOF), "logs truncated: incomplete source stream"},
+		{"attach failed", iotest.ErrReader(errors.Join(errors.New("secret"), io.EOF)), "log source read failed"},
 		{"stalled", &stalledReader{}, "log source read failed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

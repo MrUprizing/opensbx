@@ -329,6 +329,26 @@ func TestDockerOutputRequiresCompleteFrames(t *testing.T) {
 	}
 }
 
+func TestLostAttachResponseDoesNotConfirmExit(t *testing.T) {
+	c, f := newOwnedFixture(t)
+	f.handlers["POST /exec/exec-1/start"] = func(w http.ResponseWriter, _ *http.Request) {
+		conn, _, err := w.(http.Hijacker).Hijack()
+		if err == nil {
+			_ = conn.Close()
+		}
+	}
+	cmd, err := c.ExecCommand(t.Context(), f.containerID, runtimeio.ExecCommandRequest{Command: "true"})
+	require.NoError(t, err)
+	_, err = c.WaitCommand(t.Context(), f.containerID, cmd.ID)
+	require.ErrorContains(t, err, "attach failed")
+	stored, err := c.GetCommand(t.Context(), f.containerID, cmd.ID)
+	require.NoError(t, err)
+	require.Nil(t, stored.ExitCode)
+	require.Nil(t, stored.FinishedAt)
+	_, err = c.GetCommandLogs(t.Context(), f.containerID, cmd.ID)
+	require.ErrorContains(t, err, "attach failed")
+}
+
 func TestCommandWaitsForPublishedExit(t *testing.T) {
 	c, f := newOwnedFixture(t)
 	var inspections atomic.Int32
