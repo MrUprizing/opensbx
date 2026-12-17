@@ -5,7 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"reflect"
+	"runtime"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -14,6 +19,28 @@ import (
 	"opensbx/internal/database"
 	"opensbx/internal/runtimeio"
 )
+
+func TestCommandWrapperPreservesEnvironmentAndIdentity(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires a POSIX shell")
+	}
+	root := t.TempDir()
+	dir := filepath.Join(root, "state")
+	// Supply a Linux-style stat record on hosts without procfs.
+	require.NoError(t, os.WriteFile(filepath.Join(root, "stat"), []byte("123 (sh) S "+strings.Repeat("0 ", 18)+"456\n"), 0600))
+	wrapper := strings.Replace(commandWrapper, "/proc/$$/stat", "./stat", 1)
+	cmd := exec.CommandContext(t.Context(), "/bin/sh", "-c", wrapper, "wrapper", dir, "nonce",
+		"/bin/sh", "-c", `printf '%s\n' "$$" "$dir" "$token" "$stat" "$rest" "$start" "$gate" "$1"`, "guest", "a b")
+	cmd.Dir = root
+	cmd.Env = append(os.Environ(), "dir=d", "token=t", "stat=s", "rest=r", "start=u", "gate=g")
+	cmd.Stdin = strings.NewReader("nonce\n")
+	out, err := cmd.CombinedOutput()
+	require.NoError(t, err, string(out))
+	require.Equal(t, fmt.Sprintf("%d\nd\nt\ns\nr\nu\ng\na b\n", cmd.Process.Pid), string(out))
+	identity, err := os.ReadFile(filepath.Join(dir, "identity"))
+	require.NoError(t, err)
+	require.Equal(t, fmt.Sprintf("nonce %d 456\n", cmd.Process.Pid), string(identity))
+}
 
 type exitStatusError int
 

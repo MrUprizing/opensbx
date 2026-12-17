@@ -22,9 +22,12 @@ const maxTrackedCommands = 128
 // The wrapper publishes its PID/starttime before the payload is allowed to
 // start. exec replaces the wrapper without changing either. All user values
 // are positional argv, never shell source. There is no host filesystem mount.
+// Isolate scratch variables from exported guest values. $$ still refers to
+// the parent shell that will exec the payload.
 const commandWrapper = `
 umask 077
-dir=$1; token=$2; shift 2
+(
+dir=$1; token=$2
 mkdir "$dir" || exit 125
 IFS= read -r stat < "/proc/$$/stat" || exit 125
 rest=${stat##*) }
@@ -34,6 +37,8 @@ printf '%s %s %s\n' "$token" "$$" "$start" > "$dir/identity.tmp" || exit 125
 mv "$dir/identity.tmp" "$dir/identity" || exit 125
 IFS= read -r gate || exit 125
 [ "$gate" = "$token" ] || exit 125
+) || exit 125
+shift 2
 exec "$@"
 `
 

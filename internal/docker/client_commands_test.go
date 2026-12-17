@@ -154,6 +154,9 @@ func TestDockerClientCommandStateErrorsAndContextCancellation(t *testing.T) {
 	if _, err := dc.WaitCommand(ctxCanceled, "container-1", "cmd-live"); err == nil {
 		t.Fatal("WaitCommand() should honor a canceled context")
 	}
+	if _, err := dc.WaitCommand(ctxCanceled, "other-sandbox", "cmd-live"); err != ErrCommandNotFound {
+		t.Fatalf("WaitCommand() must reject a foreign command before waiting: %v", err)
+	}
 	command, _ := dc.commands.Load("cmd-live")
 	close(command.(*runningCommand).done)
 	if _, err := dc.WaitCommand(ctx, "other-sandbox", "cmd-live"); err != ErrCommandNotFound {

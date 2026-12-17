@@ -103,6 +103,9 @@ func (c *Client) WaitCommand(ctx context.Context, sandboxID, cmdID string) (runt
 	}
 
 	rc := v.(*runningCommand)
+	if rc.sandboxID != sandboxID {
+		return runtimeio.CommandDetail{}, sandbox.ErrCommandNotFound
+	}
 	select {
 	case <-rc.done:
 	case <-ctx.Done():

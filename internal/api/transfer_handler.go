@@ -53,7 +53,7 @@ const putScript = `set -eu
 dest=$1
 parent=$(dirname -- "$dest")
 mkdir -p -- "$parent"
-test ! -e "$dest" && test ! -L "$dest"
+if [ -e "$dest" ] || [ -L "$dest" ]; then exit 1; fi
 tmp=$(mktemp -d "$parent/.opensbx-transfer.XXXXXX")
 trap 'rm -rf -- "$tmp"' EXIT
 cat > "$tmp/data"
@@ -61,10 +61,15 @@ test "$(wc -c < "$tmp/data")" -eq "$2"
 if [ "$3" = tar ]; then
   mkdir "$tmp/tree"
   tar -xpf "$tmp/data" -C "$tmp/tree"
-  mv -- "$tmp/tree" "$dest"
+  # Reserve the exact destination before replacing our own empty directory.
+  mkdir -- "$dest"
+  if ! mv -T -- "$tmp/tree" "$dest"; then
+    rmdir -- "$dest"
+    exit 1
+  fi
 else
   chmod "$3" "$tmp/data"
-  mv -- "$tmp/data" "$dest"
+  ln -T -- "$tmp/data" "$dest"
 fi`
 
 const getScript = `set -eu
