@@ -31,7 +31,9 @@ commit SHA and uses the Go version in `go.mod`. It defines:
   package timeouts, coverage profiles and per-package/function coverage reports.
   CI requires **99% repository-wide statement coverage** across the union of all
   three native profiles and retains the existing 99% macOS 26 baseline. Unit and
-  race tests must pass on all three platforms.
+  race tests must pass on all three platforms. Windows runs coverage and race
+  tests on separate runners in parallel, with diagnostics in `native-windows-2025`
+  and `race-windows-2025`, respectively.
 - Default, race and integration/E2E/performance-tagged vet, pinned Staticcheck
   `v0.8.2` and govulncheck `v1.11.0`, and runtime-free performance regressions
   (normal and race) and informational API/SQLite microbenchmarks.

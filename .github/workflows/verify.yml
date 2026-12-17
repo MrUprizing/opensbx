@@ -21,13 +21,17 @@ defaults:
 
 jobs:
   native:
-    name: Hermetic ${{ matrix.os }}
+    name: Hermetic ${{ matrix.os }} (${{ matrix.suite }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-26, windows-2025]
+        include:
+          - {os: ubuntu-24.04, suite: full}
+          - {os: macos-26, suite: full}
+          - {os: windows-2025, suite: coverage}
+          - {os: windows-2025, suite: race}
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
@@ -36,14 +40,25 @@ jobs:
       - uses: actions/setup-go@4b73464bb391d4059bd26b0524d20df3927bd417 # v6.3.0
         with:
           go-version-file: go.mod
-      - name: Native unit and race tests, package coverage
+          # Keep the two Windows build caches independent.
+          cache-dependency-path: |
+            go.sum
+            ${{ matrix.suite == 'race' && 'go.mod' || '' }}
+      - name: Native unit tests and package coverage
+        if: matrix.suite != 'race'
         run: |
           set -euo pipefail
           mkdir -p diagnostics
           go test -json ./... -count=1 -timeout=5m -coverpkg=./... -coverprofile=diagnostics/coverage.out 2>&1 | tee diagnostics/unit.jsonl
           go tool cover -func=diagnostics/coverage.out | tee diagnostics/coverage-functions.txt
+      - name: Native race tests
+        if: matrix.suite != 'coverage'
+        run: |
+          set -euo pipefail
+          mkdir -p diagnostics
           go test -race -json ./... -count=1 -timeout=5m 2>&1 | tee diagnostics/race.jsonl
       - name: Report statement coverage and enforce the macOS baseline
+        if: matrix.suite != 'race'
         env:
           # Keep the existing macOS floor in addition to the cross-platform gate.
           MINIMUM: ${{ matrix.os == 'macos-26' && '99' || '' }}
@@ -60,9 +75,9 @@ jobs:
           exit "$status"
       - name: Upload native diagnostics
         if: ${{ always() }}
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: native-${{ matrix.os }}
+          name: ${{ matrix.suite == 'race' && 'race' || 'native' }}-${{ matrix.os }}
           path: diagnostics/
           if-no-files-found: warn
 
@@ -170,7 +185,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
       - name: Upload analysis diagnostics
         if: ${{ always() }}
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: analysis
           path: diagnostics/
@@ -211,7 +226,7 @@ jobs:
           go test -race -json ./internal/docker ./internal/applecontainer ./internal/proxy ./internal/client ./internal/sandbox -shuffle=on -count=5 -timeout=10m 2>&1 | tee diagnostics/shuffled.jsonl
       - name: Upload fuzz diagnostics and failure corpus
         if: ${{ always() }}
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: fuzz
           path: |
@@ -241,7 +256,7 @@ jobs:
           go test -json -tags=integration ./... -run '^TestIntegration' -count=1 -timeout=15m 2>&1 | tee diagnostics/integration.jsonl
       - name: Upload integration diagnostics
         if: ${{ always() }}
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: docker-integration
           path: diagnostics/
@@ -277,7 +292,7 @@ jobs:
       - name: Build Linux race daemon
         if: matrix.variant == 'race'
         run: CGO_ENABLED=1 go build -race -o dist/opensbx-race ./cmd/api
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: binaries-${{ matrix.variant }}-${{ inputs.sha }}
           path: |
@@ -433,7 +448,7 @@ jobs:
           bash scripts/verify-e2e.sh 20m 2>&1 | tee diagnostics/race-daemon-e2e.jsonl
       - name: Upload all E2E diagnostics
         if: ${{ always() }}
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: e2e-${{ matrix.runtime }}-${{ matrix.variant }}
           path: |

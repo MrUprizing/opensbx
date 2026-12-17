@@ -348,7 +348,7 @@ func TestRouteRechecksDestructiveIntentAfterSingleflightBackendSnapshot(t *testi
 }
 
 func TestRouteFailsClosedWhenIntentLookupFailsAfterBackendSnapshot(t *testing.T) {
-	app, runtime, _, repo, _, _, dbPath := openPreparedService(t, sandbox.Capabilities{Runtime: "fake", Version: "1"})
+	app, runtime, _, repo, _, _, dbPath := openPersistentService(t, sandbox.Capabilities{Runtime: "fake", Version: "1"})
 	if err := repo.CreateOwnership(database.Sandbox{ID: "sbx-route-db-failure", NativeID: runtime.nativeID, RuntimeKind: "fake", Name: "db-failure", Port: "3000/tcp", Ports: database.JSONMap{"3000/tcp": "39001"}}); err != nil {
 		t.Fatal(err)
 	}
@@ -393,7 +393,7 @@ func TestRouteFailsClosedWhenIntentLookupFailsAfterBackendSnapshot(t *testing.T)
 }
 
 func TestRouteFailsClosedWhenIntentLookupFailsBeforeBackendSnapshot(t *testing.T) {
-	app, runtime, _, repo, _, _, dbPath := openPreparedService(t, sandbox.Capabilities{Runtime: "fake", Version: "1"})
+	app, runtime, _, repo, _, _, dbPath := openPersistentService(t, sandbox.Capabilities{Runtime: "fake", Version: "1"})
 	if err := repo.CreateOwnership(database.Sandbox{ID: "sbx-route-precheck", NativeID: runtime.nativeID, RuntimeKind: "fake", Name: "fixture", Port: "3000/tcp", Ports: database.JSONMap{"3000/tcp": "39001"}}); err != nil {
 		t.Fatal(err)
 	}

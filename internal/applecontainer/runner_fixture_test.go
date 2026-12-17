@@ -27,7 +27,7 @@ func fixtureOwner() database.Sandbox {
 
 func lifecycleFixture(t *testing.T, runner Runner) (*Client, *database.Repository, *gorm.DB) {
 	t.Helper()
-	db := database.New(t.TempDir() + "/sandbox.db")
+	db := database.New(":memory:")
 	repo := database.NewRepository(db)
 	now := time.Date(2035, 3, 4, 5, 6, 7, 0, time.UTC)
 	c := New(repo, runner, func() time.Time { return now })

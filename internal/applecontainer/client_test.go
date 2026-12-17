@@ -48,7 +48,7 @@ func (r *scriptedRunner) Start(args []string, in io.Reader, out, stderr io.Write
 
 func testClient(t *testing.T, runner Runner) (*Client, *database.Repository) {
 	t.Helper()
-	db := database.New(t.TempDir() + "/sandbox.db")
+	db := database.New(":memory:")
 	sqlDB, err := db.DB()
 	if err != nil {
 		t.Fatal(err)

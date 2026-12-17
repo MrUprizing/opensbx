@@ -131,7 +131,7 @@ func TestRemoveDoesNotLeaveCommandHistoryWhenSandboxDeletionFails(t *testing.T) 
 		}
 		return nil
 	}}
-	db := database.New(t.TempDir() + "/sandbox.db")
+	db := database.New(":memory:")
 	sqlDB, err := db.DB()
 	if err != nil {
 		t.Fatal(err)

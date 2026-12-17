@@ -36,7 +36,7 @@ func TestDeleteAndListFileOperationsUseFixedScriptsAndReturnGuestErrors(t *testi
 		}
 		return nil
 	}
-	db := database.New(t.TempDir() + "/files.db")
+	db := database.New(":memory:")
 	sqlDB, err := db.DB()
 	if err != nil {
 		t.Fatal(err)
@@ -122,7 +122,7 @@ func TestStatsUsesTwoTimedCPUObservationsAndLatestMemoryAndPIDs(t *testing.T) {
 		}
 		return nil
 	}
-	db := database.New(t.TempDir() + "/stats.db")
+	db := database.New(":memory:")
 	sqlDB, err := db.DB()
 	if err != nil {
 		t.Fatal(err)
@@ -177,7 +177,7 @@ func TestStatsRejectsMissingFieldsAndCounterReset(t *testing.T) {
 				}
 				return nil
 			}
-			db := database.New(t.TempDir() + "/stats.db")
+			db := database.New(":memory:")
 			sqlDB, err := db.DB()
 			if err != nil {
 				t.Fatal(err)
@@ -241,7 +241,7 @@ func TestStatsRevalidatesSandboxStateAfterSampling(t *testing.T) {
 				}
 				return nil
 			}
-			db := database.New(t.TempDir() + "/stats-revalidate.db")
+			db := database.New(":memory:")
 			sqlDB, err := db.DB()
 			if err != nil {
 				t.Fatal(err)

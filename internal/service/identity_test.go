@@ -252,15 +252,21 @@ func (r *runtimeEngineFake) ListDir(_ context.Context, id, path string) (string,
 
 func openPreparedService(t *testing.T, caps sandbox.Capabilities) (*Service, *runtimeEngineFake, *cacheFake, *database.Repository, *images.Store, v1.Platform, string) {
 	t.Helper()
+	return openPreparedServiceAt(t, caps, ":memory:")
+}
+
+// Reopening SQLite or injecting failures from another connection requires a shared file.
+func openPersistentService(t *testing.T, caps sandbox.Capabilities) (*Service, *runtimeEngineFake, *cacheFake, *database.Repository, *images.Store, v1.Platform, string) {
+	t.Helper()
+	return openPreparedServiceAt(t, caps, filepath.Join(t.TempDir(), "execution.db"))
+}
+
+func openPreparedServiceAt(t *testing.T, caps sandbox.Capabilities, dbPath string) (*Service, *runtimeEngineFake, *cacheFake, *database.Repository, *images.Store, v1.Platform, string) {
+	t.Helper()
 	archive, platform := testsupport.OCIArchive(t)
 	caps.Platform = sandbox.Platform{OS: platform.OS, Architecture: platform.Architecture, Variant: platform.Variant}
-	dbPath := filepath.Join(t.TempDir(), "execution.db")
 	db := database.New(dbPath)
-	sqlDB, err := db.DB()
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = sqlDB.Close() })
+	cleanupServiceTestDB(t, db)
 	repo := database.NewRepository(db)
 	store, err := images.Open(t.TempDir())
 	if err != nil {
@@ -283,7 +289,7 @@ func openPreparedService(t *testing.T, caps sandbox.Capabilities) (*Service, *ru
 func createOptions(image string) sandbox.CreateOptions { return sandbox.CreateOptions{Image: image} }
 
 func TestCreateSeparatesPublicAndNativeIdentityAndTranslatesRuntimeOperations(t *testing.T) {
-	app, runtime, cache, repo, store, platform, dbPath := openPreparedService(t, sandbox.Capabilities{Runtime: "fake", Version: "1", FractionalCPU: true, Pause: true})
+	app, runtime, cache, repo, store, platform, dbPath := openPersistentService(t, sandbox.Capabilities{Runtime: "fake", Version: "1", FractionalCPU: true, Pause: true})
 	ctx := context.Background()
 	root, err := store.Resolve(ctx, "example.test/team/app:stable", platform)
 	if err != nil {
@@ -726,7 +732,7 @@ func TestCreateDoesNotDeleteUnrelatedOwnershipWhenPersistedNativeIdentityDoesNot
 }
 
 func TestCreateCompensatesAfterProvenancePersistenceFailure(t *testing.T) {
-	app, runtime, _, repo, _, _, dbPath := openPreparedService(t, sandbox.Capabilities{Runtime: "fake", Version: "1"})
+	app, runtime, _, repo, _, _, dbPath := openPersistentService(t, sandbox.Capabilities{Runtime: "fake", Version: "1"})
 	adminDB := database.New(dbPath)
 	adminSQL, err := adminDB.DB()
 	if err != nil {
@@ -749,7 +755,7 @@ func TestCreateCompensatesAfterProvenancePersistenceFailure(t *testing.T) {
 }
 
 func TestCreatePersistsRecoveryOwnershipWhenCompensationFails(t *testing.T) {
-	app, runtime, cache, repo, store, platform, dbPath := openPreparedService(t, sandbox.Capabilities{Runtime: "fake", Version: "1"})
+	app, runtime, cache, repo, store, platform, dbPath := openPersistentService(t, sandbox.Capabilities{Runtime: "fake", Version: "1"})
 	runtime.removeErr = errors.New("native delete failed")
 	adminDB := database.New(dbPath)
 	adminSQL, err := adminDB.DB()
@@ -812,12 +818,8 @@ func TestServiceImagePullInspectRemoveStayInOwnedCatalogWithoutRuntimeCalls(t *t
 	if err != nil {
 		t.Fatal(err)
 	}
-	db := database.New(filepath.Join(t.TempDir(), "execution.db"))
-	sqlDB, err := db.DB()
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = sqlDB.Close() })
+	db := database.New(":memory:")
+	cleanupServiceTestDB(t, db)
 	repo := database.NewRepository(db)
 	cache := &cacheFake{caps: sandbox.Capabilities{Runtime: "fake", Version: "1", Platform: sandbox.Platform{OS: "linux", Architecture: "amd64"}}}
 	runtime := &runtimeEngineFake{repo: repo.NativeView(), nativeID: "native-unrelated"}
@@ -899,12 +901,8 @@ func TestCreateForPreparedImageDoesNotWaitForConcurrentRegistryPull(t *testing.T
 	if err := store.Import(context.Background(), archive, preparedRef, platform); err != nil {
 		t.Fatal(err)
 	}
-	db := database.New(filepath.Join(t.TempDir(), "execution.db"))
-	sqlDB, err := db.DB()
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = sqlDB.Close() })
+	db := database.New(":memory:")
+	cleanupServiceTestDB(t, db)
 	repo := database.NewRepository(db)
 	cache := &cacheFake{caps: sandbox.Capabilities{Runtime: "fake", Version: "1", Platform: sandbox.Platform{OS: platform.OS, Architecture: platform.Architecture}}}
 	runtime := &runtimeEngineFake{repo: repo.NativeView(), nativeID: "native-from-prepared"}
@@ -1051,7 +1049,7 @@ func TestRouteRejectsMissingStoppedAndNonTCPSandboxes(t *testing.T) {
 
 func TestServiceRejectsNonLinuxCapabilityBeforeApplicationConstruction(t *testing.T) {
 	cache := &cacheFake{caps: sandbox.Capabilities{Platform: sandbox.Platform{OS: "darwin", Architecture: "arm64"}}}
-	repoDB := database.New(filepath.Join(t.TempDir(), "db.sqlite"))
+	repoDB := database.New(":memory:")
 	cleanupServiceTestDB(t, repoDB)
 	repo := database.NewRepository(repoDB)
 	adapter := runtimeio.New(&runtimeEngineFake{repo: repo.NativeView()}, cache, repo)
@@ -1063,7 +1061,7 @@ func TestServiceRejectsNonLinuxCapabilityBeforeApplicationConstruction(t *testin
 func TestServiceNewPropagatesCacheCapabilitiesFailure(t *testing.T) {
 	cacheErr := errors.New("native capability probe failed")
 	cache := &cacheFake{capsErr: cacheErr}
-	db := database.New(filepath.Join(t.TempDir(), "db.sqlite"))
+	db := database.New(":memory:")
 	cleanupServiceTestDB(t, db)
 	repo := database.NewRepository(db)
 	adapter := runtimeio.New(&runtimeEngineFake{repo: repo.NativeView()}, cache, repo)
@@ -1232,7 +1230,7 @@ func TestRouteCancellationStopsOnlyTheWaitingCaller(t *testing.T) {
 }
 
 func TestServicePropagatesRepositoryReadFailures(t *testing.T) {
-	app, _, _, _, _, _, dbPath := openPreparedService(t, sandbox.Capabilities{Runtime: "fixture", Version: "1"})
+	app, _, _, _, _, _, dbPath := openPersistentService(t, sandbox.Capabilities{Runtime: "fixture", Version: "1"})
 	admin := database.New(dbPath)
 	cleanupServiceTestDB(t, admin)
 	if err := admin.Exec("DROP TABLE sandboxes").Error; err != nil {
