@@ -3,12 +3,16 @@ package template
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"math"
 	"regexp"
+	"strconv"
 	"strings"
+	"unicode/utf16"
+	"unicode/utf8"
 
 	"go.yaml.in/yaml/v3"
 	"opensbx/internal/client/resourceid"
@@ -44,11 +48,46 @@ type Security struct {
 	NoNewPrivileges     *bool   `yaml:"no_new_privileges,omitempty" json:"no_new_privileges,omitempty"`
 }
 
+// YAML rejects UTF-16 escapes individually. Combine only paired JSON escapes
+// without decoding into a map, which would discard duplicate keys.
+func normalizeJSONPairs(data []byte) []byte {
+	if !bytes.Contains(data, []byte(`\u`)) || !json.Valid(data) {
+		return data
+	}
+	var out []byte
+	start := 0
+	for i := 0; i+12 <= len(data); i++ {
+		if data[i] != '\\' {
+			continue
+		}
+		if data[i+1] != 'u' || data[i+6] != '\\' || data[i+7] != 'u' {
+			i++ // Skip the escape, including a literal backslash.
+			continue
+		}
+		// json.Valid guarantees four hex digits after each \u.
+		high, _ := strconv.ParseUint(string(data[i+2:i+6]), 16, 16)
+		low, _ := strconv.ParseUint(string(data[i+8:i+12]), 16, 16)
+		r := utf16.DecodeRune(rune(high), rune(low))
+		if r == utf8.RuneError {
+			continue
+		}
+		out = append(out, data[start:i]...)
+		out = utf8.AppendRune(out, r)
+		start = i + 12
+		i = start - 1
+	}
+	if start == 0 {
+		return data
+	}
+	return append(out, data[start:]...)
+}
+
 func Parse(data []byte) (Template, error) {
 	var value Template
 	if len(data) > MaxBytes {
 		return value, errors.New("template exceeds the 1 MiB limit")
 	}
+	data = normalizeJSONPairs(data)
 	dec := yaml.NewDecoder(bytes.NewReader(data))
 	dec.KnownFields(true)
 	if err := dec.Decode(&value); err != nil {

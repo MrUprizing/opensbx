@@ -143,9 +143,10 @@ func (c *Client) Stats(ctx context.Context, id string) (runtimeio.SandboxStats, 
 
 	// CPU % = (cpuDelta / systemDelta) * numCPUs * 100
 	cpuPercent := 0.0
-	cpuDelta := float64(raw.CPUStats.CPUUsage.TotalUsage - raw.PreCPUStats.CPUUsage.TotalUsage)
-	sysDelta := float64(raw.CPUStats.SystemUsage - raw.PreCPUStats.SystemUsage)
-	if sysDelta > 0 && cpuDelta >= 0 {
+	current, previous := raw.CPUStats, raw.PreCPUStats
+	if current.CPUUsage.TotalUsage >= previous.CPUUsage.TotalUsage && current.SystemUsage > previous.SystemUsage {
+		cpuDelta := float64(current.CPUUsage.TotalUsage - previous.CPUUsage.TotalUsage)
+		sysDelta := float64(current.SystemUsage - previous.SystemUsage)
 		cpuPercent = (cpuDelta / sysDelta) * float64(raw.CPUStats.OnlineCPUs) * 100.0
 	}
 

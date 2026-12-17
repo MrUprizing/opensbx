@@ -21,6 +21,28 @@ func TestParseMinimalYAMLAndJSON(t *testing.T) {
 	}
 }
 
+func TestJSONSurrogatePairsPreserveTemplateValidation(t *testing.T) {
+	const prefix = `{"version":1,"image":"local","env":{"VALUE":`
+	for encoded, want := range map[string]string{
+		`"🚀"`:                         "🚀",
+		`"\ud83d\ude80"`:              "🚀",
+		`"x\uD83D\uDE80\uD834\uDD1E"`: "x🚀𝄞",
+		`"\\ud83d\\ude80"`:            `\ud83d\ude80`,
+		`"\\\ud83d\ude80"`:            `\🚀`,
+		`"\u0041\ud83d\ude80"`:        "A🚀",
+	} {
+		parsed, err := Parse([]byte(prefix + encoded + `}}`))
+		if err != nil || parsed.Env["VALUE"] != want {
+			t.Fatalf("parse %s: got %q, %v; want %q", encoded, parsed.Env["VALUE"], err, want)
+		}
+	}
+	for _, tail := range []string{`"\ud83d"`, `"\ude80"`, `"\ud83d\u0041"`, `"\ud83d\ude80","VALUE":"again"`} {
+		if _, err := Parse([]byte(prefix + tail + `}}`)); err == nil {
+			t.Errorf("accepted invalid template with %s", tail)
+		}
+	}
+}
+
 func TestDefaultIsSafeAndValid(t *testing.T) {
 	data, err := MarshalDefault()
 	if err != nil {

@@ -3,6 +3,7 @@ package docker
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -11,6 +12,28 @@ import (
 	"opensbx/internal/database"
 	"opensbx/internal/runtimeio"
 )
+
+func TestDockerStatsCounterReset(t *testing.T) {
+	for _, tc := range []struct {
+		total, system uint64
+		want          float64
+	}{
+		{1e9, 3e9, 0},     // Guest counter reset.
+		{1 << 62, 1e9, 0}, // System counter reset.
+		{3e9, 2e9, 0},
+		{3e9, 3e9, 100},
+	} {
+		c, f := newDockerFixture(t)
+		f.statsBody = fmt.Sprintf(`{
+			"cpu_stats":{"cpu_usage":{"total_usage":%d},"system_cpu_usage":%d,"online_cpus":1},
+			"precpu_stats":{"cpu_usage":{"total_usage":2000000000},"system_cpu_usage":2000000000}
+		}`, tc.total, tc.system)
+		stats, err := c.Stats(t.Context(), f.containerID)
+		if err != nil || stats.CPU != tc.want {
+			t.Fatalf("total=%d system=%d: got CPU %v, %v; want %v", tc.total, tc.system, stats.CPU, err, tc.want)
+		}
+	}
+}
 
 func TestDockerClientStatsAndCommandPersistence(t *testing.T) {
 	dc, _ := newDockerFixture(t)
