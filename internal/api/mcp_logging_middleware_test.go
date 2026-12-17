@@ -150,11 +150,10 @@ func TestManagementBodyTimeoutPreservesResponseStreaming(t *testing.T) {
 func checkBodyTimeout(t *testing.T, middleware gin.HandlerFunc) {
 	gin.SetMode(gin.TestMode)
 	const readTimeout = 100 * time.Millisecond
-	var downstreamCalls int
 	r := gin.New()
 	r.Use(middleware)
 	r.POST("/v1/mcp", func(c *gin.Context) {
-		downstreamCalls++
+		t.Error("downstream handler ran after timed-out body read")
 		_, _ = io.Copy(io.Discard, c.Request.Body)
 		c.Status(http.StatusOK)
 	})
@@ -171,36 +170,34 @@ func checkBodyTimeout(t *testing.T, middleware gin.HandlerFunc) {
 	server.Start()
 	t.Cleanup(server.Close)
 
-	// A partial request body remains open past the server's request-read bound.
-	pipeReader, pipeWriter := io.Pipe()
-	request, err := http.NewRequest(http.MethodPost, server.URL+"/v1/mcp", pipeReader)
+	// Leave the partial body open until the server responds. Closing an io.Pipe
+	// on a timer can make the HTTP client report a short upload instead of the 408.
+	started := time.Now()
+	connection, err := net.DialTimeout("tcp", server.Listener.Addr().String(), time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}
-	request.ContentLength = 32
-	writeDone := make(chan struct{})
-	go func() {
-		defer close(writeDone)
-		_, _ = pipeWriter.Write([]byte("{"))
-		time.Sleep(3 * readTimeout)
-		_ = pipeWriter.Close()
-	}()
-	started := time.Now()
-	response, err := server.Client().Do(request)
+	defer connection.Close()
+	if err := connection.SetDeadline(started.Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fmt.Fprintf(connection, "POST /v1/mcp HTTP/1.1\r\nHost: %s\r\nContent-Length: 32\r\n\r\n{", server.Listener.Addr()); err != nil {
+		t.Fatalf("write partial request: %v", err)
+	}
+	response, err := http.ReadResponse(bufio.NewReader(connection), &http.Request{Method: http.MethodPost})
 	if err != nil {
 		t.Fatalf("read-timeout request failed before receiving an HTTP rejection: %v", err)
 	}
-	_, _ = io.Copy(io.Discard, response.Body)
+	_, err = io.Copy(io.Discard, response.Body)
 	_ = response.Body.Close()
+	if err != nil {
+		t.Fatalf("read timeout response: %v", err)
+	}
 	if elapsed := time.Since(started); elapsed > time.Second {
 		t.Fatalf("bounded body-read response took %s; want a prompt timeout", elapsed)
 	}
-	<-writeDone
 	if response.StatusCode != http.StatusRequestTimeout {
 		t.Fatalf("partial-body status = %d, want 408", response.StatusCode)
-	}
-	if downstreamCalls != 0 {
-		t.Fatalf("downstream handler called %d times after timed-out body read", downstreamCalls)
 	}
 
 	// ReadTimeout applies to request reading, not response writing: an MCP
