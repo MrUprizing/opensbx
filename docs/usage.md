@@ -427,7 +427,10 @@ and fails with the command ID and inspect instructions, without signaling the
 guest, emitting partial JSON or pretending Ctrl+C occurred. Use raw streaming for
 larger output, and attach early enough to avoid overrunning the runtime retention.
 The client independently bounds each **encoded NDJSON record to 1 MiB** for both
-logs and wait streams. Oversized/malformed records are observation errors.
+logs and wait streams. Before starting a tracked command, REST and MCP check that
+its name, arguments and working directory fit a wait record with JSON escaping,
+IDs, timestamps and exit code. This applies to detached commands too.
+Oversized/malformed records are observation errors.
 For binary streams and PTYs see [interactive sessions](#interactive-sessions).
 
 Human metadata and diagnostics escape terminal controls (including ESC/OSC and

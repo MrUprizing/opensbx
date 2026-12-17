@@ -2,13 +2,16 @@ package api_test
 
 import (
 	"bytes"
+	"encoding/json"
 	"io"
+	"strings"
 	"testing"
 
 	"opensbx/internal/sandbox"
 	"opensbx/models"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // ── Command Tests ───────────────────────────────────────────────────────────
@@ -39,6 +42,45 @@ func TestExecCommand_OK(t *testing.T) {
 	assert.Contains(t, body, `"command"`)
 	// exit_code should not be present (omitempty)
 	assert.NotContains(t, body, "exit_code")
+}
+
+func TestCommandAdmissionBoundsEncodedWaitRecords(t *testing.T) {
+	var started int
+	var detail models.CommandDetail
+	r := newRouter(&stub{
+		execCommand: func(id string, req models.ExecCommandRequest) (models.CommandDetail, error) {
+			started++
+			detail = models.CommandDetail{ID: "cmd_" + strings.Repeat("a", 40), SandboxID: id,
+				Name: req.Command, Args: req.Args, Cwd: req.Cwd, StartedAt: 1750344501629}
+			return detail, nil
+		},
+		getCommand: func(string, string) (models.CommandDetail, error) { return detail, nil },
+		waitCommand: func(string, string) (models.CommandDetail, error) {
+			detail.ExitCode, detail.FinishedAt = new(255), new(int64(1750344501630))
+			return detail, nil
+		},
+	})
+	path := "/v1/sandboxes/sbx_" + strings.Repeat("a", 32) + "/cmd"
+	arg := strings.Repeat("<", 87368)
+	req := models.ExecCommandRequest{Command: "echo", Args: []string{arg, arg}}
+	body, err := json.Marshal(req)
+	require.NoError(t, err)
+	require.Less(t, len(body), models.MaxRequestBytes)
+	for _, suffix := range []string{"", "?wait=true"} {
+		w := do(r, "POST", path+suffix, req)
+		require.Equal(t, 400, w.Code)
+		require.Contains(t, w.Body.String(), "1 MiB")
+	}
+	require.Zero(t, started)
+	req.Args[1] = arg[:len(arg)-20]
+	w := do(r, "POST", path+"?wait=true", req)
+	require.Equal(t, 200, w.Code)
+	require.Equal(t, 1, started)
+	lines := bytes.Split(bytes.TrimSpace(w.Body.Bytes()), []byte{'\n'})
+	require.Len(t, lines, 2)
+	for _, line := range lines {
+		require.LessOrEqual(t, len(line), 1<<20)
+	}
 }
 
 func TestExecCommand_MissingCommand(t *testing.T) {

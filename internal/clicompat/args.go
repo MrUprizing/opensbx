@@ -46,12 +46,20 @@ func Args(root *cobra.Command, args []string) ([]string, error) {
 		} else if retained(name) && lookup(name) != nil {
 			result[i] = "-" + arg
 			f = lookup(name)
-		} else if len(arg) >= 2 {
-			f = current.Flags().ShorthandLookup(arg[1:2])
-			if f == nil {
-				f = current.InheritedFlags().ShorthandLookup(arg[1:2])
+		} else {
+			// Boolean shorthands can precede a value-taking flag (-de).
+			// Everything after that flag in the same token is its value.
+			for j := 1; j < len(arg) && arg[j] != '='; j++ {
+				short := arg[j : j+1]
+				f = current.Flags().ShorthandLookup(short)
+				if f == nil {
+					f = current.InheritedFlags().ShorthandLookup(short)
+				}
+				if f == nil || f.NoOptDefVal == "" {
+					assigned = j+1 < len(arg)
+					break
+				}
 			}
-			assigned = assigned || len(arg) > 2
 		}
 		if f != nil && f.NoOptDefVal == "" && !assigned && i+1 < len(result) {
 			if result[i+1] == "--" {

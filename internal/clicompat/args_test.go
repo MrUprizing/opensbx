@@ -11,6 +11,7 @@ import (
 func TestPersistentFlagValuesAndGuestArgumentsAreOpaque(t *testing.T) {
 	root := &cobra.Command{Use: "tool"}
 	root.PersistentFlags().StringP("output", "o", "", "")
+	root.PersistentFlags().BoolP("quiet", "q", false, "")
 	root.AddCommand(&cobra.Command{Use: "exec", Aliases: []string{"run"}})
 	args := []string{"-output", "-help", "run", "-o", "-help", "-help", "--", "-help"}
 	got, err := Args(root, args)
@@ -23,6 +24,15 @@ func TestPersistentFlagValuesAndGuestArgumentsAreOpaque(t *testing.T) {
 	got, err = Args(root, []string{"exec", "-z", "-help"})
 	require.NoError(t, err)
 	require.Equal(t, []string{"exec", "-z", "--help"}, got)
+	for _, args := range [][]string{
+		{"exec", "-qo", "-help", "--", "-help"},
+		{"exec", "-qo=--", "--", "-help"},
+		{"exec", "-qovalue", "--", "-help"},
+	} {
+		got, err := Args(root, args)
+		require.NoError(t, err)
+		require.Equal(t, args, got)
+	}
 }
 
 type shortWriter struct{ calls int }

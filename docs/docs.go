@@ -182,7 +182,7 @@ const docTemplate = `{
                 "parameters": [
                     {
                         "type": "string",
-                        "description": "Image ID or name:tag",
+                        "description": "Image ID or OCI reference, including registry and repository path",
                         "name": "id",
                         "in": "path",
                         "required": true
@@ -223,7 +223,7 @@ const docTemplate = `{
                 "parameters": [
                     {
                         "type": "string",
-                        "description": "Image ID or name:tag",
+                        "description": "Image ID or OCI reference, including registry and repository path",
                         "name": "id",
                         "in": "path",
                         "required": true
@@ -712,7 +712,7 @@ const docTemplate = `{
                         "ApiKeyAuth": []
                     }
                 ],
-                "description": "Execute a command asynchronously inside the sandbox. Returns a command ID immediately. Use ?wait=true to stream ND-JSON until completion.",
+                "description": "Execute a command asynchronously inside the sandbox. Returns a command ID immediately. Use ?wait=true to stream ND-JSON until completion.\nCommand metadata must fit a 1 MiB encoded wait record including terminal fields, even for detached execution.",
                 "consumes": [
                     "application/json"
                 ],

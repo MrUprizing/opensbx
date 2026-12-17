@@ -8,11 +8,13 @@ import (
 	"fmt"
 	"io"
 	"unicode/utf8"
+
+	"opensbx/models"
 )
 
 // MaxStreamFrameBytes bounds each encoded NDJSON record, independent of total
 // command output. API log chunks are at most 32KiB before JSON encoding.
-const MaxStreamFrameBytes = 1 << 20
+const MaxStreamFrameBytes = models.MaxStreamFrameBytes
 
 func streamRecords(body io.Reader) *bufio.Scanner {
 	scanner := bufio.NewScanner(body)

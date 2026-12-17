@@ -5,6 +5,9 @@ import "time"
 // MaxRequestBytes includes the entire encoded management request.
 const MaxRequestBytes = 1 << 20
 
+// MaxStreamFrameBytes bounds one encoded NDJSON record without its newline.
+const MaxStreamFrameBytes = 1 << 20
+
 type SecurityOptions struct {
 	Profile             string `json:"profile,omitempty" enums:"compatible,restricted"`
 	Network             string `json:"network,omitempty" enums:"default,none"`

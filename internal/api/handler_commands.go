@@ -11,6 +11,7 @@ import (
 // execCommand handles POST /v1/sandboxes/:id/cmd.
 // @Summary      Execute a command
 // @Description  Execute a command asynchronously inside the sandbox. Returns a command ID immediately. Use ?wait=true to stream ND-JSON until completion.
+// @Description  Command metadata must fit a 1 MiB encoded wait record including terminal fields, even for detached execution.
 // @Tags         commands
 // @Accept       json
 // @Produce      json

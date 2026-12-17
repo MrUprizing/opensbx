@@ -38,6 +38,16 @@ func TestRunPreservesGuestArgumentsAndRequiresFinalStatus(t *testing.T) {
 	}
 }
 
+func TestGroupedFlagsCannotConsumeGuestSeparator(t *testing.T) {
+	for _, invocation := range []string{"exec id -de", "command exec id -qde", "run local -ie", "sandbox run local -ite"} {
+		var out bytes.Buffer
+		args := append(strings.Fields(invocation), "--", "--help")
+		err := Run(t.Context(), args, nil, &out, io.Discard)
+		require.ErrorContains(t, err, "--env requires a value before --", invocation)
+		require.Empty(t, out.String())
+	}
+}
+
 func TestInvalidRunAndInteractiveFlagsFailBeforeDispatch(t *testing.T) {
 	path := writeTemplate(t, "version: 1\nimage: local\nsecurity: {read_only: true}\n")
 	for _, args := range [][]string{

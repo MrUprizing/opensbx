@@ -126,6 +126,37 @@ func TestDeleteImage_MissingCatalogReferenceWithForceIsIdempotent(t *testing.T) 
 
 // ── Inspect Image Tests ─────────────────────────────────────────────────────
 
+func TestImageRoutesPreserveReferences(t *testing.T) {
+	r := newRouter(&stub{listImages: func() ([]models.ImageSummary, error) { return nil, nil }})
+	assert.Equal(t, 200, do(r, "GET", "/v1/images/", nil).Code)
+	assert.Equal(t, 404, do(r, "DELETE", "/v1/images/?force=true", nil).Code)
+	for path, want := range map[string]string{
+		"team/nginx:latest":                  "team/nginx:latest",
+		"team%2Fnginx:latest":                "team/nginx:latest",
+		"localhost:5000/org/project/app:dev": "localhost:5000/org/project/app:dev",
+		"team%252Fnginx":                     "team%2Fnginx",
+	} {
+		t.Run(path, func(t *testing.T) {
+			var inspected, deleted string
+			r := newRouter(&stub{
+				inspectImage: func(ref string) (models.ImageDetail, error) {
+					inspected = ref
+					return models.ImageDetail{}, nil
+				},
+				removeImage: func(ref string, force bool) error {
+					assert.True(t, force)
+					deleted = ref
+					return nil
+				},
+			})
+			assert.Equal(t, 200, do(r, "GET", "/v1/images/"+path, nil).Code)
+			assert.Equal(t, 204, do(r, "DELETE", "/v1/images/"+path+"?force=true", nil).Code)
+			assert.Equal(t, want, inspected)
+			assert.Equal(t, want, deleted)
+		})
+	}
+}
+
 func TestGetImage(t *testing.T) {
 	r := newRouter(&stub{
 		inspectImage: func(id string) (models.ImageDetail, error) {

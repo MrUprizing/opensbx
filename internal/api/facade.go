@@ -2,12 +2,14 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"math"
 	"opensbx/internal/sandbox"
 	"opensbx/models"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -158,6 +160,18 @@ func commandDTO(x sandbox.Command, err error) (models.CommandDetail, error) {
 	return models.CommandDetail{ID: string(x.ID), SandboxID: string(x.SandboxID), Name: x.Name, Args: x.Args, Cwd: x.Cwd, ExitCode: x.ExitCode, StartedAt: x.StartedAt, FinishedAt: x.FinishedAt}, err
 }
 func (f *facade) ExecCommand(ctx context.Context, id string, req models.ExecCommandRequest) (models.CommandDetail, error) {
+	// Wait echoes command metadata with JSON escaping. Reserve the longest
+	// runtime ID (20 hex-encoded bytes) and terminal fields before dispatch,
+	// even for detached commands that may be observed later.
+	terminal := models.CommandDetail{
+		ID: "cmd_" + strings.Repeat("0", 40), SandboxID: id,
+		Name: req.Command, Args: req.Args, Cwd: req.Cwd,
+		StartedAt: math.MaxInt64, FinishedAt: new(int64(math.MaxInt64)), ExitCode: new(255),
+	}
+	frame, err := json.Marshal(models.CommandResponse{Command: terminal})
+	if err != nil || len(frame) > models.MaxStreamFrameBytes {
+		return models.CommandDetail{}, fmt.Errorf("%w: encoded command status exceeds the 1 MiB wait record limit", sandbox.ErrInvalidInput)
+	}
 	return commandDTO(f.app.ExecCommand(ctx, sandbox.SandboxID(id), sandbox.ProcessRequest{Command: req.Command, Args: req.Args, Cwd: req.Cwd, Env: req.Env}))
 }
 func (f *facade) GetCommand(ctx context.Context, id, cmd string) (models.CommandDetail, error) {

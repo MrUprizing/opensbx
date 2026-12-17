@@ -588,7 +588,8 @@ paths:
       description: Unreference a managed image without deleting native images or pinned
         blobs. Force ignores a missing reference.
       parameters:
-      - description: Image ID or name:tag
+      - description: Image ID or OCI reference, including registry and repository
+          path
         in: path
         name: id
         required: true
@@ -618,7 +619,8 @@ paths:
       description: Returns a managed image with its canonical OCI root descriptor
         digest as ID.
       parameters:
-      - description: Image ID or name:tag
+      - description: Image ID or OCI reference, including registry and repository
+          path
         in: path
         name: id
         required: true
@@ -929,8 +931,9 @@ paths:
     post:
       consumes:
       - application/json
-      description: Execute a command asynchronously inside the sandbox. Returns a
-        command ID immediately. Use ?wait=true to stream ND-JSON until completion.
+      description: |-
+        Execute a command asynchronously inside the sandbox. Returns a command ID immediately. Use ?wait=true to stream ND-JSON until completion.
+        Command metadata must fit a 1 MiB encoded wait record including terminal fields, even for detached execution.
       parameters:
       - description: Sandbox ID
         in: path

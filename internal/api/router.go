@@ -60,7 +60,7 @@ func (h *Handler) RegisterRoutes(v1 *gin.RouterGroup) {
 
 	img := v1.Group("/images")
 	img.GET("", h.listImages)
-	img.GET("/:id", h.getImage)
+	img.GET("/*id", h.getImage)
 	img.POST("/pull", h.pullImage)
-	img.DELETE("/:id", h.deleteImage)
+	img.DELETE("/*id", h.deleteImage)
 }

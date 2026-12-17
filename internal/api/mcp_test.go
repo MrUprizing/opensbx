@@ -387,6 +387,22 @@ func TestMCPBackendFailuresAreToolErrorsNotSuccessfulPayloads(t *testing.T) {
 	}
 }
 
+func TestMCPRejectsOversizedWaitRecordBeforeDispatch(t *testing.T) {
+	d := &mcpDockerStub{}
+	session := newMCPTestSession(t, d)
+	arg := strings.Repeat("<", 87368)
+	result, err := session.CallTool(t.Context(), &mcp.CallToolParams{
+		Name:      "command_exec",
+		Arguments: map[string]any{"sandbox_id": "sb-1", "command": "echo", "args": []string{arg, arg}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !result.IsError || d.execSandboxID != "" || !strings.Contains(result.Content[0].(*mcp.TextContent).Text, "BAD_REQUEST") {
+		t.Fatal("oversized command metadata must be rejected before execution")
+	}
+}
+
 func TestMCPWaitFailuresDoNotReturnAnUnfinishedCommandAsSuccess(t *testing.T) {
 	for _, tool := range []string{"command_exec", "command_get"} {
 		t.Run(tool, func(t *testing.T) {
