@@ -61,6 +61,9 @@ func (h *harness) developerWorkflow(t *testing.T) {
 	require.NoError(t, err)
 	require.NotContains(t, states, expired, "TTL must remove the run before reporting completion")
 	data := bytes.Repeat([]byte{0, 0xff, 0x1b, 10, 13}, 300000)
+	require.Equal(t, "d t s r u g", string(cli(nil, "exec", id,
+		"-e", "dir=d", "-e", "token=t", "-e", "stat=s", "-e", "rest=r", "-e", "start=u", "-e", "gate=g",
+		"--", "sh", "-c", `printf '%s' "$dir $token $stat $rest $start $gate"`)))
 	require.True(t, bytes.Equal(data, cli(data, "exec", "-i", id, "--", "cat")))
 	require.Contains(t, string(cli(nil, "exec", "-t", id, "--", "sh", "-c", "test -t 1 && stty size")), "24 80")
 	src := filepath.Join(dir, "src")
