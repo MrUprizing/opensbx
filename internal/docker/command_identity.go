@@ -12,7 +12,6 @@ import (
 
 	"opensbx/internal/sandbox"
 
-	"github.com/moby/moby/api/pkg/stdcopy"
 	moby "github.com/moby/moby/client"
 )
 
@@ -185,7 +184,7 @@ func (c *Client) runIdentityHelper(ctx context.Context, sandboxID string, opts m
 	stopClose := context.AfterFunc(ctx, attached.Close)
 	defer stopClose()
 	var stdout, stderr helperBuffer
-	_, err = stdcopy.StdCopy(&stdout, &stderr, attached.Reader)
+	err = copyExecOutput(&stdout, &stderr, attached.Reader)
 	if ctx.Err() != nil {
 		return execResult{}, ctx.Err()
 	}

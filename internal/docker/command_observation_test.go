@@ -2,16 +2,20 @@ package docker
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
 
 	moby "github.com/moby/moby/client"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 	"opensbx/internal/runtimeio"
 	"opensbx/internal/sandbox"
 )
@@ -269,9 +273,112 @@ func TestMissingIdentityFailsWaitAndBothLogInterfaces(t *testing.T) {
 	require.ErrorIs(t, readErr, err)
 }
 
+type shortOutput struct{}
+
+func (shortOutput) Write(p []byte) (int, error) { return len(p) - 1, nil }
+
+func TestDockerFrameBoundaries(t *testing.T) {
+	frame := string(dockerOutputFrame(2, []byte("bravo")))
+	for _, length := range []int{1, 7, 8, 12} {
+		require.ErrorIs(t, copyExecOutput(io.Discard, io.Discard, strings.NewReader(frame[:length])), io.ErrUnexpectedEOF)
+	}
+	require.ErrorIs(t, copyExecOutput(io.Discard, shortOutput{}, strings.NewReader(frame)), io.ErrShortWrite)
+	require.ErrorContains(t, copyExecOutput(io.Discard, io.Discard, strings.NewReader(string(dockerOutputFrame(3, []byte("failure"))))), "daemon")
+	var out, stderr strings.Builder
+	payload := strings.Repeat("a", 65537)
+	frames := string(dockerOutputFrame(1, []byte(payload))) + frame
+	require.NoError(t, copyExecOutput(&out, &stderr, strings.NewReader(frames)))
+	require.Equal(t, payload, out.String())
+	require.Equal(t, "bravo", stderr.String())
+}
+
+func TestDockerOutputRequiresCompleteFrames(t *testing.T) {
+	for _, stage := range []string{"file", "session", "command", "probe"} {
+		t.Run(stage, func(t *testing.T) {
+			c, f := newOwnedFixture(t)
+			f.attachBody = string(dockerOutputFrame(1, []byte("alpha"))) + string(dockerOutputFrame(1, []byte("bravo"))[:10])
+			ctx := t.Context()
+			switch stage {
+			case "file":
+				data, err := c.ReadFile(ctx, f.containerID, "/file")
+				require.ErrorIs(t, err, io.ErrUnexpectedEOF)
+				require.Empty(t, data)
+			case "session":
+				_, err := c.Session(ctx, f.containerID, sandbox.ProcessRequest{Command: "cat"}, sandbox.Session{Out: io.Discard, Err: io.Discard})
+				require.ErrorIs(t, err, io.ErrUnexpectedEOF)
+			case "command":
+				f.containerEnv = []string{"PWD=/tmp"} // Direct exec without an identity preamble.
+				cmd, err := c.ExecCommand(ctx, f.containerID, runtimeio.ExecCommandRequest{Command: "true"})
+				require.NoError(t, err)
+				_, err = c.WaitCommand(ctx, f.containerID, cmd.ID)
+				require.ErrorIs(t, err, io.ErrUnexpectedEOF)
+				_, err = c.GetCommandLogs(ctx, f.containerID, cmd.ID)
+				require.ErrorIs(t, err, io.ErrUnexpectedEOF)
+				out, stderr, err := c.StreamCommandLogs(ctx, f.containerID, cmd.ID)
+				require.NoError(t, err)
+				defer out.Close()
+				defer stderr.Close()
+				_, err = io.ReadAll(out)
+				require.ErrorIs(t, err, io.ErrUnexpectedEOF)
+			case "probe":
+				f.handlers["POST /exec/exec-probe/start"] = f.serveExecAttach
+				_, err := c.ExecCommand(ctx, f.containerID, runtimeio.ExecCommandRequest{Command: "true"})
+				require.ErrorIs(t, err, io.ErrUnexpectedEOF)
+			}
+		})
+	}
+}
+
+func TestCommandWaitsForPublishedExit(t *testing.T) {
+	c, f := newOwnedFixture(t)
+	var inspections atomic.Int32
+	f.handlers["GET /exec/exec-1/json"] = func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = fmt.Fprintf(w, `{"ID":"exec-1","ContainerID":"container-1","Running":%t,"ExitCode":7}`, inspections.Add(1) == 1)
+	}
+	cmd, err := c.ExecCommand(t.Context(), f.containerID, runtimeio.ExecCommandRequest{Command: "true"})
+	require.NoError(t, err)
+	done, err := c.WaitCommand(t.Context(), f.containerID, cmd.ID)
+	require.NoError(t, err)
+	require.Equal(t, 7, *done.ExitCode)
+	require.NotNil(t, done.FinishedAt)
+	require.Equal(t, int32(2), inspections.Load())
+}
+
+func TestCommandResultRequiresDurableWrite(t *testing.T) {
+	for _, persistent := range []bool{false, true} {
+		t.Run(fmt.Sprintf("persistent=%t", persistent), func(t *testing.T) {
+			c, f := newOwnedFixture(t)
+			var writes atomic.Int32
+			failure := errors.New("command update failed")
+			require.NoError(t, f.db.Callback().Update().Before("gorm:update").Register("test:fail-finish", func(tx *gorm.DB) {
+				if tx.Statement.Table == "commands" && (writes.Add(1) == 1 || persistent) {
+					tx.AddError(failure)
+				}
+			}))
+			cmd, err := c.ExecCommand(t.Context(), f.containerID, runtimeio.ExecCommandRequest{Command: "true"})
+			require.NoError(t, err)
+			_, err = c.WaitCommand(t.Context(), f.containerID, cmd.ID)
+			if persistent {
+				require.ErrorIs(t, err, failure)
+				_, err = c.GetCommand(t.Context(), f.containerID, cmd.ID)
+				require.ErrorIs(t, err, failure)
+				_, err = c.ListCommands(t.Context(), f.containerID)
+				require.ErrorIs(t, err, failure)
+				return
+			}
+			require.NoError(t, err)
+			reopened := &Client{repo: c.repo}
+			detail, err := reopened.GetCommand(t.Context(), f.containerID, cmd.ID)
+			require.NoError(t, err)
+			require.Equal(t, new(0), detail.ExitCode)
+			require.NotNil(t, detail.FinishedAt)
+		})
+	}
+}
+
 func TestCommandStreamEOFDoesNotProveProcessExit(t *testing.T) {
 	c, f := newOwnedFixture(t)
-	f.handlers["GET /exec/exec-1/json"] = dockerJSON(`{"ID":"exec-1","Running":true}`)
+	f.handlers["GET /exec/exec-1/json"] = dockerJSON(`{"ID":"exec-1","ContainerID":"container-1","Running":true}`)
 	cmd, err := c.ExecCommand(t.Context(), f.containerID, runtimeio.ExecCommandRequest{Command: "sleep", Args: []string{"1"}})
 	require.NoError(t, err)
 	_, err = c.WaitCommand(t.Context(), f.containerID, cmd.ID)

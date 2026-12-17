@@ -315,6 +315,7 @@ func TestWaitRequiresMatchingConfirmedTerminalState(t *testing.T) {
 		wantErr    string
 	}{
 		{"valid terminal", `{"command":{"id":"cmd-1","sandbox_id":"sb-1","exit_code":7}}`, ""},
+		{"invalid exit", `{"command":{"id":"cmd-1","sandbox_id":"sb-1","exit_code":-1}}`, "unsupported exit code"},
 		{"eof without terminal", `{"command":{"id":"cmd-1","sandbox_id":"sb-1"}}`, "without a confirmed exit code"},
 		{"wrong command", `{"command":{"id":"other","sandbox_id":"sb-1","exit_code":0}}`, "mismatched command"},
 		{"wrong sandbox", `{"command":{"id":"cmd-1","sandbox_id":"other","exit_code":0}}`, "mismatched command"},

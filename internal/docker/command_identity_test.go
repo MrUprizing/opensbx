@@ -291,6 +291,9 @@ func TestDockerMalformedPayloadPreambleFailsClosedWithoutPayloadRetry(t *testing
 	if _, err := dc.KillCommand(context.Background(), "container-1", command.ID, 15); err == nil {
 		t.Fatal("malformed payload identity allowed a command signal")
 	}
+	fixture.mu.Lock()
+	trace.payloadRunning = false
+	fixture.mu.Unlock()
 	trace.finishOnce.Do(func() { close(trace.finishPayload) })
 	select {
 	case <-rc.done:

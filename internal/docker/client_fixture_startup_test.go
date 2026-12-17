@@ -191,18 +191,19 @@ func (f *dockerAPIFixture) serveExecInspect(w http.ResponseWriter, execID string
 		f.mu.Unlock()
 		_, _ = fmt.Fprintf(w, `{"ID":%q,"ContainerID":%q,"Running":false,"ExitCode":%d}`, execID, containerID, exitCode)
 	case "payload":
+		containerID := f.containerID
 		if trace == nil {
 			f.mu.Unlock()
-			_, _ = fmt.Fprintf(w, `{"ID":%q,"Running":false,"ExitCode":0}`, execID)
+			_, _ = fmt.Fprintf(w, `{"ID":%q,"ContainerID":%q,"Running":false,"ExitCode":0}`, execID, containerID)
 			return
 		}
 		running, started, pid, exitCode := trace.payloadRunning, trace.payloadWasStarted, trace.payloadPID, trace.payloadExitCode
 		trace.payloadInspectCalls++
 		f.mu.Unlock()
 		if !started || running {
-			_, _ = fmt.Fprintf(w, `{"ID":%q,"Running":%t,"Pid":%d,"ExitCode":null}`, execID, running, pid)
+			_, _ = fmt.Fprintf(w, `{"ID":%q,"ContainerID":%q,"Running":%t,"Pid":%d,"ExitCode":null}`, execID, containerID, running, pid)
 		} else {
-			_, _ = fmt.Fprintf(w, `{"ID":%q,"Running":false,"Pid":%d,"ExitCode":%d}`, execID, pid, exitCode)
+			_, _ = fmt.Fprintf(w, `{"ID":%q,"ContainerID":%q,"Running":false,"Pid":%d,"ExitCode":%d}`, execID, containerID, pid, exitCode)
 		}
 	default:
 		f.mu.Unlock()

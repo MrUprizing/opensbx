@@ -175,6 +175,7 @@ func TestSessionExitFailures(t *testing.T) {
 		setup      func(*dockerAPIFixture)
 	}{
 		{"inspect", "fixture error", func(f *dockerAPIFixture) { f.fail["GET /exec/exec-1/json"] = 500 }},
+		{"invalid exit", "invalid exit code", func(f *dockerAPIFixture) { f.directExecExitCode = -1 }},
 		{"identity", "different exec identity", func(f *dockerAPIFixture) { f.containerID = "another" }},
 		{"stream", "unrecognized stream", func(f *dockerAPIFixture) { f.attachBody = string(dockerOutputFrame(9, []byte("bad"))) }},
 	} {

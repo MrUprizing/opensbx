@@ -187,6 +187,19 @@ func TestWaitStreamCancellationStopsWaitingWithoutEmittingCompletion(t *testing.
 	assert.ErrorIs(t, decoder.Decode(&extra), io.EOF, "cancellation must not fabricate a completed command")
 }
 
+func TestWaitStreamDoesNotPublishStoredExitOnObservationFailure(t *testing.T) {
+	d := &stub{
+		getCommand: func(id, cmd string) (models.CommandDetail, error) {
+			return models.CommandDetail{ID: cmd, SandboxID: id, ExitCode: new(0)}, nil
+		},
+		waitCommand: func(string, string) (models.CommandDetail, error) {
+			return models.CommandDetail{}, io.ErrUnexpectedEOF
+		},
+	}
+	w := do(newRouter(d), http.MethodGet, "/v1/sandboxes/sb/cmd/cmd-1?wait=true", nil)
+	assert.Empty(t, w.Body.Bytes())
+}
+
 func TestWaitStreamBackendFailureLeavesOnlyInitialStateAtEOF(t *testing.T) {
 	d := &cancelableWaitStub{
 		stub: &stub{getCommand: func(sandboxID, commandID string) (models.CommandDetail, error) {

@@ -162,7 +162,7 @@ func TestDBCommandToDetail(t *testing.T) {
 	c := &Client{}
 	exitCode := 0
 	finishedAt := int64(999)
-	detail := c.dbCommandToDetail(database.Command{
+	detail, err := c.dbCommandToDetail(database.Command{
 		ID:         "cmd-1",
 		SandboxID:  "sb-1",
 		Name:       "echo",
@@ -172,6 +172,9 @@ func TestDBCommandToDetail(t *testing.T) {
 		StartedAt:  100,
 		FinishedAt: &finishedAt,
 	})
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	if detail.ID != "cmd-1" || detail.Name != "echo" || detail.SandboxID != "sb-1" {
 		t.Fatalf("detail mismatch: %+v", detail)

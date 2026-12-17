@@ -3,13 +3,56 @@ package docker
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"errors"
+	"fmt"
 	"io"
 	"time"
 
 	"github.com/moby/moby/api/pkg/stdcopy"
 	moby "github.com/moby/moby/client"
 )
+
+// Unlike stdcopy.StdCopy, accept EOF only between frames. Read in bounded
+// chunks so a frame length cannot dictate the size of an allocation.
+func copyExecOutput(stdout, stderr io.Writer, src io.Reader) error {
+	var header [8]byte
+	buf := make([]byte, 32<<10)
+	for {
+		if _, err := io.ReadFull(src, header[:]); err != nil {
+			if err == io.EOF {
+				return nil
+			}
+			return fmt.Errorf("read Docker frame header: %w", err)
+		}
+		var dst io.Writer
+		switch stdcopy.StdType(header[0]) {
+		case stdcopy.Stdin, stdcopy.Stdout:
+			dst = stdout
+		case stdcopy.Stderr:
+			dst = stderr
+		case stdcopy.Systemerr:
+			return errors.New("Docker daemon reported an error in the exec stream")
+		default:
+			return fmt.Errorf("unrecognized stream: %d", header[0])
+		}
+		for remaining := binary.BigEndian.Uint32(header[4:]); remaining > 0; {
+			chunk := buf[:min(remaining, uint32(len(buf)))]
+			if _, err := io.ReadFull(src, chunk); err != nil {
+				if err == io.EOF {
+					err = io.ErrUnexpectedEOF
+				}
+				return fmt.Errorf("read Docker frame payload: %w", err)
+			}
+			if n, err := dst.Write(chunk); err != nil {
+				return err
+			} else if n != len(chunk) {
+				return io.ErrShortWrite
+			}
+			remaining -= uint32(len(chunk))
+		}
+	}
+}
 
 // execResult holds the output from a synchronous exec (used internally for file operations).
 type execResult struct {
@@ -66,7 +109,7 @@ func (c *Client) execWithStdin(ctx context.Context, id string, cmd []string, std
 	}
 
 	var stdout, stderr synchronousBuffer
-	if _, err := stdcopy.StdCopy(&stdout, &stderr, attached.Reader); err != nil && err != io.EOF {
+	if err := copyExecOutput(&stdout, &stderr, attached.Reader); err != nil {
 		if ctx.Err() != nil {
 			return execResult{}, ctx.Err()
 		}

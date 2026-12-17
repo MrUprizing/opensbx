@@ -297,7 +297,7 @@ func TestDockerKillDoesNotSignalOrReportSuccessWhenPayloadAttachStartFails(t *te
 	if signalExecCreates != 0 {
 		t.Errorf("KillCommand dispatched %d native signal execs despite payload attach failure", signalExecCreates)
 	}
-	if waitErr != nil || finished.ExitCode == nil || *finished.ExitCode != -1 {
-		t.Errorf("failed payload command terminal status=%+v err=%v; want bounded nonzero attach failure", finished, waitErr)
+	if waitErr == nil || finished.ExitCode != nil || finished.FinishedAt != nil {
+		t.Errorf("failed payload command terminal status=%+v err=%v; want attach error without exit", finished, waitErr)
 	}
 }

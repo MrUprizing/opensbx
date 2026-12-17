@@ -3,6 +3,7 @@ package docker
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 
 	"opensbx/internal/database"
@@ -25,7 +26,7 @@ func (c *Client) GetCommand(ctx context.Context, sandboxID, cmdID string) (runti
 		return runtimeio.CommandDetail{}, sandbox.ErrCommandNotFound
 	}
 
-	return c.dbCommandToDetail(*dbCmd), nil
+	return c.dbCommandToDetail(*dbCmd)
 }
 
 // ListCommands returns all commands for a sandbox.
@@ -42,7 +43,11 @@ func (c *Client) ListCommands(ctx context.Context, sandboxID string) ([]runtimei
 
 	details := make([]runtimeio.CommandDetail, 0, len(dbCmds))
 	for _, cmd := range dbCmds {
-		details = append(details, c.dbCommandToDetail(cmd))
+		detail, err := c.dbCommandToDetail(cmd)
+		if err != nil {
+			return nil, err
+		}
+		details = append(details, detail)
 	}
 	return details, nil
 }
@@ -99,7 +104,11 @@ func (c *Client) WaitCommand(ctx context.Context, sandboxID, cmdID string) (runt
 	v, ok := c.commands.Load(cmdID)
 	if !ok {
 		// Already finished and cleaned up, or doesn't exist.
-		return c.GetCommand(ctx, sandboxID, cmdID)
+		detail, err := c.GetCommand(ctx, sandboxID, cmdID)
+		if err == nil && detail.ExitCode == nil {
+			return runtimeio.CommandDetail{}, errors.New("runtime: Docker command has no confirmed exit and is no longer observed")
+		}
+		return detail, err
 	}
 
 	rc := v.(*runningCommand)
@@ -122,13 +131,22 @@ func (c *Client) WaitCommand(ctx context.Context, sandboxID, cmdID string) (runt
 }
 
 // dbCommandToDetail reconstructs an adapter-local command record.
-func (c *Client) dbCommandToDetail(cmd database.Command) runtimeio.CommandDetail {
+func (c *Client) dbCommandToDetail(cmd database.Command) (runtimeio.CommandDetail, error) {
+	if v, ok := c.commands.Load(cmd.ID); ok {
+		rc := v.(*runningCommand)
+		rc.mu.Lock()
+		err := rc.persistErr
+		rc.mu.Unlock()
+		if err != nil {
+			return runtimeio.CommandDetail{}, err
+		}
+	}
 	var args []string
 	if cmd.Args != "" {
 		json.Unmarshal([]byte(cmd.Args), &args)
 	}
 
-	detail := runtimeio.CommandDetail{
+	return runtimeio.CommandDetail{
 		ID:         cmd.ID,
 		Name:       cmd.Name,
 		Args:       args,
@@ -137,18 +155,5 @@ func (c *Client) dbCommandToDetail(cmd database.Command) runtimeio.CommandDetail
 		ExitCode:   cmd.ExitCode,
 		StartedAt:  cmd.StartedAt,
 		FinishedAt: cmd.FinishedAt,
-	}
-
-	// If the command is still running in memory, check live state.
-	if v, ok := c.commands.Load(cmd.ID); ok {
-		rc := v.(*runningCommand)
-		rc.mu.Lock()
-		if rc.finished {
-			ec := rc.exitCode
-			detail.ExitCode = &ec
-		}
-		rc.mu.Unlock()
-	}
-
-	return detail
+	}, nil
 }

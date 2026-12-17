@@ -17,7 +17,6 @@ import (
 	"opensbx/internal/runtimeio"
 	"opensbx/internal/sandbox"
 
-	"github.com/moby/moby/api/pkg/stdcopy"
 	moby "github.com/moby/moby/client"
 )
 
@@ -41,6 +40,7 @@ type runningCommand struct {
 	guestStart    uint64
 	identityErr   error
 	streamErr     error
+	persistErr    error
 }
 
 func (c *Client) clearCommands(id string) {
@@ -198,12 +198,10 @@ func (c *Client) ExecCommand(ctx context.Context, sandboxID string, req runtimei
 			log.Printf("exec attach %s: %v", cmdID, err)
 			rc.mu.Lock()
 			rc.startErr = err
-			rc.exitCode = -1
-			rc.finished = true
+			rc.streamErr = fmt.Errorf("runtime: Docker exec attach failed: %w", err)
 			rc.mu.Unlock()
 			rc.publishIdentity(0, 0, err)
 			close(rc.attached)
-			c.repo.UpdateCommandFinished(cmdID, -1, time.Now().UnixMilli())
 			return
 		}
 		defer attached.Close()
@@ -218,7 +216,7 @@ func (c *Client) ExecCommand(ctx context.Context, sandboxID string, req runtimei
 			identityFilter = &identityStderr{rc: rc, nonce: cmdID}
 			stderrWriter = identityFilter
 		}
-		_, streamErr := stdcopy.StdCopy(stdoutBuf, stderrWriter, attached.Reader)
+		streamErr := copyExecOutput(stdoutBuf, stderrWriter, attached.Reader)
 		if identityFilter != nil {
 			streamErr = identityFilter.finish(streamErr)
 		}
@@ -234,29 +232,22 @@ func (c *Client) ExecCommand(ctx context.Context, sandboxID string, req runtimei
 			stderrBuf.closeWithError(streamErr)
 		}
 
-		// Get exit code.
-		exitCode := -1
-		inspectCtx, cancelInspect := context.WithTimeout(context.Background(), 10*time.Second)
-		inspect, err := c.cli.ExecInspect(inspectCtx, execCfg.ID, moby.ExecInspectOptions{})
-		cancelInspect()
-		confirmed := err == nil && !inspect.Running
-		if confirmed {
-			exitCode = inspect.ExitCode
-		}
-		if !confirmed && streamErr == nil {
-			streamErr = errors.New("runtime: Docker command observation ended without confirmed termination")
+		// A failed stream and a confirmed process exit can coexist. Record the
+		// latter without suppressing the observation error for readers.
+		exitCode, inspectErr := c.waitExecExit(execCtx, sandboxID, execCfg.ID)
+		var persistErr error
+		if inspectErr == nil {
+			persistErr = c.persistCommandExit(cmdID, exitCode)
+		} else if streamErr == nil {
+			streamErr = fmt.Errorf("runtime: Docker command observation ended without confirmed termination: %w", inspectErr)
 		}
 
-		finishedAt := time.Now().UnixMilli()
 		rc.mu.Lock()
 		rc.exitCode = exitCode
-		rc.finished = confirmed
+		rc.finished = inspectErr == nil
 		rc.streamErr = streamErr
+		rc.persistErr = persistErr
 		rc.mu.Unlock()
-
-		if confirmed {
-			c.repo.UpdateCommandFinished(cmdID, exitCode, finishedAt)
-		}
 	}()
 
 	return runtimeio.CommandDetail{
@@ -267,4 +258,18 @@ func (c *Client) ExecCommand(ctx context.Context, sandboxID string, req runtimei
 		SandboxID: sandboxID,
 		StartedAt: now,
 	}, nil
+}
+
+func (c *Client) persistCommandExit(id string, code int) error {
+	at := time.Now().UnixMilli()
+	if err := c.repo.UpdateCommandFinished(id, code, at); err == nil {
+		return nil
+	}
+	// Retry only the idempotent metadata write with the same timestamp.
+	time.Sleep(20 * time.Millisecond)
+	if err := c.repo.UpdateCommandFinished(id, code, at); err != nil {
+		log.Printf("persist Docker command %s result: %v", id, err)
+		return fmt.Errorf("runtime: failed to persist Docker command result: %w", err)
+	}
+	return nil
 }

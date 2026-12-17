@@ -8,7 +8,6 @@ import (
 	"slices"
 	"time"
 
-	"github.com/moby/moby/api/pkg/stdcopy"
 	moby "github.com/moby/moby/client"
 	"opensbx/internal/sandbox"
 )
@@ -119,7 +118,7 @@ func (c *Client) Session(ctx context.Context, id string, req sandbox.ProcessRequ
 	if opts.TTY {
 		_, err = io.Copy(session.Out, conn.Reader)
 	} else {
-		_, err = stdcopy.StdCopy(session.Out, session.Err, conn.Reader)
+		err = copyExecOutput(session.Out, session.Err, conn.Reader)
 	}
 	if ctx.Err() != nil {
 		return 0, context.Cause(ctx)
@@ -127,7 +126,11 @@ func (c *Client) Session(ctx context.Context, id string, req sandbox.ProcessRequ
 	if err != nil {
 		return 0, err
 	}
-	// The attach socket can close just before the engine publishes exit.
+	return c.waitExecExit(ctx, id, execID)
+}
+
+// The attach socket can close just before the engine publishes exit.
+func (c *Client) waitExecExit(ctx context.Context, id, execID string) (int, error) {
 	wait, end := context.WithTimeout(ctx, 5*time.Second)
 	defer end()
 	for {
@@ -139,6 +142,9 @@ func (c *Client) Session(ctx context.Context, id string, req sandbox.ProcessRequ
 			return 0, errors.New("runtime: Docker returned a different exec identity")
 		}
 		if !status.Running {
+			if status.ExitCode < 0 || status.ExitCode > 255 {
+				return 0, errors.New("runtime: Docker returned an invalid exit code")
+			}
 			return status.ExitCode, nil
 		}
 		select {

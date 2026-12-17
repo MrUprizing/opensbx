@@ -96,6 +96,8 @@ func (h *Handler) streamLogs(c *gin.Context, sandboxID, cmdID string) {
 					message := streamType + " log source read failed"
 					if errors.Is(err, sandbox.ErrLogTruncated) {
 						message = streamType + " logs truncated: retained output was overwritten; full history is unavailable"
+					} else if errors.Is(err, io.ErrUnexpectedEOF) {
+						message = streamType + " logs truncated: incomplete source stream"
 					}
 					send("error", message)
 				}
@@ -142,7 +144,13 @@ func (h *Handler) streamWait(c *gin.Context, sandboxID, cmdID string) {
 	if err != nil {
 		return
 	}
-	enc.Encode(models.CommandResponse{Command: cmd})
+	// A stored exit alone does not certify that the observer succeeded.
+	// Clients accept the first terminal record, so only Wait may emit it.
+	if cmd.ExitCode == nil {
+		if err := enc.Encode(models.CommandResponse{Command: cmd}); err != nil {
+			return
+		}
+	}
 	if flusher != nil {
 		flusher.Flush()
 	}

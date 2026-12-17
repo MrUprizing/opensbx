@@ -263,6 +263,9 @@ func (c *Client) Wait(ctx context.Context, sandboxID, commandID string) (models.
 			return item.Command, errors.New("wait stream returned a mismatched command")
 		}
 		if item.Command.ExitCode != nil {
+			if code := *item.Command.ExitCode; code < 0 || code > 255 {
+				return models.CommandDetail{}, fmt.Errorf("command %s: guest returned unsupported exit code %d", commandID, code)
+			}
 			return item.Command, nil
 		}
 	}

@@ -39,6 +39,12 @@ func TestDockerClientStatsAndCommandPersistence(t *testing.T) {
 	if err != nil || len(commands) != 1 || commands[0].ID != "cmd-1" {
 		t.Fatalf("ListCommands() = %+v, %v", commands, err)
 	}
+	if _, err := dc.WaitCommand(ctx, "container-1", "cmd-1"); err == nil {
+		t.Fatal("wait without an observer or a persisted exit should fail")
+	}
+	if err := dc.repo.UpdateCommandFinished("cmd-1", 0, 2); err != nil {
+		t.Fatal(err)
+	}
 	finished, err := dc.WaitCommand(ctx, "container-1", "cmd-1")
 	if err != nil || finished.Name != "echo" {
 		t.Fatalf("WaitCommand() for already completed record = %+v, %v", finished, err)
@@ -198,8 +204,12 @@ func TestDockerClientStatsAndExecErrorBranches(t *testing.T) {
 		t.Fatalf("ExecCommand() should return a command even if attach fails asynchronously: %v", err)
 	}
 	finished, err := dc.WaitCommand(ctx, "container-1", command.ID)
-	if err != nil || finished.ExitCode == nil || *finished.ExitCode != -1 {
+	if err == nil || finished.ExitCode != nil || finished.FinishedAt != nil {
 		t.Fatalf("WaitCommand() after attach failure = %+v, %v", finished, err)
+	}
+	row, err := dc.repo.FindCommandByID(command.ID)
+	if err != nil || row == nil || row.ExitCode != nil || row.FinishedAt != nil {
+		t.Fatalf("attach failure persisted a terminal result: %+v, %v", row, err)
 	}
 	if err := dc.WriteFile(ctx, "container-1", "/x", "y"); err == nil {
 		t.Fatal("WriteFile() should return exec-create failures")
