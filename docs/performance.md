@@ -78,6 +78,57 @@ live JSON report; avoid race instrumentation when collecting timing data.
   durability, contention or cold-disk measurements. File mode benefits from
   SQLite/OS caches; memory mode excludes persistent-storage costs.
 
+### SQLite at larger sizes
+
+`BenchmarkSQLiteScale` uses temporary files with 1,000 or 100,000 sandbox
+rows and the same number of commands belonging to the first sandbox. The
+short CI lookup benchmark always hits the first key. The scale benchmark
+also measures the last key, a miss, a name lookup and a complete native
+history. Run each workload separately so the full history uses fewer iterations:
+
+```sh
+go test ./internal/database -run '^$' -bench '^BenchmarkSQLiteScale$/./^(native-|name-)' -benchmem -benchtime=100x -count=3
+go test ./internal/database -run '^$' -bench '^BenchmarkSQLiteScale$/./^history$' -benchmem -benchtime=3x -count=3
+go test ./internal/database -run '^$' -bench '^BenchmarkSQLiteScale$/./^history-page$' -benchmem -benchtime=500x -count=3
+go test ./internal/database -run '^$' -bench '^BenchmarkSQLiteScale$/./^mixed-' -benchmem -benchtime=4096x -count=3
+```
+
+The mixed workload uses the last 16 native IDs, one per worker, with 75%
+lookups and 25% deadline updates. `p95-us` and `p99-us` include connection
+waits. The `mixed-wal` case switches only the benchmark file to WAL. The
+daemon keeps one connection and preserves the database's journal mode.
+
+On Apple M5, darwin/arm64, Go 1.26.12 (2026-12-22), medians of three local
+runs without race instrumentation:
+
+| Mixed workload, 4,096 operations | µs/op | p95 ms | p99 ms | Errors |
+| --- | ---: | ---: | ---: | ---: |
+| 1,000 rows, default | 85.2 | 3.85 | 5.80 | 0 |
+| 100,000 rows, default | 82.8 | 3.72 | 5.77 | 0 |
+| 100,000 rows, WAL | 38.9 | 1.74 | 2.70 | 0 |
+
+With the same fixture on `16f01f1` and the indexed schema, the first native
+key lost its early-exit advantage. The last key and misses improved most:
+
+| 100,000 sandboxes, 100 lookups per run | Before | After |
+| --- | ---: | ---: |
+| First native ID | 20.1 µs | 25.0 µs |
+| Last native ID | 11.60 ms | 24.4 µs |
+| Missing native ID | 11.30 ms | 21.2 µs |
+| Last name | 7.71 ms | 18.1 µs |
+
+Reading 100,000 commands fell from 1.68 s to 134 ms and from 799 MB to
+89 MB allocated per operation, with three iterations per run.
+The native view now resolves the owner once and reads ordered commands
+through `(sandbox_id, started_at, id)`. A fallback from a missing native ID to
+a stored public key can require one additional lookup. The full response
+still grows with history size. The `history-page` benchmark seeks directly
+to the last 100 records and returns 50. Over 500 iterations per run it took
+119 µs at 1,000 rows and 115 µs at 100,000 rows, allocating about 48 kB
+per page at both sizes.
+These measurements cover the repository only; they exclude runtime calls,
+transport, JSON response encoding and initial index creation.
+
 ## Lifecycle contention
 
 ```sh

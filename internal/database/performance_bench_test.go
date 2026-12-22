@@ -3,53 +3,146 @@ package database
 import (
 	"fmt"
 	"path/filepath"
+	"slices"
 	"sync"
 	"testing"
 	"time"
+
+	"opensbx/internal/sandbox"
 )
 
 func BenchmarkSQLiteMixed(b *testing.B) {
 	for _, workers := range []int{1, 4, 8, 16} {
 		b.Run(fmt.Sprintf("workers=%d", workers), func(b *testing.B) {
-			db := New(filepath.Join(b.TempDir(), "mixed.db"))
-			pool, err := db.DB()
-			if err != nil {
-				b.Fatal(err)
-			}
-			b.Cleanup(func() { _ = pool.Close() })
-			repo := NewRepository(db)
-			var wg sync.WaitGroup
-			start := make(chan struct{})
-			errs := make([]int, workers)
+			repo := openBenchmarkRepository(b, filepath.Join(b.TempDir(), "mixed.db"))
+			ids := make([]string, workers)
 			for i := range workers {
 				id := fmt.Sprintf("sandbox-%d", i)
+				ids[i] = id
 				if err := repo.CreateOwnership(Sandbox{ID: id, Name: id}); err != nil {
 					b.Fatal(err)
 				}
-				wg.Go(func() {
-					<-start
-					for j := i; j < b.N; j += workers {
-						if (j/workers+i)%4 == 0 {
-							at := time.Now().Add(time.Hour)
-							if err := repo.SetDeadline(id, "docker", &at); err != nil {
-								errs[i]++
-							}
-						} else if row, err := repo.FindByID(id); err != nil || row == nil {
-							errs[i]++
+			}
+			benchmarkMixed(b, repo, ids)
+		})
+	}
+}
+
+func benchmarkMixed(b *testing.B, repo *Repository, ids []string) {
+	pool, err := repo.db.DB()
+	if err != nil {
+		b.Fatal(err)
+	}
+	before := pool.Stats().WaitDuration
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	samples := make([]time.Duration, b.N)
+	errs := make([]int, len(ids))
+	for i, id := range ids {
+		wg.Go(func() {
+			<-start
+			for j := i; j < b.N; j += len(ids) {
+				t := time.Now()
+				if (j/len(ids)+i)%4 == 0 {
+					at := t.Add(time.Hour)
+					if err := repo.SetDeadline(id, "docker", &at); err != nil {
+						errs[i]++
+					}
+				} else if row, err := repo.FindByID(id); err != nil || row == nil || row.ID != id {
+					errs[i]++
+				}
+				samples[j] = time.Since(t)
+			}
+		})
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	close(start)
+	wg.Wait()
+	b.StopTimer()
+	var failures int
+	for _, n := range errs {
+		failures += n
+	}
+	slices.Sort(samples)
+	b.ReportMetric(float64(samples[(95*b.N-1)/100].Microseconds()), "p95-us")
+	b.ReportMetric(float64(samples[(99*b.N-1)/100].Microseconds()), "p99-us")
+	b.ReportMetric(float64(failures)/float64(b.N), "errors/op")
+	b.ReportMetric((pool.Stats().WaitDuration-before).Seconds()*1e6/float64(b.N), "pool-wait-us/op")
+}
+
+// Keep large file fixtures and journal comparisons out of the short CI suite.
+func BenchmarkSQLiteScale(b *testing.B) {
+	for _, size := range []int{1000, 100000} {
+		b.Run(fmt.Sprintf("records=%d", size), func(b *testing.B) {
+			repo := openBenchmarkRepository(b, filepath.Join(b.TempDir(), "scale.db")).NativeView()
+			db := repo.db
+			// Bulk seed outside the measurements, with sortable public IDs.
+			const series = `WITH RECURSIVE seq(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM seq WHERE i+1 < ?) `
+			if err := db.Exec(series+`INSERT INTO sandboxes (id, native_id, name, runtime_kind, image)
+				SELECT printf('public-%06d', i), printf('native-%06d', i), printf('sandbox-%06d', i),
+				'docker', 'node:25-alpine' FROM seq`, size).Error; err != nil {
+				b.Fatal(err)
+			}
+			if err := db.Exec(series+`INSERT INTO commands (id, sandbox_id, name, args, started_at)
+				SELECT printf('cmd-%06d', i), 'public-000000', 'node', '[]', i FROM seq`, size).Error; err != nil {
+				b.Fatal(err)
+			}
+			last := fmt.Sprintf("native-%06d", size-1)
+			for _, tc := range []struct {
+				label, key, want string
+				find             func(string) (*Sandbox, error)
+			}{
+				{"native-first", "native-000000", "native-000000", repo.FindByID},
+				{"native-last", last, last, repo.FindByID},
+				{"native-miss", "missing", "", repo.FindByID},
+				{"name-last", fmt.Sprintf("sandbox-%06d", size-1), last, repo.FindByName},
+			} {
+				b.Run(tc.label, func(b *testing.B) {
+					b.ReportAllocs()
+					for b.Loop() {
+						row, err := tc.find(tc.key)
+						if err != nil || (row == nil) != (tc.want == "") || row != nil && row.ID != tc.want {
+							b.Fatalf("lookup %s: row=%+v err=%v", tc.key, row, err)
 						}
 					}
 				})
 			}
-			b.ResetTimer()
-			close(start)
-			wg.Wait()
-			b.StopTimer()
-			var failures int
-			for _, n := range errs {
-				failures += n
+			b.Run("history", func(b *testing.B) {
+				b.ReportAllocs()
+				for b.Loop() {
+					rows, err := repo.FindCommandsBySandbox("native-000000")
+					if err != nil || len(rows) != size || rows[size-1].SandboxID != "native-000000" {
+						b.Fatalf("history: rows=%d err=%v", len(rows), err)
+					}
+				}
+			})
+			b.Run("history-page", func(b *testing.B) {
+				// Seek near the end without reading the preceding pages.
+				at := size - 101
+				page := &sandbox.CommandPage{Limit: 50, After: &sandbox.CommandCursor{
+					StartedAt: int64(at), ID: sandbox.CommandID(fmt.Sprintf("cmd-%06d", at)),
+				}}
+				b.ReportAllocs()
+				for b.Loop() {
+					rows, next, err := repo.FindCommandPage("native-000000", page)
+					if err != nil || len(rows) != 50 || rows[0].StartedAt != int64(at+1) || next == nil || next.ID != sandbox.CommandID(rows[49].ID) {
+						b.Fatalf("history page: rows=%d next=%v err=%v", len(rows), next, err)
+					}
+				}
+			})
+			ids := make([]string, 16)
+			for i := range ids {
+				ids[i] = fmt.Sprintf("native-%06d", size-1-i)
 			}
-			b.ReportMetric(float64(failures)/float64(b.N), "errors/op")
-			b.ReportMetric(pool.Stats().WaitDuration.Seconds()*1e6/float64(b.N), "pool-wait-us/op")
+			b.Run("mixed-default", func(b *testing.B) { benchmarkMixed(b, repo, ids) })
+			b.Run("mixed-wal", func(b *testing.B) {
+				var mode string
+				if err := db.Raw("PRAGMA journal_mode=WAL").Scan(&mode).Error; err != nil || mode != "wal" {
+					b.Fatalf("journal_mode=%q err=%v", mode, err)
+				}
+				benchmarkMixed(b, repo, ids)
+			})
 		})
 	}
 }
@@ -117,20 +210,7 @@ func newPerformanceRepository(b *testing.B, mode string, size int) *Repository {
 	if mode == "file" {
 		path = filepath.Join(b.TempDir(), "repository.db")
 	}
-	db := New(path)
-	sqlDB, err := db.DB()
-	if err != nil {
-		b.Fatal(err)
-	}
-	// One connection keeps the in-memory SQLite database stable across GORM calls.
-	sqlDB.SetMaxOpenConns(1)
-	closeDB := func() {
-		if err := sqlDB.Close(); err != nil {
-			b.Errorf("close benchmark SQLite database: %v", err)
-		}
-	}
-	b.Cleanup(closeDB)
-	repo := NewRepository(db)
+	repo := openBenchmarkRepository(b, path)
 	for i := 0; i < size; i++ {
 		publicID := fmt.Sprintf("public-%06d", i)
 		nativeID := fmt.Sprintf("native-%06d", i)
@@ -143,6 +223,21 @@ func newPerformanceRepository(b *testing.B, mode string, size int) *Repository {
 			b.Fatalf("seed command %d: %v", i, err)
 		}
 	}
+	return repo
+}
+
+func openBenchmarkRepository(b *testing.B, path string) *Repository {
+	b.Helper()
+	repo := NewRepository(New(path))
+	pool, err := repo.db.DB()
+	if err != nil {
+		b.Fatal(err)
+	}
+	b.Cleanup(func() {
+		if err := pool.Close(); err != nil {
+			b.Errorf("close benchmark SQLite database: %v", err)
+		}
+	})
 	return repo
 }
 

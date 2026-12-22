@@ -37,7 +37,14 @@ func Open(path string) (*gorm.DB, error) {
 		_ = pool.Close()
 		return nil, fmt.Errorf("database: set busy timeout: %w", err)
 	}
-	if err := db.AutoMigrate(&Sandbox{}, &Command{}, &Operation{}, &Snapshot{}, &WarmHistory{}); err != nil {
+	err = db.AutoMigrate(&Sandbox{}, &Command{}, &Operation{}, &Snapshot{}, &WarmHistory{})
+	if err == nil {
+		// The new history index also covers sandbox-only reads and deletes.
+		// Retire prefix indexes only after their replacement is in place.
+		err = db.Exec(`DROP INDEX IF EXISTS idx_commands_sandbox_id;
+			DROP INDEX IF EXISTS idx_commands_sandbox_started`).Error
+	}
+	if err != nil {
 		_ = pool.Close()
 		return nil, fmt.Errorf("database: migrate %s: %w", path, err)
 	}

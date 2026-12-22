@@ -184,7 +184,7 @@ func TestSessionRejectsInvalidAttachment(t *testing.T) {
 		{"foreign", func(f *dockerAPIFixture) { f.containerLabels = nil }, sandbox.ErrNotFound},
 		{"missing", func(f *dockerAPIFixture) { f.fail["GET /containers/container-1/json"] = 404 }, sandbox.ErrNotFound},
 		{"exec disappeared", func(f *dockerAPIFixture) { f.fail["POST /containers/container-1/exec"] = 404 }, sandbox.ErrNotFound},
-		{"owner read", func(f *dockerAPIFixture) { f.failSandboxQuery(3) }, errFixtureQuery},
+		{"owner read", func(f *dockerAPIFixture) { f.failSandboxQuery(2) }, errFixtureQuery},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c, f := newOwnedFixture(t)

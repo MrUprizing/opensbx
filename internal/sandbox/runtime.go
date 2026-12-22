@@ -85,6 +85,24 @@ type Command struct {
 	StartedAt  int64
 	FinishedAt *int64
 }
+
+// CommandCursor is an exclusive position in one sandbox's chronological history.
+type CommandCursor struct {
+	StartedAt int64
+	ID        CommandID
+}
+
+// A nil page requests the complete history for legacy clients.
+type CommandPage struct {
+	Limit int
+	After *CommandCursor
+}
+
+const (
+	DefaultCommandPageSize = 50
+	MaxCommandPageSize     = 200
+)
+
 type Logs struct {
 	Stdout, Stderr string
 	ExitCode       *int

@@ -31,12 +31,16 @@ func (r *Repository) FindOperation(id string) (*Operation, error) {
 }
 
 func (r *Repository) Pending(runtime, native string) (*Operation, error) {
-	// Binding a create response can itself fail. Match its public identity or
-	// attempt token too, so a later mutation cannot bypass that older intent.
 	owner, err := r.FindByNativeID(native)
 	if err != nil {
 		return nil, err
 	}
+	return r.pendingForOwner(runtime, native, owner)
+}
+
+// Binding a create response can itself fail. Match its public identity or
+// attempt token too, so a later mutation cannot bypass that older intent.
+func (r *Repository) pendingForOwner(runtime, native string, owner *Sandbox) (*Operation, error) {
 	query := r.db.Where("runtime_kind = ?", runtime)
 	if owner == nil {
 		query = query.Where("native_id = ?", native)
@@ -44,7 +48,7 @@ func (r *Repository) Pending(runtime, native string) (*Operation, error) {
 		query = query.Where("(native_id = ? OR public_id = ? OR (token <> '' AND token = ?))", native, owner.ID, owner.AttemptToken)
 	}
 	var op Operation
-	err = query.First(&op).Error
+	err := query.First(&op).Error
 	if err == gorm.ErrRecordNotFound {
 		return nil, nil
 	}
@@ -59,7 +63,7 @@ func (r *Repository) RequireIdle(runtime, native string) error {
 	if row == nil || (row.RuntimeKind != "" && row.RuntimeKind != runtime) {
 		return sandbox.ErrNotFound
 	}
-	op, err := r.Pending(runtime, native)
+	op, err := r.pendingForOwner(runtime, native, row)
 	if err != nil {
 		return err
 	}
@@ -154,7 +158,7 @@ func (r *Repository) BeginOperation(runtime, native, kind string, deadline *time
 		if row.Ephemeral && kind != "delete" {
 			return fmt.Errorf("%w: cannot change the lifecycle of an ephemeral run", sandbox.ErrInvalidInput)
 		}
-		pending, err := repo.Pending(runtime, native)
+		pending, err := repo.pendingForOwner(runtime, native, row)
 		if err != nil {
 			return err
 		}
@@ -287,7 +291,7 @@ func (r *Repository) SetDeadline(id, runtime string, deadline *time.Time) error 
 		if row.Ephemeral {
 			return fmt.Errorf("%w: cannot renew an ephemeral run", sandbox.ErrInvalidInput)
 		}
-		op, err := repo.Pending(runtime, id)
+		op, err := repo.pendingForOwner(runtime, id, row)
 		if err != nil {
 			return err
 		}
