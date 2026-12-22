@@ -3,8 +3,10 @@ package service
 import (
 	"context"
 	"testing"
+	"time"
 
 	"opensbx/internal/sandbox"
+	"opensbx/internal/testsupport"
 
 	"github.com/stretchr/testify/require"
 )
@@ -28,6 +30,40 @@ func TestWarmStartupFailuresLeaveServiceUnavailable(t *testing.T) {
 	require.ErrorIs(t, s.RemoveWarm(ctx, warmRef), sandbox.ErrUnsupported)
 	_, _, err = s.WarmHistory(ctx, "ls")
 	require.ErrorIs(t, err, sandbox.ErrUnsupported)
+}
+
+func TestVMWarmReplaySkipsStaleImagesInRecencyOrder(t *testing.T) {
+	for _, runtime := range []string{"container", "firecracker"} {
+		t.Run(runtime, func(t *testing.T) {
+			ctx := t.Context()
+			s, _ := warmFixture(t, false, false)
+			s.warm.stop()
+			s.caps.Runtime = runtime
+			stop, err := s.startWarming(ctx, true, func() bool { return true })
+			require.NoError(t, err)
+			t.Cleanup(stop)
+			archive, platform := testsupport.OCIArchive(t)
+			for _, ref := range []string{"retagged:local", "removed:local"} {
+				require.NoError(t, s.images.Import(ctx, archive, ref, platform))
+			}
+			for _, ref := range []string{warmRef, "retagged:local", "removed:local"} {
+				_, err := s.Create(ctx, createOptions(ref))
+				require.NoError(t, err)
+			}
+			stop()
+			require.NoError(t, s.images.Remove(ctx, "removed:local", false))
+			replacement, _ := testsupport.OCIArchive(t)
+			require.NoError(t, s.images.Import(ctx, replacement, "retagged:local", platform))
+
+			stop, err = s.startWarming(ctx, true, func() bool { return false })
+			require.NoError(t, err)
+			t.Cleanup(stop)
+			require.Eventually(t, func() bool {
+				items := s.ListWarm()
+				return len(items) == 1 && items[0].Image == warmRef && items[0].Ready == 1
+			}, 5*time.Second, 10*time.Millisecond)
+		})
+	}
 }
 
 func TestWarmHistoryChangesAreDurableAndIsolatedFromCallers(t *testing.T) {

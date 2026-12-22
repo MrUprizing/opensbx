@@ -35,7 +35,7 @@ func TestBackgroundStartWithExhaustedDescriptors(t *testing.T) {
 	limited := original
 	limited.Cur = 3
 	require.NoError(t, unix.Setrlimit(unix.RLIMIT_NOFILE, &limited))
-	err := startBackground(cmd, cfg, io.Discard, time.Second)
+	err := startBackground(t.Context(), cmd, cfg, io.Discard, time.Second)
 	require.NoError(t, unix.Setrlimit(unix.RLIMIT_NOFILE, &original))
 	require.ErrorIs(t, err, unix.EMFILE)
 	require.ErrorContains(t, err, "prepare background process")

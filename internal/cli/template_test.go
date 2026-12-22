@@ -123,6 +123,21 @@ func TestTemplateValidationAndCreateRejectInvalidFilesOffline(t *testing.T) {
 	require.Nil(t, templateStorage("2"))
 }
 
+func TestEmptyFlagsCannotSilentlyResetTemplateLimits(t *testing.T) {
+	t.Setenv("ADDR", "invalid")
+	path := writeTemplate(t, "version: 1\nimage: node\nttl: 1h\nresources: {cpus: 4, memory: 4GiB}\n")
+	for _, flag := range []string{"--ttl", "--memory", "--cpus"} {
+		for _, args := range [][]string{
+			{"create", "--template", path, flag + "="},
+			{"run", "--template", path, flag, "", "--", "node"},
+			{"clone", "demo", flag + "="},
+		} {
+			err := Run(t.Context(), args, nil, io.Discard, io.Discard)
+			require.ErrorContains(t, err, flag, "%q", args)
+		}
+	}
+}
+
 func TestTemplateInitProducesValidSafeStarter(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "starter.yaml")
 	var out bytes.Buffer

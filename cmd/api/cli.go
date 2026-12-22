@@ -34,7 +34,11 @@ func runCLI(args []string, out io.Writer) error {
 }
 
 func runCLIContext(ctx context.Context, args []string, out io.Writer) error {
-	err := cli.Execute(ctx, args, os.Stdin, out, os.Stderr, cli.ServerHooks{Foreground: func(args []string, _ io.Writer) error { return runServer(args) }, Start: startServer, Stop: stopServer})
+	err := cli.Execute(ctx, args, os.Stdin, out, os.Stderr, cli.ServerHooks{
+		Foreground: func(args []string, _ io.Writer) error { return runServer(args) },
+		Start:      func(args []string, out io.Writer) error { return startServer(ctx, args, out) },
+		Stop:       stopServer,
+	})
 	if ctx.Err() != nil && err != nil {
 		var exit *cli.ExitError
 		if !errors.As(err, &exit) {
@@ -44,12 +48,15 @@ func runCLIContext(ctx context.Context, args []string, out io.Writer) error {
 	return err
 }
 
-func startServer(args []string, out io.Writer) error {
+func startServer(parent context.Context, args []string, out io.Writer) error {
+	if err := parent.Err(); err != nil {
+		return err
+	}
 	cfg, err := config.Parse(args)
 	if err != nil {
 		return fmt.Errorf("invalid start options: %w", err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), startTimeout)
+	ctx, cancel := context.WithTimeout(parent, startTimeout)
 	defer cancel()
 	choice, err := runtimechoice.Select(ctx, cfg.Runtime, runtime.GOOS, isatty.IsTerminal(os.Stdin.Fd()), os.Stdin, out)
 	if err != nil {
@@ -84,10 +91,13 @@ func startServer(args []string, out io.Writer) error {
 	childArgs := append([]string(nil), args...)
 	childArgs = append(childArgs, "-runtime", choice)
 	cmd := exec.Command(executable, childArgs...)
-	return startBackground(cmd, cfg, out, startTimeout)
+	return startBackground(parent, cmd, cfg, out, startTimeout)
 }
 
-func startBackground(cmd *exec.Cmd, cfg *config.Config, out io.Writer, timeout time.Duration) error {
+func startBackground(ctx context.Context, cmd *exec.Cmd, cfg *config.Config, out io.Writer, timeout time.Duration) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if err := detach(cmd); err != nil {
 		return err
 	}
@@ -110,6 +120,9 @@ func startBackground(cmd *exec.Cmd, cfg *config.Config, out io.Writer, timeout t
 		logOffset = logInfo.Size()
 	}
 	_ = logFile.Close()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("start OpenSBX process: %w", err)
 	}
@@ -121,6 +134,20 @@ func startBackground(cmd *exec.Cmd, cfg *config.Config, out io.Writer, timeout t
 	defer ticker.Stop()
 	for {
 		pid, running, err := processctl.Running(cfg.DataDir)
+		if ctx.Err() != nil {
+			// Only this launch belongs to us. Allow startup cleanup to run
+			// before forcing a stuck child to exit.
+			if cmd.Process.Signal(os.Interrupt) == nil {
+				select {
+				case <-childDone:
+					return ctx.Err()
+				case <-time.After(5 * time.Second):
+				}
+			}
+			_ = cmd.Process.Kill()
+			<-childDone
+			return ctx.Err()
+		}
 		if err != nil {
 			return err
 		}
@@ -137,6 +164,8 @@ func startBackground(cmd *exec.Cmd, cfg *config.Config, out io.Writer, timeout t
 			return err
 		}
 		select {
+		case <-ctx.Done():
+			continue
 		case childErr := <-childDone:
 			if running && pid > 0 {
 				return fmt.Errorf("OpenSBX is already running (PID %d); use `opensbx stop` first", pid)

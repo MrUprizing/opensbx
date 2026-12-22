@@ -34,6 +34,8 @@ opensbx start
 ```
 
 The server starts in the background and binds to `127.0.0.1:18089` by default.
+Ctrl+C during runtime selection or while `start` waits for readiness cancels
+that launch and returns exit status 130.
 Use `opensbx start -runtime container` to select Apple Container,
 `opensbx start --runtime firecracker` on a [prepared KVM host](firecracker.md), or `-addr` to
 change the address. Stop the server with `opensbx stop`. See [runtime setup](runtimes.md).
@@ -176,8 +178,9 @@ For `create`, a template can specify `snapshot` instead of `image`. Only image
 templates work with `run`. See [snapshots and clones](snapshots.md) for the
 stopped-source requirement, inherited settings and storage limits.
 Explicit flags override template settings; `-e` merges by key and `-p` replaces
-the complete port list. The daemon always enforces its minimum profile and
-runtime capabilities.
+the complete port list. Omit `--cpus`, `--memory` or `--ttl` to inherit a setting.
+An empty value for any of these flags is an error. The daemon always enforces
+its minimum profile and runtime capabilities.
 
 `run` streams stdout and stderr, then returns the guest exit status after
 removal. `--json` returns one `{exit_code, stdout, stderr}` object (UTF-8,
@@ -262,8 +265,9 @@ or sandbox contents. `off` preserves previous entries for explicit inspection
 but prevents automatic replay and recording. `clear` leaves live reserves
 alone. On the next `--prewarm` start, eligible entries are prepared in the
 background from scratch, up to the runtime's automatic image limit.
-Changed or missing images and incompatible isolation
-settings are skipped. A plain start never replays history.
+Changed or missing images and incompatible isolation settings are skipped.
+If the latest image was removed or retagged, Apple Container and Firecracker
+try the next most recent eligible image. A plain start never replays history.
 
 The same reserves serve REST and MCP creation and one-off runs. Authenticated
 REST controls: `GET /v1/warm`, `POST /v1/warm` with `{"image":"node:22-alpine","count":2}`,
@@ -452,9 +456,9 @@ printf '' | opensbx file write "$SANDBOX_ID" /tmp/empty.txt
 ```
 
 Write consumes exact UTF-8 text, including empty text, from redirected stdin or
-explicit `--input PATH`. Interactive terminal stdin is rejected with an actionable
-example rather than waiting indefinitely. Read returns exact unadorned text without
-adding a newline. Directory listings preserve newline/tab layout but visibly escape
+explicit `--input PATH`. An empty `--input` path is rejected before reading stdin.
+Interactive terminal stdin is rejected with a usage example. Read returns exact
+unadorned text without adding a newline. Directory listings preserve newline/tab layout but visibly escape
 ESC/OSC and other harmful controls; `--json` retains the wrapper and original text
 for both read and list. Use [push and pull](#binary-files-and-directories) for
 binary data or recursive copying.

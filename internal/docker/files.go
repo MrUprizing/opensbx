@@ -58,7 +58,11 @@ func (c *Client) ReadFile(ctx context.Context, id, path string) (string, error) 
 
 // WriteFile writes content to a file inside a sandbox (creates parent dirs as needed).
 func (c *Client) WriteFile(ctx context.Context, id, path, content string) error {
-	if _, err := c.file(ctx, id, path, `mkdir -p "$(dirname "$1")"`, nil); err != nil {
+	if strings.HasSuffix(path, "/") {
+		return errors.New("guest file path cannot end in /")
+	}
+	// file prefixes relative paths with ./; the extra slash also covers /file.
+	if _, err := c.file(ctx, id, path, `mkdir -p "${1%/*}/"`, nil); err != nil {
 		return err
 	}
 	_, err := c.file(ctx, id, path, `cat > "$1"`, strings.NewReader(content))

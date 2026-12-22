@@ -68,6 +68,16 @@ func (p *warmManager) retireLocked(g *warmTarget) {
 	}
 }
 
+func (p *warmManager) retireStaleLocked(g *warmTarget) {
+	if p.targets[g.key.Ref] != g {
+		return
+	}
+	p.retireLocked(g)
+	if !g.manual && p.ctx.Err() == nil {
+		p.replayLocked(g.fallback)
+	}
+}
+
 func (p *warmManager) discard(id sandbox.SandboxID) error {
 	ctx, cancel := context.WithTimeout(p.ctx, 15*time.Second)
 	defer cancel()
@@ -148,7 +158,11 @@ func (p *warmManager) maintain(ctx context.Context, g *warmTarget) {
 				continue
 			}
 			g.failure = err
-			if err != nil && (!g.manual || errors.Is(err, sandbox.ErrImageNotFound)) {
+			if err == nil {
+				g.fallback = nil
+			} else if errors.Is(err, sandbox.ErrImageNotFound) {
+				p.retireStaleLocked(g)
+			} else if !g.manual {
 				p.retireLocked(g)
 			}
 			p.notifyLocked()
@@ -229,7 +243,7 @@ func (p *warmManager) checkIdle(ctx context.Context, g *warmTarget) {
 	image, err := p.app.images.ResolveImage(ctx, g.key.Ref, p.app.caps.Platform)
 	if errors.Is(err, sandbox.ErrImageNotFound) || (err == nil && p.key(g.key.Ref, image, g.key.Resources) != g.key) {
 		p.mu.Lock()
-		p.retireLocked(g)
+		p.retireStaleLocked(g)
 		p.mu.Unlock()
 		return
 	}

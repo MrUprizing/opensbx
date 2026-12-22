@@ -111,6 +111,14 @@ func TestExplicitInputTakesPrecedenceOverStdin(t *testing.T) {
 	require.Equal(t, "café\n", got)
 }
 
+func TestFileWriteRejectsEmptyInputPathBeforeReadingStdin(t *testing.T) {
+	for _, args := range [][]string{{"--input="}, {"--input", ""}} {
+		err := Run(t.Context(), append([]string{"file", "write", "demo", "/file"}, args...),
+			iotest.ErrReader(io.ErrClosedPipe), io.Discard, io.Discard)
+		require.ErrorContains(t, err, "--input")
+	}
+}
+
 func TestHelpEntryPointsAndGroupFallbacks(t *testing.T) {
 	var out bytes.Buffer
 	require.NoError(t, RootHelp(&out))

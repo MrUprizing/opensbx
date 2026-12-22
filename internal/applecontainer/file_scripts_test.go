@@ -35,13 +35,12 @@ func isolatedFileScriptRunner(t *testing.T, id, root string) *synchronizedRunner
 				return fmt.Errorf("test runner refused path outside TempDir: %q", path)
 			}
 			allowed := map[string]bool{
-				`case "$1" in /*) ;; *) set -- "./$1";; esac; cat > "$1"`:                               true,
-				`case "$1" in /*) ;; *) set -- "./$1";; esac; mkdir -p "$(dirname "$1")"; cat > "$1"`:   true,
-				`case "$1" in /*) ;; *) set -- "./$1";; esac; mkdir -p "$(dirname "$1")" && cat > "$1"`: true,
-				`case "$1" in /*) ;; *) set -- "./$1";; esac; exec cat "$1"`:                            true,
-				`case "$1" in /*) ;; *) set -- "./$1";; esac; exec rm "$1"`:                             true,
-				`case "$1" in /*) ;; *) set -- "./$1";; esac; exec rm -rf "$1"`:                         true,
-				`case "$1" in /*) ;; *) set -- "./$1";; esac; exec rm -rf -- "$1"`:                      true,
+				`case "$1" in /*) ;; *) set -- "./$1";; esac; cat > "$1"`:                        true,
+				`case "$1" in /*) ;; *) set -- "./$1";; esac; mkdir -p "${1%/*}/" && cat > "$1"`: true,
+				`case "$1" in /*) ;; *) set -- "./$1";; esac; exec cat "$1"`:                     true,
+				`case "$1" in /*) ;; *) set -- "./$1";; esac; exec rm "$1"`:                      true,
+				`case "$1" in /*) ;; *) set -- "./$1";; esac; exec rm -rf "$1"`:                  true,
+				`case "$1" in /*) ;; *) set -- "./$1";; esac; exec rm -rf -- "$1"`:               true,
 			}
 			if !allowed[args[5]] {
 				return fmt.Errorf("test runner refuses unknown guest script %q", args[5])
@@ -91,6 +90,22 @@ func TestFileOperationScriptsCreateParentsAndTreatPathsAsLiteralArguments(t *tes
 	}
 	if got, err := os.ReadFile(filepath.Join(root, leadingDash)); err != nil || string(got) != "dash-safe" {
 		t.Fatalf("leading dash file = %q, %v", got, err)
+	}
+	path := "trailing\n/file"
+	if err := c.WriteFile(t.Context(), id, path, want); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(filepath.Join(root, path)); err != nil || string(got) != want {
+		t.Fatalf("file under newline-terminated directory = %q, %v", got, err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "trailing")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("write created a directory with a truncated name")
+	}
+	if err := c.WriteFile(t.Context(), id, "missing/", want); err == nil {
+		t.Fatal("write accepted a directory path")
+	}
+	if _, err := os.Stat(filepath.Join(root, "missing")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("write created the directory instead of rejecting the path")
 	}
 }
 

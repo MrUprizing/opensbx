@@ -191,6 +191,13 @@ func newLeaf(spec commandSpec, name string, io streams, afterSeparator bool) *co
 	}
 	cmd.ValidArgsFunction = resourceCompletions(spec, afterSeparator)
 	cmd.RunE = func(cmd *cobra.Command, args []string) error {
+		// An omitted flag can select stdin or inherit a template value.
+		// An explicitly empty path or limit must never trigger those defaults.
+		for _, name := range []string{"input", "ttl", "memory", "cpus"} {
+			if flag := cmd.Flags().Lookup(name); flag != nil && flag.Changed && flag.Value.String() == "" {
+				return fmt.Errorf("--%s requires a nonempty value", name)
+			}
+		}
 		var program []string
 		if executes {
 			dash := cmd.ArgsLenAtDash()

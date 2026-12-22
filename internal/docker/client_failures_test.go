@@ -5,6 +5,10 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -205,6 +209,34 @@ func TestWriteFileStopsWhenGuestDirectoryCreationFails(t *testing.T) {
 	fixture.mu.Unlock()
 	require.Len(t, created, 1, "a failed mkdir must prevent the subsequent file-writing exec")
 	assert.Empty(t, stdin, "file contents must not be sent after directory creation failed")
+}
+
+func TestWriteFilePreservesTrailingNewlinesInParent(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("guest scripts require /bin/sh")
+	}
+	dc, fixture := newDockerFixture(t)
+	seedDockerLifecycleOwner(t, dc, "container-1")
+	dir := t.TempDir()
+	require.Error(t, dc.WriteFile(t.Context(), "container-1", "missing/", "payload"))
+	path := filepath.Join(dir, "trailing\n", "file")
+	require.NoError(t, dc.WriteFile(t.Context(), "container-1", path, "payload"))
+	fixture.mu.Lock()
+	commands := append([]dockerExecCreate(nil), fixture.execCreates...)
+	input := bytes.Clone(fixture.stdin)
+	fixture.mu.Unlock()
+	require.Len(t, commands, 2)
+	for _, execution := range commands {
+		cmd := exec.CommandContext(t.Context(), execution.Cmd[0], execution.Cmd[1:]...)
+		cmd.Dir = dir
+		cmd.Stdin = bytes.NewReader(input)
+		out, err := cmd.CombinedOutput()
+		require.NoError(t, err, "%s", out)
+	}
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.Equal(t, "payload", string(data))
+	require.NoDirExists(t, filepath.Join(dir, "trailing"))
 }
 
 func TestFileOperationErrorEscapesAndBoundsGuestDiagnostics(t *testing.T) {

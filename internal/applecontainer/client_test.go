@@ -89,7 +89,7 @@ func TestFileOperationsUseLiteralGuestArgumentsAndPropagateFailures(t *testing.T
 			if args[7] != "-strange;$(touch nope)" {
 				t.Errorf("path was not passed as a positional argument: %#v", args)
 			}
-			if args[5] != `case "$1" in /*) ;; *) set -- "./$1";; esac; mkdir -p "$(dirname "$1")" && cat > "$1"` {
+			if args[5] != `case "$1" in /*) ;; *) set -- "./$1";; esac; mkdir -p "${1%/*}/" && cat > "$1"` {
 				t.Errorf("unexpected fixed guest script %q", args[5])
 			}
 			b, _ := io.ReadAll(in)

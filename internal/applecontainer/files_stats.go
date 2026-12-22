@@ -46,10 +46,13 @@ func (c *Client) ReadFile(ctx context.Context, id, path string) (string, error) 
 	return c.file(ctx, id, path, `exec cat "$1"`, "")
 }
 func (c *Client) WriteFile(ctx context.Context, id, path, content string) error {
+	if strings.HasSuffix(path, "/") {
+		return errors.New("guest file path cannot end in /")
+	}
 	if len(content) > outputLimit {
 		return errors.New("file content exceeds 4 MiB")
 	}
-	_, err := c.file(ctx, id, path, `mkdir -p "$(dirname "$1")" && cat > "$1"`, content)
+	_, err := c.file(ctx, id, path, `mkdir -p "${1%/*}/" && cat > "$1"`, content)
 	return err
 }
 func (c *Client) DeleteFile(ctx context.Context, id, path string) error {

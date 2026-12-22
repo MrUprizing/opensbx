@@ -30,6 +30,7 @@ type warmTarget struct {
 	waiters, confirmed int
 	lastUsed           time.Time
 	ready              []sandbox.Created
+	fallback           []sandbox.WarmUsage // Older VM history until the first successful fill.
 	cancel             context.CancelFunc
 	cancelFill         context.CancelFunc
 	wake               chan struct{}
@@ -100,16 +101,30 @@ func (s *Service) startWarming(ctx context.Context, auto bool, pressure func() b
 	}
 	if auto && !history.Disabled {
 		p.mu.Lock()
-		for _, entry := range history.Recent {
-			if entry.Image.Policy == policy && entry.Image.Isolation == s.caps.Isolation && len(p.targets) < p.autoLimit() {
-				// Normalize older entries and changes in Docker capabilities.
-				entry.Image.Resources = p.idleSize(entry.Image.Resources)
-				p.startLocked(entry.Image, 1, false, entry.LastUsed)
-			}
-		}
+		p.replayLocked(history.Recent)
 		p.mu.Unlock()
 	}
 	return p.stop, nil
+}
+
+func (p *warmManager) replayLocked(recent []sandbox.WarmUsage) {
+	for i, entry := range recent {
+		key := entry.Image
+		if key.Policy != p.policy || key.Isolation != p.app.caps.Isolation || p.targets[key.Ref] != nil {
+			continue
+		}
+		key.Resources = p.idleSize(key.Resources)
+		g := p.startLocked(key, 1, false, entry.LastUsed)
+		if g == nil {
+			return
+		}
+		// VMs have one automatic slot. Keep validation in the background
+		// worker so inspecting a large image never delays daemon readiness.
+		if p.fixedSizeVM() {
+			g.fallback = recent[i+1:]
+			return
+		}
+	}
 }
 
 func (p *warmManager) stop() {
