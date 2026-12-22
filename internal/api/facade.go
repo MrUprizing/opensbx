@@ -179,15 +179,22 @@ func (f *facade) ExecCommand(ctx context.Context, id string, req models.ExecComm
 func (f *facade) GetCommand(ctx context.Context, id, cmd string) (models.CommandDetail, error) {
 	return commandDTO(f.app.GetCommand(ctx, sandbox.SandboxID(id), sandbox.CommandID(cmd)))
 }
-func (f *facade) ListCommands(ctx context.Context, id string) ([]models.CommandDetail, error) {
-	items, err := f.app.ListCommands(ctx, sandbox.SandboxID(id))
+func (f *facade) ListCommands(ctx context.Context, id string, limit *int, cursor *string) (models.CommandListResponse, error) {
+	page, err := commandPage(id, limit, cursor)
 	if err != nil {
-		return nil, err
+		return models.CommandListResponse{}, err
 	}
-	out := make([]models.CommandDetail, 0, len(items))
+	items, next, err := f.app.ListCommands(ctx, sandbox.SandboxID(id), page)
+	if err != nil {
+		return models.CommandListResponse{}, err
+	}
+	out := models.CommandListResponse{Commands: make([]models.CommandDetail, 0, len(items))}
 	for _, item := range items {
 		x, _ := commandDTO(item, nil)
-		out = append(out, x)
+		out.Commands = append(out.Commands, x)
+	}
+	if next != nil {
+		out.NextCursor = commandCursor{SandboxID: id, StartedAt: next.StartedAt, ID: next.ID}.encode()
 	}
 	return out, nil
 }

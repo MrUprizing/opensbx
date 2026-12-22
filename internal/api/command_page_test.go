@@ -1,0 +1,97 @@
+package api
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/gin-gonic/gin"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/stretchr/testify/require"
+	"opensbx/internal/applecontainer"
+	"opensbx/internal/database"
+	"opensbx/internal/runtimeio"
+	"opensbx/internal/service"
+	"opensbx/models"
+)
+
+func TestCommandHistoryPagesAcrossRESTAndMCP(t *testing.T) {
+	db := database.New(":memory:")
+	pool, err := db.DB()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = pool.Close() })
+	repo := database.NewRepository(db)
+	const native = "opensbx-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	require.NoError(t, repo.CreateOwnership(database.Sandbox{ID: "public", NativeID: native}))
+	// Insert tied timestamps in reverse order, with a second sandbox interleaved.
+	for i := 53; i >= 0; i-- {
+		require.NoError(t, repo.SaveCommand(database.Command{
+			ID: fmt.Sprintf("cmd_%02d", i), StartedAt: int64(i / 3), SandboxID: "public", Name: "echo",
+		}))
+	}
+	require.NoError(t, repo.SaveCommand(database.Command{ID: "cmd_01a", SandboxID: "other"}))
+	backend := applecontainer.New(repo, &appleContractRunner{t: t}, nil)
+	app := &service.Service{Runtime: runtimeio.New(backend, backend, repo)}
+	router := gin.New()
+	New(app).RegisterRoutes(router.Group("/v1"))
+	session := newMCPTestSession(t, app)
+	get := func(id, query string, status int) models.CommandListResponse {
+		t.Helper()
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/v1/sandboxes/"+id+"/cmd"+query, nil))
+		require.Equal(t, status, w.Code, w.Body.String())
+		var result models.CommandListResponse
+		if status == http.StatusOK {
+			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &result))
+			require.NotContains(t, w.Body.String(), native)
+			if result.NextCursor == "" {
+				require.NotContains(t, w.Body.String(), "next_cursor")
+			}
+		} else {
+			require.Contains(t, w.Body.String(), `"code":"BAD_REQUEST"`)
+		}
+		return result
+	}
+
+	all := get("public", "", 200)
+	require.Len(t, all.Commands, 54)
+	require.Empty(t, all.NextCursor)
+	for i, cmd := range all.Commands {
+		require.Equal(t, fmt.Sprintf("cmd_%02d", i), cmd.ID)
+		require.Equal(t, "public", cmd.SandboxID)
+		require.True(t, cmd.Unobserved)
+	}
+	first := get("public", "?limit=2", 200)
+	require.Equal(t, all.Commands[:2], first.Commands)
+	require.NotEmpty(t, first.NextCursor)
+	result, err := session.CallTool(t.Context(), &mcp.CallToolParams{
+		Name: "command_list", Arguments: map[string]any{"id": "public", "cursor": first.NextCursor},
+	})
+	require.NoError(t, err)
+	require.False(t, result.IsError)
+	var middle models.CommandListResponse
+	require.NoError(t, json.Unmarshal([]byte(result.Content[0].(*mcp.TextContent).Text), &middle))
+	require.Equal(t, all.Commands[2:52], middle.Commands)
+	require.NotEmpty(t, middle.NextCursor)
+	last := get("public", "?limit=2&cursor="+middle.NextCursor, 200)
+	require.Equal(t, all.Commands[52:], last.Commands)
+	require.Empty(t, last.NextCursor)
+	require.Equal(t, all, get("public", "?limit=200", 200))
+
+	for _, q := range []string{"limit=0", "limit=-1", "limit=201", "limit=1.5", "limit=", "limit=2&limit=3",
+		"cursor=", "cursor=a&cursor=b", "cursor=%ZZ", "cursor=v1.bad", "cursor=v1." + strings.Repeat("x", 2048)} {
+		get("public", "?"+q, 400)
+	}
+	get("other", "?cursor="+first.NextCursor, 400)
+	for _, args := range []map[string]any{
+		{"id": "public", "limit": 0}, {"id": "public", "limit": 201}, {"id": "other", "cursor": first.NextCursor},
+	} {
+		result, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "command_list", Arguments: args})
+		require.NoError(t, err)
+		require.True(t, result.IsError)
+		require.Contains(t, result.Content[0].(*mcp.TextContent).Text, "BAD_REQUEST")
+	}
+}

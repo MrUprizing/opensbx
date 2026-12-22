@@ -382,7 +382,7 @@ func TestCommandResultRequiresDurableWrite(t *testing.T) {
 				require.ErrorIs(t, err, failure)
 				_, err = c.GetCommand(t.Context(), f.containerID, cmd.ID)
 				require.ErrorIs(t, err, failure)
-				_, err = c.ListCommands(t.Context(), f.containerID)
+				_, _, err = c.ListCommands(t.Context(), f.containerID, nil)
 				require.ErrorIs(t, err, failure)
 				return
 			}
@@ -407,7 +407,7 @@ func TestCommandStreamEOFDoesNotProveProcessExit(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, detail.Unobserved)
 	c.commands.Delete(cmd.ID)
-	history, err := c.ListCommands(t.Context(), f.containerID)
+	history, _, err := c.ListCommands(t.Context(), f.containerID, nil)
 	require.NoError(t, err)
 	require.Equal(t, []runtimeio.CommandDetail{detail}, history)
 	record, err := c.repo.FindCommandByID(cmd.ID)

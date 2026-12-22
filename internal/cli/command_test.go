@@ -32,6 +32,26 @@ func TestMachineReadableCommandOutput(t *testing.T) {
 	}
 }
 
+func TestCommandListPagination(t *testing.T) {
+	useCLI(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/sandboxes" {
+			serveCLIResponse(w, r)
+			return
+		}
+		assert.Equal(t, "GET /v1/sandboxes/sbx-123/cmd?cursor=a%2Bb%26c&limit=12", r.Method+" "+r.RequestURI)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"commands":[],"next_cursor":"continue"}`)
+	})
+	var out bytes.Buffer
+	err := Run(t.Context(), []string{"command", "list", "demo", "--limit", "12", "--cursor", "a+b&c", "--json"}, nil, &out, io.Discard)
+	require.NoError(t, err)
+	require.JSONEq(t, `{"commands":[],"next_cursor":"continue"}`, out.String())
+	for _, flag := range []string{"--limit=0", "--limit=201", "--limit=-1", "--limit=bad", "--limit=", "--cursor="} {
+		err := Run(t.Context(), []string{"command", "list", "demo", flag}, nil, io.Discard, io.Discard)
+		require.ErrorContains(t, err, strings.Split(flag, "=")[0])
+	}
+}
+
 func TestOperationGuards(t *testing.T) {
 	for _, program := range [][]string{nil, {"", "arg"}} {
 		err := runOperation(t.Context(), commandSpec{group: "command", name: "exec"}, []string{"demo"}, program, &options{addr: "invalid"}, nil, io.Discard, io.Discard)

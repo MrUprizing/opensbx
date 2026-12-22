@@ -89,7 +89,7 @@ func TestRemovePreservesRecordsOnDaemonFailureAndRetriesCleanup(t *testing.T) {
 	sandbox, err := dc.repo.FindByID("container-1")
 	require.NoError(t, err)
 	require.NotNil(t, sandbox, "failed deletion must leave the sandbox discoverable for retry")
-	commands, err := dc.ListCommands(ctx, "container-1")
+	commands, _, err := dc.ListCommands(ctx, "container-1", nil)
 	require.NoError(t, err)
 	require.Len(t, commands, 1)
 	assert.Equal(t, "cmd-1", commands[0].ID)
@@ -100,7 +100,7 @@ func TestRemovePreservesRecordsOnDaemonFailureAndRetriesCleanup(t *testing.T) {
 	sandbox, err = dc.repo.FindByID("container-1")
 	require.NoError(t, err)
 	assert.Nil(t, sandbox)
-	commands, err = dc.ListCommands(ctx, "container-1")
+	commands, _, err = dc.ListCommands(ctx, "container-1", nil)
 	require.NoError(t, err)
 	assert.Empty(t, commands)
 }

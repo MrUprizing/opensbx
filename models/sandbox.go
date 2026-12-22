@@ -128,7 +128,8 @@ type CommandResponse struct {
 
 // CommandListResponse wraps a list of commands.
 type CommandListResponse struct {
-	Commands []CommandDetail `json:"commands"`
+	Commands   []CommandDetail `json:"commands"`
+	NextCursor string          `json:"next_cursor,omitempty"`
 }
 
 // CommandLogsResponse is the response for GET /v1/sandboxes/:id/cmd/:cmdId/logs (non-stream).

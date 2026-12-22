@@ -31,6 +31,10 @@ func TestTTYResourceTables(t *testing.T) {
 		case "/v1/sandboxes/sbx-123/stats":
 			_, _ = io.WriteString(w, `{"cpu_percent":12.34,"memory":{"usage":1024,"limit":4096,"percent":25},"pids":5}`)
 		case "/v1/sandboxes/sbx-123/cmd":
+			if r.URL.Query().Get("limit") == "1" {
+				_, _ = io.WriteString(w, `{"commands":[{"id":"a","name":"node"}],"next_cursor":"v1.abc"}`)
+				return
+			}
 			_, _ = io.WriteString(w, `{"commands":[{"id":"a","name":"node"},{"id":"b","name":"test","exit_code":7},{"id":"c","name":"sh","finished_at":10},{"id":"d","name":"sleep","unobserved":true}]}`)
 		case "/v1/snapshots":
 			_, _ = io.WriteString(w, `[{"id":"snap","name":"base","sandbox_id":"sbx-123","runtime":"docker","size":2048}]`)
@@ -40,9 +44,10 @@ func TestTTYResourceTables(t *testing.T) {
 	})
 	t.Setenv("NO_COLOR", "1")
 	for args, want := range map[string][]string{
-		"sandbox stats demo": {"CPU MEMORY / LIMIT MEMORY PIDS", "12.3% 1.0 KiB / 4.0 KiB 25.0% 5"},
-		"command list demo":  {"ID PROGRAM STATUS STARTED CWD", "a node running", "b test exit 7", "c sh unknown", "d sleep unknown"},
-		"snapshot ls":        {"ID NAME SANDBOX RUNTIME SIZE CREATED", "snap base sbx-123 docker 2.0 KiB"},
+		"sandbox stats demo":          {"CPU MEMORY / LIMIT MEMORY PIDS", "12.3% 1.0 KiB / 4.0 KiB 25.0% 5"},
+		"command list demo":           {"ID PROGRAM STATUS STARTED CWD", "a node running", "b test exit 7", "c sh unknown", "d sleep unknown"},
+		"command list demo --limit 1": {"a node running", "Next page: --cursor v1.abc"},
+		"snapshot ls":                 {"ID NAME SANDBOX RUNTIME SIZE CREATED", "snap base sbx-123 docker 2.0 KiB"},
 	} {
 		t.Run(args, func(t *testing.T) {
 			text := captureTTY(t, func(slave *os.File) {

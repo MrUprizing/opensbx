@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"time"
 
 	"opensbx/internal/client"
@@ -36,12 +37,22 @@ func command(ctx context.Context, c *client.Client, action, id string, pos, prog
 		return foreground(ctx, c, id, value.Command.ID, o.json, out, stderr)
 	}
 	if action == "list" {
+		query := url.Values{}
+		if o.limit != "" {
+			query.Set("limit", o.limit)
+		}
+		if o.cursor != "" {
+			query.Set("cursor", o.cursor)
+		}
+		if len(query) != 0 {
+			base += "?" + query.Encode()
+		}
 		var value models.CommandListResponse
 		if err := c.Request(ctx, "GET", base, nil, &value); err != nil {
 			return err
 		}
 		if !o.json && terminaltext.IsTTY(out) {
-			return commandTable(out, value.Commands)
+			return commandTable(out, value)
 		}
 		return output(out, value, o.json)
 	}

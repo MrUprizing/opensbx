@@ -122,9 +122,9 @@ func (e *engineFake) GetCommand(_ context.Context, id, cmd string) (CommandDetai
 	e.call("get-command:"+cmd, id)
 	return CommandDetail{ID: cmd, SandboxID: id}, nil
 }
-func (e *engineFake) ListCommands(_ context.Context, id string) ([]CommandDetail, error) {
+func (e *engineFake) ListCommands(_ context.Context, id string, _ *sandbox.CommandPage) ([]CommandDetail, *sandbox.CommandCursor, error) {
 	e.call("list-commands", id)
-	return []CommandDetail{{ID: "cmd-1", SandboxID: id}}, nil
+	return []CommandDetail{{ID: "cmd-1", SandboxID: id}}, nil, nil
 }
 func (e *engineFake) KillCommand(_ context.Context, id, cmd string, signal int) (CommandDetail, error) {
 	e.call("kill:"+cmd, id)
@@ -338,7 +338,7 @@ func TestAdapterTranslatesTypedDomainOperationsToNativeReferences(t *testing.T) 
 	if got, err := adapter.GetCommand(context.Background(), publicID, command.ID); err != nil || got.SandboxID != publicID {
 		t.Fatalf("typed GetCommand=%+v err=%v", got, err)
 	}
-	if got, err := adapter.ListCommands(context.Background(), publicID); err != nil || len(got) != 1 || got[0].SandboxID != publicID {
+	if got, _, err := adapter.ListCommands(context.Background(), publicID, nil); err != nil || len(got) != 1 || got[0].SandboxID != publicID {
 		t.Fatalf("typed ListCommands=%+v err=%v", got, err)
 	}
 	if got, err := adapter.KillCommand(context.Background(), publicID, command.ID, 15); err != nil || got.SandboxID != publicID {
@@ -540,8 +540,8 @@ func (e operationErrorEngine) GetNetwork(context.Context, string) (SandboxNetwor
 func (e operationErrorEngine) Routing(context.Context, string) (RoutingState, error) {
 	return RoutingState{}, e.err
 }
-func (e operationErrorEngine) ListCommands(context.Context, string) ([]CommandDetail, error) {
-	return nil, e.err
+func (e operationErrorEngine) ListCommands(context.Context, string, *sandbox.CommandPage) ([]CommandDetail, *sandbox.CommandCursor, error) {
+	return nil, nil, e.err
 }
 
 func TestAdapterPropagatesNativeOperationErrorsWithoutChangingTheirIdentity(t *testing.T) {
@@ -559,7 +559,7 @@ func TestAdapterPropagatesNativeOperationErrorsWithoutChangingTheirIdentity(t *t
 		{"inspect", func() error { _, err := adapter.Inspect(context.Background(), id); return err }},
 		{"network", func() error { _, err := adapter.GetNetwork(context.Background(), id); return err }},
 		{"routing", func() error { _, err := adapter.Routing(context.Background(), id); return err }},
-		{"commands", func() error { _, err := adapter.ListCommands(t.Context(), id); return err }},
+		{"commands", func() error { _, _, err := adapter.ListCommands(t.Context(), id, nil); return err }},
 	}
 	for _, tc := range checks {
 		t.Run(tc.name, func(t *testing.T) {
@@ -757,7 +757,7 @@ func TestEveryAdapterOperationRejectsUnknownPublicIdentityBeforeNativeEngineCall
 			return err
 		}},
 		{"get command", func() error { _, err := adapter.GetCommand(ctx, id, "cmd"); return err }},
-		{"list commands", func() error { _, err := adapter.ListCommands(ctx, id); return err }},
+		{"list commands", func() error { _, _, err := adapter.ListCommands(ctx, id, nil); return err }},
 		{"kill", func() error { _, err := adapter.KillCommand(ctx, id, "cmd", 15); return err }},
 		{"wait", func() error { _, err := adapter.WaitCommand(ctx, id, "cmd"); return err }},
 		{"logs", func() error { _, err := adapter.GetCommandLogs(ctx, id, "cmd"); return err }},

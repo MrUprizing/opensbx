@@ -284,16 +284,16 @@ func TestGuestCommandReattachment(t *testing.T) {
 	require.Equal(t, "ok", logs.Stdout)
 	require.Equal(t, "warning", logs.Stderr)
 	require.Equal(t, 9, *logs.ExitCode)
-	_, err = c.ListCommands(ctx, id)
+	_, _, err = c.ListCommands(ctx, id, nil)
 	require.ErrorContains(t, err, "invalid guest exit")
-	rows, err := c.ListCommands(ctx, id)
+	rows, _, err := c.ListCommands(ctx, id, nil)
 	require.NoError(t, err)
 	require.Len(t, rows, 4)
 	for _, row := range rows {
 		require.Equal(t, 9, *row.ExitCode)
 	}
 	require.NoError(t, c.Stop(ctx, id))
-	history, err := c.ListCommands(ctx, id)
+	history, _, err := c.ListCommands(ctx, id, nil)
 	require.NoError(t, err)
 	require.Equal(t, rows, history)
 }
@@ -420,7 +420,7 @@ func TestGuestCommandAdmission(t *testing.T) {
 	require.ErrorIs(t, err, sandbox.ErrInvalidInput)
 	_, err = c.KillCommand(ctx, id, "cmd", 65)
 	require.ErrorIs(t, err, sandbox.ErrInvalidInput)
-	_, err = c.ListCommands(ctx, "bad")
+	_, _, err = c.ListCommands(ctx, "bad", nil)
 	require.ErrorIs(t, err, sandbox.ErrNotFound)
 	require.NoError(t, c.Stop(ctx, id))
 	_, err = c.ExecCommand(ctx, id, runtimeio.ExecCommandRequest{Command: "ls"})
@@ -437,7 +437,7 @@ func TestGuestCommandAdmission(t *testing.T) {
 		_, _, err = c.StreamCommandLogs(ctx, id, cmd)
 		require.ErrorIs(t, err, want)
 	}
-	rows, err := c.ListCommands(ctx, id)
+	rows, _, err := c.ListCommands(ctx, id, nil)
 	require.NoError(t, err)
 	require.Len(t, rows, 1)
 	require.Nil(t, rows[0].ExitCode)

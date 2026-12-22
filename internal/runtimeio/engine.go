@@ -27,7 +27,7 @@ type Engine interface {
 	Stats(context.Context, string) (SandboxStats, error)
 	ExecCommand(context.Context, string, ExecCommandRequest) (CommandDetail, error)
 	GetCommand(context.Context, string, string) (CommandDetail, error)
-	ListCommands(context.Context, string) ([]CommandDetail, error)
+	ListCommands(context.Context, string, *sandbox.CommandPage) ([]CommandDetail, *sandbox.CommandCursor, error)
 	KillCommand(context.Context, string, string, int) (CommandDetail, error)
 	WaitCommand(context.Context, string, string) (CommandDetail, error)
 	StreamCommandLogs(context.Context, string, string) (io.ReadCloser, io.ReadCloser, error)

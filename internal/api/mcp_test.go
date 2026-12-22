@@ -70,8 +70,8 @@ func (s *mcpDockerStub) ExecCommand(_ context.Context, sandboxID sandbox.Sandbox
 func (s *mcpDockerStub) GetCommand(context.Context, sandbox.SandboxID, sandbox.CommandID) (sandbox.Command, error) {
 	return sandbox.Command{ID: "cmd-1"}, s.maybeFail()
 }
-func (s *mcpDockerStub) ListCommands(context.Context, sandbox.SandboxID) ([]sandbox.Command, error) {
-	return []sandbox.Command{{ID: "cmd-1"}}, s.maybeFail()
+func (s *mcpDockerStub) ListCommands(context.Context, sandbox.SandboxID, *sandbox.CommandPage) ([]sandbox.Command, *sandbox.CommandCursor, error) {
+	return []sandbox.Command{{ID: "cmd-1"}}, nil, s.maybeFail()
 }
 func (s *mcpDockerStub) KillCommand(context.Context, sandbox.SandboxID, sandbox.CommandID, int) (sandbox.Command, error) {
 	return sandbox.Command{ID: "cmd-1"}, s.maybeFail()

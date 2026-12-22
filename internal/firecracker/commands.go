@@ -133,13 +133,13 @@ func (c *Client) GetCommand(ctx context.Context, id, cmd string) (runtimeio.Comm
 	return commandDetail(row), nil
 }
 
-func (c *Client) ListCommands(ctx context.Context, id string) ([]runtimeio.CommandDetail, error) {
+func (c *Client) ListCommands(ctx context.Context, id string, page *sandbox.CommandPage) ([]runtimeio.CommandDetail, *sandbox.CommandCursor, error) {
 	if _, err := c.owned(id); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	rows, err := c.repo.WithContext(ctx).FindCommandsBySandbox(id)
+	rows, next, err := c.repo.WithContext(ctx).FindCommandPage(id, page)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	// The guest only supplies results for previously registered local rows.
 	// History remains readable when the VM is offline.
@@ -161,7 +161,7 @@ func (c *Client) ListCommands(ctx context.Context, id string) ([]runtimeio.Comma
 	for _, row := range rows {
 		if result, ok := results[row.ID]; ok && row.ExitCode == nil {
 			if err := c.recordResult(&row, &result); err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 		}
 		d := commandDetail(&row)
@@ -169,7 +169,7 @@ func (c *Client) ListCommands(ctx context.Context, id string) ([]runtimeio.Comma
 		d.Unobserved = row.ExitCode == nil && !watching
 		out = append(out, d)
 	}
-	return out, ctx.Err()
+	return out, next, ctx.Err()
 }
 
 func (c *Client) WaitCommand(ctx context.Context, id, cmd string) (runtimeio.CommandDetail, error) {

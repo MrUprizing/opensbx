@@ -193,7 +193,7 @@ func newLeaf(spec commandSpec, name string, io streams, afterSeparator bool) *co
 	cmd.RunE = func(cmd *cobra.Command, args []string) error {
 		// An omitted flag can select stdin or inherit a template value.
 		// An explicitly empty path or limit must never trigger those defaults.
-		for _, name := range []string{"input", "ttl", "memory", "cpus"} {
+		for _, name := range []string{"input", "ttl", "memory", "cpus", "limit", "cursor"} {
 			if flag := cmd.Flags().Lookup(name); flag != nil && flag.Changed && flag.Value.String() == "" {
 				return fmt.Errorf("--%s requires a nonempty value", name)
 			}
@@ -239,6 +239,9 @@ func newLeaf(spec commandSpec, name string, io streams, afterSeparator bool) *co
 
 func leafExample(spec commandSpec, name string) string {
 	path := name
+	if spec.group == "command" && spec.name == "list" {
+		return "  opensbx command list TARGET --limit 50 --json\n  opensbx command list TARGET --cursor NEXT_CURSOR"
+	}
 	switch spec.name {
 	case "create":
 		if spec.group == "snapshot" {

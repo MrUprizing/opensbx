@@ -29,27 +29,26 @@ func (c *Client) GetCommand(ctx context.Context, sandboxID, cmdID string) (runti
 	return c.dbCommandToDetail(*dbCmd)
 }
 
-// ListCommands returns all commands for a sandbox.
-func (c *Client) ListCommands(ctx context.Context, sandboxID string) ([]runtimeio.CommandDetail, error) {
+func (c *Client) ListCommands(ctx context.Context, sandboxID string, page *sandbox.CommandPage) ([]runtimeio.CommandDetail, *sandbox.CommandCursor, error) {
 	// Verify sandbox exists.
 	if _, err := c.cli.ContainerInspect(ctx, sandboxID, moby.ContainerInspectOptions{}); err != nil {
-		return nil, wrapNotFound(err)
+		return nil, nil, wrapNotFound(err)
 	}
 
-	dbCmds, err := c.repo.FindCommandsBySandbox(sandboxID)
+	dbCmds, next, err := c.repo.WithContext(ctx).FindCommandPage(sandboxID, page)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	details := make([]runtimeio.CommandDetail, 0, len(dbCmds))
 	for _, cmd := range dbCmds {
 		detail, err := c.dbCommandToDetail(cmd)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		details = append(details, detail)
 	}
-	return details, nil
+	return details, next, nil
 }
 
 // StreamCommandLogs returns readers for stdout and stderr of a command.

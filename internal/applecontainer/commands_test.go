@@ -134,7 +134,7 @@ func TestKillCommandTargetsOnlySelectedIdenticalCommandAndUsesGuestIdentity(t *t
 	if err != nil || detail.ExitCode == nil || *detail.ExitCode != 0 {
 		t.Fatalf("GetCommand() = %+v, %v", detail, err)
 	}
-	commands, err := c.ListCommands(context.Background(), sandbox)
+	commands, _, err := c.ListCommands(context.Background(), sandbox, nil)
 	if err != nil || len(commands) != 2 {
 		t.Fatalf("ListCommands() = %+v, %v", commands, err)
 	}

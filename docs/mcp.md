@@ -82,6 +82,11 @@ requested text contains invalid UTF-8. Use `file_pull` for binary files.
 - `tools/list` advertises input and output schemas and tool annotations.
   Successful calls include `structuredContent` and equivalent JSON in the
   first text block for older clients. Annotations are hints, not permissions.
+- Start `command_list` with `{"id":"SANDBOX_ID","limit":50}`. To continue,
+  pass `next_cursor` as `cursor` with the same `id` until `next_cursor` is
+  absent. Results are ordered by start time and command ID, oldest first.
+  `limit` accepts 1–200; `cursor` alone uses 50. Omitting both returns the
+  entire history.
 - Tool failures set `isError: true` and return a JSON text block such as
   `{"code":"NOT_FOUND","message":"resource not found"}` without a successful
   `structuredContent`. Codes include `BAD_REQUEST`, `UNSUPPORTED`, `NOT_FOUND`,

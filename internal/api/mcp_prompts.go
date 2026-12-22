@@ -70,7 +70,7 @@ Call sandbox_clone(id) once with the stopped source ID. Verify the new sandbox I
 Use file_list and command_run only on the clone. Report exit_code, stdout and stderr. Clean up only the disposable clone with sandbox_delete, never the source.`},
 		{"debug_sandbox", "Investigate a sandbox using read-only diagnostics", []*mcp.PromptArgument{id, goal, {Name: "command_id", Description: "Tracked command ID"}},
 			`Use system_capabilities, sandbox_get and, if running, sandbox_stats. Check sandbox_network_get for routing issues.
-Use command_list to identify the relevant command, then command_get and command_logs. Check cwd and expected files with file_list.
+Use command_list with limit 50 to identify the relevant command. Pass next_cursor as cursor for more pages as needed. Then use command_get and command_logs. Check cwd and expected files with file_list.
 Summarize the evidence without exposing secrets. Propose a fix before changing files, re-running commands or restarting the sandbox.`},
 		{"run_untrusted_code", "Run untrusted code under a restricted disposable policy", []*mcp.PromptArgument{image, command, goal},
 			`Check system_capabilities first. Require network_none, read_only, bounded_tmp, drop_all_capabilities, no_new_privileges and pids. If unsupported, stop and report the missing controls.

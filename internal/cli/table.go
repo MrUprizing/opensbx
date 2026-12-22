@@ -45,10 +45,10 @@ func sandboxTable(out io.Writer, items []models.SandboxSummary) error {
 	return terminaltext.Table(out, []string{"ID", "NAME", "IMAGE", "STATUS", "EXPIRES", "PORTS", "URL"}, rows)
 }
 
-func commandTable(out io.Writer, items []models.CommandDetail) error {
+func commandTable(out io.Writer, history models.CommandListResponse) error {
 	now := time.Now()
-	rows := make([][]string, 0, len(items))
-	for _, cmd := range items {
+	rows := make([][]string, 0, len(history.Commands))
+	for _, cmd := range history.Commands {
 		status := "running"
 		if cmd.ExitCode != nil {
 			status = fmt.Sprintf("exit %d", *cmd.ExitCode)
@@ -57,5 +57,12 @@ func commandTable(out io.Writer, items []models.CommandDetail) error {
 		}
 		rows = append(rows, []string{cmd.ID, cmd.Name, status, relative(now, time.UnixMilli(cmd.StartedAt)), cmd.Cwd})
 	}
-	return terminaltext.Table(out, []string{"ID", "PROGRAM", "STATUS", "STARTED", "CWD"}, rows)
+	if err := terminaltext.Table(out, []string{"ID", "PROGRAM", "STATUS", "STARTED", "CWD"}, rows); err != nil {
+		return err
+	}
+	if history.NextCursor != "" {
+		_, err := fmt.Fprintln(out, "Next page: --cursor", terminaltext.Escape(history.NextCursor, false))
+		return err
+	}
+	return nil
 }

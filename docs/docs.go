@@ -668,7 +668,7 @@ const docTemplate = `{
                         "ApiKeyAuth": []
                     }
                 ],
-                "description": "Returns all commands executed in the sandbox.",
+                "description": "Returns commands in ascending start time and command ID order. Omit limit and cursor for the full history. Pass next_cursor as cursor to continue; its absence marks the last page.",
                 "produces": [
                     "application/json"
                 ],
@@ -683,6 +683,20 @@ const docTemplate = `{
                         "name": "id",
                         "in": "path",
                         "required": true
+                    },
+                    {
+                        "maximum": 200,
+                        "minimum": 1,
+                        "type": "integer",
+                        "description": "Page size (50 when only cursor is supplied)",
+                        "name": "limit",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "Opaque next_cursor from a previous page for this sandbox",
+                        "name": "cursor",
+                        "in": "query"
                     }
                 ],
                 "responses": {
@@ -690,6 +704,12 @@ const docTemplate = `{
                         "description": "OK",
                         "schema": {
                             "$ref": "#/definitions/models.CommandListResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.ErrorResponse"
                         }
                     },
                     "404": {
@@ -2408,6 +2428,9 @@ const docTemplate = `{
                     "items": {
                         "$ref": "#/definitions/models.CommandDetail"
                     }
+                },
+                "next_cursor": {
+                    "type": "string"
                 }
             }
         },

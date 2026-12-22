@@ -2,6 +2,8 @@ package api
 
 import (
 	"net/http"
+	"net/url"
+	"strconv"
 
 	"opensbx/models"
 
@@ -49,22 +51,43 @@ func (h *Handler) execCommand(c *gin.Context) {
 
 // listCommands handles GET /v1/sandboxes/:id/cmd.
 // @Summary      List commands
-// @Description  Returns all commands executed in the sandbox.
+// @Description  Returns commands in ascending start time and command ID order. Omit limit and cursor for the full history. Pass next_cursor as cursor to continue; its absence marks the last page.
 // @Tags         commands
 // @Produce      json
 // @Param        id   path      string  true  "Sandbox ID"
+// @Param        limit query    int     false "Page size (50 when only cursor is supplied)" minimum(1) maximum(200)
+// @Param        cursor query   string  false "Opaque next_cursor from a previous page for this sandbox"
 // @Success      200  {object}  models.CommandListResponse
+// @Failure      400  {object}  ErrorResponse
 // @Failure      404  {object}  ErrorResponse
 // @Failure      500  {object}  ErrorResponse
 // @Security     ApiKeyAuth
 // @Router       /sandboxes/{id}/cmd [get]
 func (h *Handler) listCommands(c *gin.Context) {
-	cmds, err := h.app.ListCommands(c.Request.Context(), c.Param("id"))
+	query, err := url.ParseQuery(c.Request.URL.RawQuery)
+	if err != nil || len(query["limit"]) > 1 || len(query["cursor"]) > 1 {
+		badRequest(c, "invalid or repeated pagination parameter")
+		return
+	}
+	var limit *int
+	if query.Has("limit") {
+		n, err := strconv.ParseUint(query.Get("limit"), 10, 16)
+		if err != nil {
+			badRequest(c, "limit must be an integer between 1 and 200")
+			return
+		}
+		limit = new(int(n))
+	}
+	var cursor *string
+	if query.Has("cursor") {
+		cursor = new(query.Get("cursor"))
+	}
+	result, err := h.app.ListCommands(c.Request.Context(), c.Param("id"), limit, cursor)
 	if err != nil {
 		internalError(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, models.CommandListResponse{Commands: cmds})
+	c.JSON(http.StatusOK, result)
 }
 
 // getCommand handles GET /v1/sandboxes/:id/cmd/:cmdId.

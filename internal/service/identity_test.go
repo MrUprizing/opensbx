@@ -213,9 +213,9 @@ func (r *runtimeEngineFake) GetCommand(_ context.Context, id, cmd string) (runti
 	r.record("get-command", id)
 	return runtimeio.CommandDetail{ID: cmd, SandboxID: id}, nil
 }
-func (r *runtimeEngineFake) ListCommands(_ context.Context, id string) ([]runtimeio.CommandDetail, error) {
+func (r *runtimeEngineFake) ListCommands(_ context.Context, id string, _ *sandbox.CommandPage) ([]runtimeio.CommandDetail, *sandbox.CommandCursor, error) {
 	r.record("list-commands", id)
-	return []runtimeio.CommandDetail{{ID: "cmd-1", SandboxID: id}}, nil
+	return []runtimeio.CommandDetail{{ID: "cmd-1", SandboxID: id}}, nil, nil
 }
 func (r *runtimeEngineFake) KillCommand(_ context.Context, id, cmd string, _ int) (runtimeio.CommandDetail, error) {
 	r.record("kill", id)
@@ -379,7 +379,7 @@ func TestCreateSeparatesPublicAndNativeIdentityAndTranslatesRuntimeOperations(t 
 			return err
 		},
 		func() error {
-			got, err := app.ListCommands(ctx, created.ID)
+			got, _, err := app.ListCommands(ctx, created.ID, nil)
 			if err == nil && (len(got) != 1 || got[0].SandboxID != created.ID) {
 				t.Errorf("ListCommands leaked native ID: %+v", got)
 			}
@@ -996,7 +996,7 @@ func TestEveryRuntimeOperationRejectsUnknownPublicIDBeforeBackendMutation(t *tes
 			return err
 		}},
 		{"get command", func() error { _, err := app.GetCommand(ctx, sandbox.SandboxID("native-alias"), "cmd"); return err }},
-		{"list commands", func() error { _, err := app.ListCommands(ctx, sandbox.SandboxID("native-alias")); return err }},
+		{"list commands", func() error { _, _, err := app.ListCommands(ctx, sandbox.SandboxID("native-alias"), nil); return err }},
 		{"kill", func() error { _, err := app.KillCommand(ctx, sandbox.SandboxID("native-alias"), "cmd", 9); return err }},
 		{"wait", func() error { _, err := app.WaitCommand(ctx, sandbox.SandboxID("native-alias"), "cmd"); return err }},
 		{"logs", func() error { _, err := app.GetCommandLogs(ctx, sandbox.SandboxID("native-alias"), "cmd"); return err }},

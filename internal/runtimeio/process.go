@@ -29,21 +29,21 @@ func (a *Adapter) GetCommand(ctx context.Context, id sandbox.SandboxID, cmd sand
 	item, err := a.engine.GetCommand(ctx, row.RuntimeID(), string(cmd))
 	return command(item, id, err)
 }
-func (a *Adapter) ListCommands(ctx context.Context, id sandbox.SandboxID) ([]sandbox.Command, error) {
+func (a *Adapter) ListCommands(ctx context.Context, id sandbox.SandboxID, page *sandbox.CommandPage) ([]sandbox.Command, *sandbox.CommandCursor, error) {
 	row, err := a.native(id)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	items, err := a.engine.ListCommands(ctx, row.RuntimeID())
+	items, next, err := a.engine.ListCommands(ctx, row.RuntimeID(), page)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	out := make([]sandbox.Command, 0, len(items))
 	for _, item := range items {
 		c, _ := command(item, id, nil)
 		out = append(out, c)
 	}
-	return out, nil
+	return out, next, nil
 }
 func (a *Adapter) KillCommand(ctx context.Context, id sandbox.SandboxID, cmd sandbox.CommandID, signal int) (sandbox.Command, error) {
 	row, err := a.native(id)

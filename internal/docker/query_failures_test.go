@@ -48,7 +48,7 @@ func TestQueriesDistinguishMissingOwnerAndRemovedContainer(t *testing.T) {
 	require.Equal(t, "removed", items[0].Status)
 	_, err = c.Routing(t.Context(), f.containerID)
 	require.ErrorIs(t, err, sandbox.ErrNotFound)
-	_, err = c.ListCommands(t.Context(), f.containerID)
+	_, _, err = c.ListCommands(t.Context(), f.containerID, nil)
 	require.ErrorIs(t, err, sandbox.ErrNotFound)
 	_, err = c.Stats(t.Context(), f.containerID)
 	require.ErrorIs(t, err, sandbox.ErrNotFound)
@@ -78,7 +78,7 @@ func TestQueriesFailClosedWhenOwnerStorageUnavailable(t *testing.T) {
 	require.ErrorContains(t, err, "database is closed")
 	_, err = c.KillCommand(t.Context(), id, "cmd", 15)
 	require.ErrorContains(t, err, "database is closed")
-	_, err = c.ListCommands(t.Context(), id)
+	_, _, err = c.ListCommands(t.Context(), id, nil)
 	require.ErrorContains(t, err, "database is closed")
 	require.Equal(t, []string{"GET /containers/container-1/json"}, f.requests)
 }

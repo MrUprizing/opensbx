@@ -27,13 +27,13 @@ func (c *Client) GetCommand(ctx context.Context, sandbox, id string) (runtimeio.
 	d.Unobserved = row.ExitCode == nil
 	return d, nil
 }
-func (c *Client) ListCommands(ctx context.Context, sandbox string) ([]runtimeio.CommandDetail, error) {
+func (c *Client) ListCommands(ctx context.Context, sandbox string, page *domain.CommandPage) ([]runtimeio.CommandDetail, *domain.CommandCursor, error) {
 	if _, err := c.owned(sandbox); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	rows, err := c.repo.FindCommandsBySandbox(sandbox)
+	rows, next, err := c.repo.WithContext(ctx).FindCommandPage(sandbox, page)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	out := make([]runtimeio.CommandDetail, 0, len(rows))
 	for _, row := range rows {
@@ -45,12 +45,12 @@ func (c *Client) ListCommands(ctx context.Context, sandbox string) ([]runtimeio.
 			if r == nil {
 				d.Unobserved = true
 			} else if d, err = r.snapshot(); err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 		}
 		out = append(out, d)
 	}
-	return out, nil
+	return out, next, nil
 }
 func (c *Client) KillCommand(ctx context.Context, sandbox, id string, signal int) (runtimeio.CommandDetail, error) {
 	unlock, lockErr := c.lifecycle.Lock(ctx, sandbox)

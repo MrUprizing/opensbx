@@ -99,6 +99,8 @@ definitions:
         items:
           $ref: '#/definitions/models.CommandDetail'
         type: array
+      next_cursor:
+        type: string
     type: object
   models.CommandLogsResponse:
     properties:
@@ -904,12 +906,24 @@ paths:
       - snapshots
   /sandboxes/{id}/cmd:
     get:
-      description: Returns all commands executed in the sandbox.
+      description: Returns commands in ascending start time and command ID order.
+        Omit limit and cursor for the full history. Pass next_cursor as cursor to
+        continue; its absence marks the last page.
       parameters:
       - description: Sandbox ID
         in: path
         name: id
         required: true
+        type: string
+      - description: Page size (50 when only cursor is supplied)
+        in: query
+        maximum: 200
+        minimum: 1
+        name: limit
+        type: integer
+      - description: Opaque next_cursor from a previous page for this sandbox
+        in: query
+        name: cursor
         type: string
       produces:
       - application/json
@@ -918,6 +932,10 @@ paths:
           description: OK
           schema:
             $ref: '#/definitions/models.CommandListResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/internal_api.ErrorResponse'
         "404":
           description: Not Found
           schema:

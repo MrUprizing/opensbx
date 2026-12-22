@@ -16,6 +16,7 @@ import (
 type options struct {
 	dataDir                                     string
 	template, snapshot, snapshotName            string
+	limit, cursor                               string
 	interactive, tty                            bool
 	addr, ttl, memory, cpus, cwd, input, signal string
 	json, quiet, detach, follow                 bool
@@ -71,6 +72,10 @@ func bindOptions(cmd *cobra.Command, spec commandSpec) *options {
 	}
 	if spec.name == "logs" {
 		fs.BoolVarP(&o.follow, "follow", "f", false, "Follow retained logs until stream closes")
+	}
+	if spec.group == "command" && spec.name == "list" {
+		fs.StringVar(&o.limit, "limit", "", "Return one page of 1-200 commands (all commands without pagination)")
+		fs.StringVar(&o.cursor, "cursor", "", "Continue from next_cursor (50 commands unless --limit is set)")
 	}
 	if spec.group == "file" && spec.name == "write" {
 		fs.StringVar(&o.input, "input", "", "Read UTF-8 text from local file instead of redirected stdin")

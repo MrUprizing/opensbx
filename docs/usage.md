@@ -343,6 +343,22 @@ opensbx command kill "$SANDBOX_ID" "$COMMAND_ID" --signal TERM
 opensbx command wait "$SANDBOX_ID" "$COMMAND_ID"
 ```
 
+`command list` returns the full history by default. For a long history,
+request a page and copy `next_cursor` from the JSON result into `--cursor`
+on the next call. The terminal table also prints the continuation flag.
+
+```sh
+opensbx command list "$SANDBOX_ID" --limit 50 --json
+opensbx command list "$SANDBOX_ID" --cursor "$NEXT_CURSOR" --json
+```
+
+REST uses `GET /v1/sandboxes/{id}/cmd?limit=50` followed by
+`GET /v1/sandboxes/{id}/cmd?cursor={next_cursor}`. A limit of 1–200 is
+valid; a cursor alone selects 50 commands. Stop when `next_cursor` is absent.
+Use a cursor only with the same sandbox. Results are oldest first, with
+command ID breaking ties. Each page reads current data: new commands after
+the cursor can appear, and earlier entries are never repeated.
+
 Foreground exec streams guest stdout/stderr to the corresponding local streams,
 waits for a confirmed exit code and exits with the guest's status, including failure.
 `--detach/-d` returns details immediately. `--cwd` selects the guest working directory;

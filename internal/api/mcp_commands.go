@@ -38,6 +38,12 @@ func addMCPCommandTools(server *mcp.Server, d *facade) {
 		CommandID string `json:"command_id" jsonschema:"command id"`
 	}
 
+	type commandListArgs struct {
+		ID     string  `json:"id" jsonschema:"sandbox id"`
+		Limit  *int    `json:"limit,omitempty" jsonschema:"Page size from 1 to 200. Use 50 for the first page."`
+		Cursor *string `json:"cursor,omitempty" jsonschema:"Continue from next_cursor for this sandbox. Defaults to 50 commands when limit is omitted."`
+	}
+
 	type commandGetArgs struct {
 		commandIDArgs
 		Wait bool `json:"wait,omitempty" jsonschema:"wait until command finishes"`
@@ -70,11 +76,13 @@ func addMCPCommandTools(server *mcp.Server, d *facade) {
 			return models.CommandResponse{Command: cmd}, err
 		})
 
-	addMCPTool(server, "command_list", "List tracked commands for a sandbox", mcpRead,
-		withSandboxID(func(ctx context.Context, id string) (models.CommandListResponse, error) {
-			items, err := d.ListCommands(ctx, id)
-			return models.CommandListResponse{Commands: items}, err
-		}))
+	addMCPTool(server, "command_list", "List commands oldest first. Prefer a limit and follow next_cursor; omitting both parameters returns all commands.", mcpRead,
+		func(ctx context.Context, args commandListArgs) (models.CommandListResponse, error) {
+			if args.ID == "" {
+				return models.CommandListResponse{}, mcpInvalid("id is required")
+			}
+			return d.ListCommands(ctx, args.ID, args.Limit, args.Cursor)
+		})
 
 	addMCPTool(server, "command_get", "Get command status", mcpRead,
 		func(ctx context.Context, args commandGetArgs) (models.CommandResponse, error) {

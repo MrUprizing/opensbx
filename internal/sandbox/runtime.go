@@ -158,7 +158,7 @@ type Runtime interface {
 type Process interface {
 	ExecCommand(context.Context, SandboxID, ProcessRequest) (Command, error)
 	GetCommand(context.Context, SandboxID, CommandID) (Command, error)
-	ListCommands(context.Context, SandboxID) ([]Command, error)
+	ListCommands(context.Context, SandboxID, *CommandPage) ([]Command, *CommandCursor, error)
 	KillCommand(context.Context, SandboxID, CommandID, int) (Command, error)
 	WaitCommand(context.Context, SandboxID, CommandID) (Command, error)
 	StreamCommandLogs(context.Context, SandboxID, CommandID) (io.ReadCloser, io.ReadCloser, error)

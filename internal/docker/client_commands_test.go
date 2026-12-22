@@ -58,7 +58,7 @@ func TestDockerClientStatsAndCommandPersistence(t *testing.T) {
 	if _, err := dc.GetCommand(ctx, "other-sandbox", "cmd-1"); err != ErrCommandNotFound {
 		t.Fatalf("GetCommand() wrong sandbox error = %v", err)
 	}
-	commands, err := dc.ListCommands(ctx, "container-1")
+	commands, _, err := dc.ListCommands(ctx, "container-1", nil)
 	if err != nil || len(commands) != 1 || commands[0].ID != "cmd-1" {
 		t.Fatalf("ListCommands() = %+v, %v", commands, err)
 	}

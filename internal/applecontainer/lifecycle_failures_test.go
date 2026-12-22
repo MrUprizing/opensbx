@@ -67,7 +67,7 @@ func TestForeignRuntimeRejectedBeforeNativeCalls(t *testing.T) {
 	require.ErrorIs(t, err, sandbox.ErrNotFound)
 	_, err = c.ReadFile(ctx, fixtureID, "/tmp/file")
 	require.ErrorIs(t, err, sandbox.ErrNotFound)
-	_, err = c.ListCommands(ctx, fixtureID)
+	_, _, err = c.ListCommands(ctx, fixtureID, nil)
 	require.ErrorIs(t, err, sandbox.ErrNotFound)
 	_, err = c.ExecCommand(ctx, fixtureID, runtimeio.ExecCommandRequest{Command: "true"})
 	require.ErrorIs(t, err, sandbox.ErrNotFound)

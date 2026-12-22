@@ -33,8 +33,8 @@ func (a *performanceApplication) Inspect(_ context.Context, id sandbox.SandboxID
 	result.Summary.ID = id
 	return result, nil
 }
-func (a *performanceApplication) ListCommands(context.Context, sandbox.SandboxID) ([]sandbox.Command, error) {
-	return a.commands, nil
+func (a *performanceApplication) ListCommands(context.Context, sandbox.SandboxID, *sandbox.CommandPage) ([]sandbox.Command, *sandbox.CommandCursor, error) {
+	return a.commands, nil, nil
 }
 
 func performanceRouter(size int) (*gin.Engine, string) {

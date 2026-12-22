@@ -17,6 +17,7 @@ import (
 
 	"github.com/mattn/go-isatty"
 	"opensbx/internal/client"
+	"opensbx/internal/sandbox"
 	"opensbx/internal/terminaltext"
 	"opensbx/models"
 )
@@ -100,6 +101,12 @@ func runOperation(ctx context.Context, spec commandSpec, pos, program []string, 
 		return errors.New("exec --quiet requires --detach")
 	}
 	// Validate local inputs before making any management request.
+	if o.limit != "" {
+		n, err := strconv.ParseUint(o.limit, 10, 16)
+		if err != nil || n < 1 || n > sandbox.MaxCommandPageSize {
+			return fmt.Errorf("--limit must be an integer between 1 and %d", sandbox.MaxCommandPageSize)
+		}
+	}
 	ttl, err := durationSeconds(o.ttl, spec.name == "renew")
 	if err != nil {
 		return err
