@@ -29,17 +29,40 @@ func TestCommandWrapperPreservesEnvironmentAndIdentity(t *testing.T) {
 	// Supply a Linux-style stat record on hosts without procfs.
 	require.NoError(t, os.WriteFile(filepath.Join(root, "stat"), []byte("123 (sh) S "+strings.Repeat("0 ", 18)+"456\n"), 0600))
 	wrapper := strings.Replace(commandWrapper, "/proc/$$/stat", "./stat", 1)
-	cmd := exec.CommandContext(t.Context(), "/bin/sh", "-c", wrapper, "wrapper", dir, "nonce",
-		"/bin/sh", "-c", `printf '%s\n' "$$" "$dir" "$token" "$stat" "$rest" "$start" "$gate" "$1"`, "guest", "a b")
+	cmd := exec.CommandContext(t.Context(), "/bin/sh", "-c", "umask 022\n"+wrapper, "wrapper", dir, "nonce", "",
+		"/bin/sh", "-c", `test ! -e state || exit 1; : > payload; printf '%s\n' "$$" "$dir" "$token" "$stat" "$rest" "$start" "$gate" "$1"`, "guest", "a b")
 	cmd.Dir = root
-	cmd.Env = append(os.Environ(), "dir=d", "token=t", "stat=s", "rest=r", "start=u", "gate=g")
-	cmd.Stdin = strings.NewReader("nonce\n")
-	out, err := cmd.CombinedOutput()
-	require.NoError(t, err, string(out))
-	require.Equal(t, fmt.Sprintf("%d\nd\nt\ns\nr\nu\ng\na b\n", cmd.Process.Pid), string(out))
-	identity, err := os.ReadFile(filepath.Join(dir, "identity"))
+	cmd.Env = append(os.Environ(), "dir=d", "token=t", "stat=s", "rest=r", "start=u", "gate=g", "PATH=/missing")
+	gate, err := cmd.StdinPipe()
 	require.NoError(t, err)
-	require.Equal(t, fmt.Sprintf("nonce %d 456\n", cmd.Process.Pid), string(identity))
+	defer gate.Close()
+	var out strings.Builder
+	cmd.Stdout, cmd.Stderr = &out, &out
+	require.NoError(t, cmd.Start())
+	require.Eventually(t, func() bool {
+		identity, err := os.ReadFile(filepath.Join(dir, "identity"))
+		return err == nil && string(identity) == fmt.Sprintf("nonce %d 456\n", cmd.Process.Pid)
+	}, 3*time.Second, 10*time.Millisecond)
+	_, err = io.WriteString(gate, "nonce\n")
+	require.NoError(t, err)
+	require.NoError(t, cmd.Wait(), out.String())
+	require.Equal(t, fmt.Sprintf("%d\nd\nt\ns\nr\nu\ng\na b\n", cmd.Process.Pid), out.String())
+	info, err := os.Stat(filepath.Join(root, "payload"))
+	require.NoError(t, err)
+	require.Equal(t, os.FileMode(0644), info.Mode().Perm())
+
+	failed := exec.CommandContext(t.Context(), "/bin/sh", "-c", wrapper, "wrapper", dir, "nonce", "", "false")
+	failed.Dir = root
+	require.Error(t, failed.Run())
+	require.Equal(t, 125, failed.ProcessState.ExitCode())
+	require.NoDirExists(t, dir)
+}
+
+func TestWrappedPayloadRestoresOverridesAndInheritedValues(t *testing.T) {
+	var info containerInfo
+	info.Configuration.InitProcess.Environment = []string{"PWD=/original", "SHLVL=19"}
+	req := runtimeio.ExecCommandRequest{Command: "a=b", Args: []string{"", "SHLVL=1"}, Env: map[string]string{"PWD": "/a b", "IFS": ""}}
+	require.Equal(t, []string{"PWD=/a b", "SHLVL=19", "IFS=", "", "a=b", "", "SHLVL=1"}, wrappedPayload(nil, info, req))
 }
 
 type exitStatusError int
@@ -63,7 +86,7 @@ func commandHandshakeRunner(t *testing.T, sandbox, mode string) (*synchronizedRu
 		case reflect.DeepEqual(args, []string{"list", "--all", "--format", "json"}):
 			_, _ = io.WriteString(out, listJSON(sandbox, "running", "[]"))
 			return nil
-		case len(args) == 7 && args[0] == "exec" && args[1] == sandbox && args[2] == "/bin/sh" && args[3] == "-c" && args[4] == `cat "$1/identity"` && args[5] == "opensbx-identity":
+		case len(args) == 7 && args[0] == "exec" && args[1] == sandbox && args[2] == "/bin/sh" && args[3] == "-c" && args[4] == `command -p cat "$1/identity"` && args[5] == "opensbx-identity":
 			if args[6] != identityDir {
 				return fmt.Errorf("identity script used unexpected directory %q", args[6])
 			}
@@ -77,14 +100,12 @@ func commandHandshakeRunner(t *testing.T, sandbox, mode string) (*synchronizedRu
 				_, _ = fmt.Fprintf(out, "%s 300 55\n", token)
 				return nil
 			}
-		case len(args) == 7 && args[0] == "exec" && args[1] == sandbox && args[2] == "/bin/sh" && args[3] == "-c" && args[4] == `rm -f "$1/identity" "$1/identity.tmp"; rmdir "$1"` && args[5] == "opensbx-cleanup":
-			return nil
 		default:
 			return fmt.Errorf("unrecognized handshake argv %#v", args)
 		}
 	}
 	r.start = func(args []string, _ io.Reader, _ io.Writer, _ io.Writer) (Process, error) {
-		if len(args) != 10 || args[0] != "exec" || args[1] != "--interactive" || args[2] != sandbox || args[3] != "/bin/sh" || args[4] != "-c" || args[5] != commandWrapper || args[6] != "opensbx-command" {
+		if len(args) != 11 || args[0] != "exec" || args[1] != "--interactive" || args[2] != sandbox || args[3] != "/bin/sh" || args[4] != "-c" || args[5] != commandWrapper || args[6] != "opensbx-command" {
 			return nil, fmt.Errorf("unrecognized command start argv %#v", args)
 		}
 		identityDir, token = args[7], args[8]

@@ -120,7 +120,9 @@ func targetCompletions(cmd *cobra.Command, prefix string, snapshots bool) ([]str
 		}
 		for _, item := range response.Sandboxes {
 			add(item.ID)
-			add(item.Name)
+			if item.Name != item.ID {
+				add(item.Name)
+			}
 		}
 	}
 	return choices, directive

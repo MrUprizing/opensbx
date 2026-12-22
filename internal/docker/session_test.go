@@ -94,6 +94,33 @@ func TestSessionTTYResizesAndDrainsAfterEOF(t *testing.T) {
 	require.Contains(t, f.execOptions[0], `"ConsoleSize":[24,80]`)
 }
 
+func TestTerminalDeliversEOFWithoutNewlineOrStdin(t *testing.T) {
+	for _, text := range []string{"hello", ""} {
+		c, f := newOwnedFixture(t)
+		session := sandbox.Session{Window: sandbox.Window{Width: 80, Height: 24}, Out: io.Discard}
+		want := "\x04"
+		if text != "" {
+			session.Input = io.NopCloser(strings.NewReader(text))
+			want = text + "\x04\x04"
+		}
+		f.handlers["POST /exec/exec-1/start"] = func(w http.ResponseWriter, r *http.Request) {
+			conn, rw, ok := f.hijackExecAttach(w, r)
+			if !ok {
+				return
+			}
+			defer conn.Close()
+			_ = conn.SetReadDeadline(time.Now().Add(time.Second))
+			got := make([]byte, len(want))
+			_, err := io.ReadFull(rw, got)
+			assert.NoError(t, err)
+			assert.Equal(t, want, string(got))
+		}
+		_, err := c.Session(t.Context(), f.containerID, sandbox.ProcessRequest{Command: "cat"}, session)
+		require.NoError(t, err)
+		require.Contains(t, f.execOptions[0], `"AttachStdin":true`)
+	}
+}
+
 func TestSessionInterruptsBlockedIO(t *testing.T) {
 	for _, failure := range []string{"cancel", "resize"} {
 		t.Run(failure, func(t *testing.T) {

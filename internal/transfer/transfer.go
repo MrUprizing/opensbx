@@ -419,6 +419,15 @@ func CreateTarContents(srcPath string, dst io.Writer) error {
 		return closeErr
 	}
 	if rootInfo.IsDir() {
+		// TMPDIR may be inside the source. Exclude only the archive being
+		// written, including when the paths use different spellings.
+		var archive os.FileInfo
+		if f, ok := dst.(*os.File); ok {
+			archive, err = f.Stat()
+			if err != nil {
+				return err
+			}
+		}
 		err = filepath.WalkDir(srcPath, func(file string, d os.DirEntry, walkErr error) error {
 			if walkErr != nil {
 				return walkErr
@@ -429,6 +438,9 @@ func CreateTarContents(srcPath string, dst io.Writer) error {
 			info, err := d.Info()
 			if err != nil {
 				return err
+			}
+			if archive != nil && os.SameFile(archive, info) {
+				return nil
 			}
 			rel, err := filepath.Rel(srcPath, file)
 			if err != nil {

@@ -50,6 +50,7 @@ func TestTerminalSessionResizeAndEOF(t *testing.T) {
 	client, finish := requestAsync(t, a, req)
 	readFrame(t, client, "started")
 	require.NoError(t, gp.Write(client, gp.Frame{Kind: "resize", Window: sandbox.Window{Width: 120, Height: 40}}))
+	require.NoError(t, gp.Write(client, gp.Frame{Kind: "stdin", Data: []byte("hello")}))
 	require.NoError(t, gp.Write(client, gp.Frame{Kind: "eof"}))
 	var output bytes.Buffer
 	for {
@@ -62,7 +63,7 @@ func TestTerminalSessionResizeAndEOF(t *testing.T) {
 		require.Equal(t, "stdout", frame.Kind)
 		output.Write(frame.Data)
 	}
-	require.Equal(t, "40 120\r\n", output.String())
+	require.True(t, bytes.HasSuffix(output.Bytes(), []byte("hello40 120\r\n")), output.String())
 	finish()
 }
 

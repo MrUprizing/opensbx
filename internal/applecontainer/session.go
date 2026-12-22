@@ -10,7 +10,6 @@ import (
 	"slices"
 	"strconv"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/creack/pty"
@@ -35,7 +34,8 @@ func (c *Client) Session(ctx context.Context, id string, req sandbox.ProcessRequ
 	if err := c.repo.WithContext(open).RequireIdle("container", id); err != nil {
 		return 0, err
 	}
-	if err := c.running(open, id); err != nil {
+	info, err := c.runningInfo(open, id)
+	if err != nil {
 		return 0, err
 	}
 	finish()
@@ -60,11 +60,13 @@ func (c *Client) Session(ctx context.Context, id string, req sandbox.ProcessRequ
 	if tty {
 		// Apple resizes the guest *after* starting the process. Seed the size
 		// before a short command can observe 0x0; keep all user data in argv.
-		args = append(args, "/bin/sh", "-c", `if command -v stty >/dev/null; then stty rows "$1" cols "$2"; fi; shift 2; exec "$@"`,
+		args = append(args, "/bin/sh", "-c", `if command -p -v stty >/dev/null; then command -p stty rows "$1" cols "$2"; fi`+execPayload,
 			"opensbx-tty", strconv.Itoa(int(session.Window.Height)), strconv.Itoa(int(session.Window.Width)))
+		args = wrappedPayload(args, info, runtimeio.ExecCommandRequest(req))
+	} else {
+		args = append(args, req.Command)
+		args = append(args, req.Args...)
 	}
-	args = append(args, req.Command)
-	args = append(args, req.Args...)
 	if tty {
 		runner, ok := c.runner.(cliRunner)
 		if !ok {
@@ -121,12 +123,19 @@ func (r cliRunner) terminal(ctx context.Context, args []string, session sandbox.
 	defer cancel(nil)
 	cmd := exec.CommandContext(ctx, r.path, args...)
 	cmd.Env = cliEnv()
+	// Only stdin needs a controlling terminal for resize and input. A second
+	// terminal on output makes the CLI add cursor controls and translate CRLF.
+	output, err := cmd.StdoutPipe()
+	if err != nil {
+		return err
+	}
+	cmd.Stderr = cmd.Stdout
 	master, err := pty.StartWithSize(cmd, terminalSize(session.Window))
 	if err != nil {
 		return err
 	}
 	started()
-	return attachTerminal(ctx, cancel, cmd, master, session)
+	return attachTerminal(ctx, cancel, cmd, master, output, session)
 }
 
 func terminalSize(w sandbox.Window) *pty.Winsize {
@@ -150,7 +159,7 @@ func forwardResizes(ctx context.Context, cancel context.CancelCauseFunc, master 
 	}
 }
 
-func attachTerminal(ctx context.Context, cancel context.CancelCauseFunc, cmd *exec.Cmd, master *os.File, session sandbox.Session) error {
+func attachTerminal(ctx context.Context, cancel context.CancelCauseFunc, cmd *exec.Cmd, master *os.File, output io.Reader, session sandbox.Session) error {
 	// Do not let the host line discipline echo or consume input (including
 	// EOF) while the Apple CLI is still setting up its console.
 	if _, err := term.MakeRaw(int(master.Fd())); err != nil {
@@ -168,21 +177,21 @@ func attachTerminal(ctx context.Context, cancel context.CancelCauseFunc, cmd *ex
 		wg.Wait()
 		_ = master.Close()
 	}()
+	terminal := sandbox.TerminalInput{Dst: master}
 	if session.Input != nil {
 		wg.Go(func() {
-			if _, err := io.Copy(master, session.Input); err == nil {
-				_, _ = master.Write([]byte{4})
+			if _, err := io.Copy(&terminal, session.Input); err == nil {
+				terminal.EOF()
 			}
 		})
 	} else {
-		_, _ = master.Write([]byte{4})
+		terminal.EOF()
 	}
 	wg.Go(func() { forwardResizes(ctx, cancel, master, session.Resize) })
-	_, err := io.Copy(session.Out, master)
-	if err != nil && !errors.Is(err, syscall.EIO) {
+	if _, err := io.Copy(session.Out, output); err != nil {
 		cancel(err)
 	}
-	err = cmd.Wait()
+	err := cmd.Wait()
 	if ctx.Err() != nil {
 		return context.Cause(ctx)
 	}

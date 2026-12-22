@@ -28,6 +28,7 @@ type containerInfo struct {
 		ReadOnly        bool
 		CapDrop, CapAdd []string
 		Image           struct{ Reference string }
+		InitProcess     struct{ Environment []string }
 		Resources       struct {
 			CPUs          float64
 			MemoryInBytes int64

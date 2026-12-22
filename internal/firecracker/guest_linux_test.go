@@ -441,4 +441,5 @@ func TestGuestCommandAdmission(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, rows, 1)
 	require.Nil(t, rows[0].ExitCode)
+	require.True(t, rows[0].Unobserved)
 }

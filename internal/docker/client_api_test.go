@@ -216,6 +216,9 @@ func TestDockerClientPingCacheInvalidationAndStateConflicts(t *testing.T) {
 	if err := dc.Stop(context.Background(), "container-1"); err != ErrAlreadyStopped {
 		t.Fatalf("Stop() stopped sandbox error = %v", err)
 	}
+	if err := dc.RenewExpiration(t.Context(), "container-1", 10); err != ErrNotRunning {
+		t.Fatalf("renew stopped sandbox: %v", err)
+	}
 	if err := dc.Pause(context.Background(), "container-1"); err != ErrNotRunning {
 		t.Fatalf("Pause() stopped sandbox error = %v", err)
 	}

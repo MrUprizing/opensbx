@@ -52,7 +52,7 @@ func commandTable(out io.Writer, items []models.CommandDetail) error {
 		status := "running"
 		if cmd.ExitCode != nil {
 			status = fmt.Sprintf("exit %d", *cmd.ExitCode)
-		} else if cmd.FinishedAt != nil {
+		} else if cmd.Unobserved || cmd.FinishedAt != nil {
 			status = "unknown"
 		}
 		rows = append(rows, []string{cmd.ID, cmd.Name, status, relative(now, time.UnixMilli(cmd.StartedAt)), cmd.Cwd})

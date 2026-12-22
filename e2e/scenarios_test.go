@@ -573,9 +573,17 @@ func (h *harness) abruptRecovery(t *testing.T) {
 	var read models.FileReadResponse
 	h.api(t, "GET", file, nil, 200, &read)
 	require.Equal(t, sb.ID, read.Content)
-	require.Contains(t, string(h.api(t, "GET", "/v1/sandboxes/"+sb.ID+"/cmd", nil, 200, nil)), command.Name)
+	var history models.CommandListResponse
+	h.api(t, "GET", "/v1/sandboxes/"+sb.ID+"/cmd", nil, 200, &history)
+	require.Len(t, history.Commands, 1)
+	require.Equal(t, command.ID, history.Commands[0].ID)
+	require.Equal(t, command.Name, history.Commands[0].Name)
+	require.True(t, history.Commands[0].Unobserved)
+	require.Nil(t, history.Commands[0].ExitCode)
+	require.Nil(t, history.Commands[0].FinishedAt)
 	h.api(t, "POST", "/v1/sandboxes/"+sb.ID+"/stop", nil, 200, nil)
 	require.False(t, h.inspect(t, sb.ID).Running)
+	h.api(t, "POST", "/v1/sandboxes/"+sb.ID+"/renew-expiration", models.RenewExpirationRequest{Timeout: 60}, 409, nil)
 	h.remove(t, sb.ID)
 }
 

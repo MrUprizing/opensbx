@@ -18,7 +18,6 @@ func (e mcpInvalid) Error() string { return string(e) }
 
 var (
 	errMCPOutputLimit = errors.New("combined command output exceeds 8 MiB")
-	errMCPEncoding    = errors.New("command output is not UTF-8")
 	errMCPExit        = errors.New("unconfirmed guest exit status")
 )
 
@@ -48,10 +47,11 @@ func mcpError(err error) ErrorResponse {
 		return ErrorResponse{"CONFLICT", "operation conflicts with the current resource state"}
 	case errors.Is(err, errMCPOutputLimit), errors.Is(err, sandbox.ErrLogTruncated):
 		return ErrorResponse{"OUTPUT_LIMIT", "output exceeded the capture limit"}
-	case errors.Is(err, errMCPEncoding):
-		return ErrorResponse{"INVALID_OUTPUT", errMCPEncoding.Error()}
 	case errors.Is(err, errMCPExit):
 		return ErrorResponse{"INVALID_OUTPUT", errMCPExit.Error()}
+	}
+	if invalid, ok := err.(encodingError); ok {
+		return ErrorResponse{"INVALID_OUTPUT", invalid.Error()}
 	}
 	if invalid, ok := err.(mcpInvalid); ok {
 		return ErrorResponse{"BAD_REQUEST", invalid.Error()}

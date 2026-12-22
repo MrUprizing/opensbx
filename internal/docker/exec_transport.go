@@ -119,21 +119,15 @@ func (c *Client) execWithStdin(ctx context.Context, id string, cmd []string, std
 		return execResult{}, err
 	}
 
-	// Inspect the exec instance to retrieve the exit code.
-	inspect, err := c.cli.ExecInspect(ctx, execCfg.ID, moby.ExecInspectOptions{})
+	// Only repeat inspection: the file operation may already have taken effect.
+	exitCode, err := c.waitExecExit(ctx, id, execCfg.ID)
 	if err != nil {
 		return execResult{}, err
-	}
-	if err := ctx.Err(); err != nil {
-		return execResult{}, err
-	}
-	if inspect.Running {
-		return execResult{}, errors.New("docker synchronous exec ended before confirmed completion")
 	}
 
 	return execResult{
 		stdout:   stdout.String(),
 		stderr:   stderr.String(),
-		exitCode: inspect.ExitCode,
+		exitCode: exitCode,
 	}, nil
 }

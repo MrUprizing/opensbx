@@ -46,6 +46,7 @@ func (h *harness) developerWorkflow(t *testing.T) {
 	require.Equal(t, 7, exit.ExitCode(), "stdout=%s stderr=%s", out, stderr)
 	require.JSONEq(t, `{"stdout":"flag","stderr":"err","exit_code":7}`, string(out))
 	require.Contains(t, string(cli([]byte("hello\n"), "run", "-it", importedImage, "--", "sh", "-c", `test -t 0 && read x && printf "read:%s" "$x"`)), "read:hello")
+	require.Contains(t, string(cli([]byte("partial"), "run", "-it", importedImage, "--", "sh", "-c", `value=$(timeout 5 cat) && printf "read:%s" "$value"`)), "read:partial")
 	var initial, final struct {
 		Sandboxes []models.SandboxSummary `json:"sandboxes"`
 	}
@@ -66,6 +67,13 @@ func (h *harness) developerWorkflow(t *testing.T) {
 		"--", "sh", "-c", `printf '%s' "$dir $token $stat $rest $start $gate"`)))
 	require.True(t, bytes.Equal(data, cli(data, "exec", "-i", id, "--", "cat")))
 	require.Contains(t, string(cli(nil, "exec", "-t", id, "--", "sh", "-c", "test -t 1 && stty size")), "24 80")
+	require.Equal(t, "done\r\n", string(cli(nil, "exec", "-t", id, "--", "sh", "-c", `timeout 5 cat && echo done`)))
+	if h.runtime == "container" {
+		env := string(cli(nil, "exec", id, "-e", "PATH=/missing", "-e", "PWD=/custom", "-e", "SHLVL=19", "--", "/bin/busybox", "env"))
+		require.Contains(t, env, "PWD=/custom\n")
+		require.Contains(t, env, "SHLVL=19\n")
+		require.Equal(t, cli(nil, "exec", "-i", id, "--", "sh", "-c", "umask"), cli(nil, "exec", id, "--", "sh", "-c", "umask"))
+	}
 	src := filepath.Join(dir, "src")
 	require.NoError(t, os.MkdirAll(filepath.Join(src, "empty"), 0700))
 	require.NoError(t, os.WriteFile(filepath.Join(src, "file"), data, 0755))

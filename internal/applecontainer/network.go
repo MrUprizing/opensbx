@@ -3,12 +3,14 @@ package applecontainer
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"sort"
 	"strconv"
 	"strings"
 
 	"opensbx/internal/runtimeio"
+	"opensbx/internal/sandbox"
 )
 
 func keys(m map[string]string) []string {
@@ -44,7 +46,7 @@ func normalizePorts(ports []string) ([]string, error) {
 		}
 		n, err := strconv.Atoi(parts[0])
 		if err != nil || n < 2 || n > 65535 {
-			return nil, errors.New("runtime: Apple container ports must be between 2 and 65535")
+			return nil, fmt.Errorf("%w: Apple container ports must be between 2 and 65535", sandbox.ErrUnsupported)
 		}
 		proto := "tcp"
 		if len(parts) == 2 {

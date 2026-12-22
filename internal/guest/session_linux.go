@@ -80,6 +80,11 @@ func sessionInput(f *os.File, input io.WriteCloser, master *os.File, id *identit
 	// A closed stdin is not a detach. Keep reading control frames so that a
 	// later disconnect or window resize still reaches the active session.
 	defer id.signal(9)
+	terminal := sandbox.TerminalInput{Dst: input}
+	var dst io.Writer = input
+	if master != nil {
+		dst = &terminal
+	}
 	eof := false
 	for {
 		frame, err := gp.Read(f)
@@ -91,7 +96,7 @@ func sessionInput(f *os.File, input io.WriteCloser, master *os.File, id *identit
 			if eof {
 				return
 			}
-			if _, err := input.Write(frame.Data); err != nil && !errors.Is(err, unix.EPIPE) {
+			if _, err := dst.Write(frame.Data); err != nil && !errors.Is(err, unix.EPIPE) {
 				return
 			}
 		case "resize":
@@ -106,7 +111,7 @@ func sessionInput(f *os.File, input io.WriteCloser, master *os.File, id *identit
 			if master == nil {
 				_ = input.Close()
 			} else {
-				_, _ = input.Write([]byte{4})
+				terminal.EOF()
 			}
 		default:
 			return

@@ -19,6 +19,7 @@ import (
 // @Param        id    path      string  true  "Sandbox ID"
 // @Param        path  query     string  true  "File path inside the sandbox"
 // @Success      200   {object}  models.FileReadResponse
+// @Failure      422   {object}  ErrorResponse "File content is not UTF-8"
 // @Failure      400   {object}  ErrorResponse
 // @Failure      404   {object}  ErrorResponse
 // @Failure      500   {object}  ErrorResponse
@@ -123,6 +124,7 @@ func (h *Handler) deleteFile(c *gin.Context) {
 // @Param        id    path      string  true   "Sandbox ID"
 // @Param        path  query     string  false  "Directory path (default: /)"
 // @Success      200   {object}  models.FileListResponse
+// @Failure      422   {object}  ErrorResponse "Directory listing is not UTF-8"
 // @Failure      404   {object}  ErrorResponse
 // @Failure      500   {object}  ErrorResponse
 // @Security     ApiKeyAuth

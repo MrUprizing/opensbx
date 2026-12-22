@@ -54,7 +54,7 @@ func (c *Client) attachSession(ctx context.Context, id string, opts moby.ExecCre
 func (c *Client) Session(ctx context.Context, id string, req sandbox.ProcessRequest, session sandbox.Session) (int, error) {
 	in := session.Input
 	opts := moby.ExecCreateOptions{
-		AttachStdin: in != nil, AttachStdout: true, AttachStderr: true,
+		AttachStdin: in != nil || session.Window.Width != 0, AttachStdout: true, AttachStderr: true,
 		TTY:         session.Window.Width != 0,
 		ConsoleSize: moby.ConsoleSize{Height: uint(session.Window.Height), Width: uint(session.Window.Width)},
 		Cmd:         append([]string{req.Command}, req.Args...), WorkingDir: req.Cwd,
@@ -94,18 +94,16 @@ func (c *Client) Session(ctx context.Context, id string, req sandbox.ProcessRequ
 		}()
 		defer func() { cancel(nil); <-done }()
 	}
+	terminal := sandbox.TerminalInput{Dst: conn.Conn}
 	if in != nil {
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
-			if _, err := io.Copy(conn.Conn, in); err != nil {
-				return
-			}
 			if opts.TTY {
-				// A PTY has no half-close. Closing the attachment here also
-				// drops pending output; send canonical terminal EOF instead.
-				_, _ = conn.Conn.Write([]byte{4})
-			} else {
+				if _, err := io.Copy(&terminal, in); err == nil {
+					terminal.EOF()
+				}
+			} else if _, err := io.Copy(conn.Conn, in); err == nil {
 				_ = conn.CloseWrite()
 			}
 		}()
@@ -114,6 +112,8 @@ func (c *Client) Session(ctx context.Context, id string, req sandbox.ProcessRequ
 			_ = in.Close()
 			<-done
 		}()
+	} else if opts.TTY {
+		terminal.EOF()
 	}
 	if opts.TTY {
 		_, err = io.Copy(session.Out, conn.Reader)
@@ -135,6 +135,9 @@ func (c *Client) waitExecExit(ctx context.Context, id, execID string) (int, erro
 	defer end()
 	for {
 		status, err := c.cli.ExecInspect(wait, execID, moby.ExecInspectOptions{})
+		if wait.Err() != nil {
+			return 0, wait.Err()
+		}
 		if err != nil {
 			return 0, err
 		}

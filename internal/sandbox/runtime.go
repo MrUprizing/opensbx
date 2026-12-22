@@ -81,6 +81,7 @@ type Command struct {
 	Args       []string
 	Cwd        string
 	ExitCode   *int
+	Unobserved bool
 	StartedAt  int64
 	FinishedAt *int64
 }

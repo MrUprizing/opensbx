@@ -13,14 +13,19 @@ import (
 )
 
 func (c *Client) running(ctx context.Context, id string) error {
+	_, err := c.runningInfo(ctx, id)
+	return err
+}
+
+func (c *Client) runningInfo(ctx context.Context, id string) (containerInfo, error) {
 	info, err := c.lookup(ctx, id)
 	if err != nil {
-		return err
+		return containerInfo{}, err
 	}
 	if info.Status.State != "running" {
-		return sandbox.ErrNotRunning
+		return containerInfo{}, sandbox.ErrNotRunning
 	}
-	return nil
+	return info, nil
 }
 func validGuestPath(path string) error {
 	if path == "" || strings.ContainsRune(path, 0) {

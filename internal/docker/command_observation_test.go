@@ -403,6 +403,13 @@ func TestCommandStreamEOFDoesNotProveProcessExit(t *testing.T) {
 	require.NoError(t, err)
 	_, err = c.WaitCommand(t.Context(), f.containerID, cmd.ID)
 	require.ErrorContains(t, err, "without confirmed termination")
+	detail, err := c.GetCommand(t.Context(), f.containerID, cmd.ID)
+	require.NoError(t, err)
+	require.True(t, detail.Unobserved)
+	c.commands.Delete(cmd.ID)
+	history, err := c.ListCommands(t.Context(), f.containerID)
+	require.NoError(t, err)
+	require.Equal(t, []runtimeio.CommandDetail{detail}, history)
 	record, err := c.repo.FindCommandByID(cmd.ID)
 	require.NoError(t, err)
 	require.NotNil(t, record)
@@ -503,9 +510,16 @@ func (r canceledInput) Read([]byte) (int, error) {
 
 func TestSynchronousExecRequiresConfirmedCompletion(t *testing.T) {
 	c, f := newDockerFixture(t)
-	f.handlers["GET /exec/exec-1/json"] = dockerJSON(`{"ID":"exec-1","Running":true}`)
-	_, err := c.execWithStdin(t.Context(), f.containerID, []string{"cat"}, strings.NewReader("hello"))
-	require.ErrorContains(t, err, "before confirmed completion")
+	var inspections atomic.Int32
+	f.handlers["GET /exec/exec-1/json"] = func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = fmt.Fprintf(w, `{"ID":"exec-1","ContainerID":"container-1","Running":%t,"ExitCode":7}`, inspections.Add(1) == 1)
+	}
+	result, err := c.execWithStdin(t.Context(), f.containerID, []string{"cat"}, strings.NewReader("hello"))
+	require.NoError(t, err)
+	require.Equal(t, 7, result.exitCode)
+	require.Equal(t, "output\n", result.stdout)
+	require.EqualValues(t, 2, inspections.Load())
+	require.Len(t, f.execCreates, 1)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	_, err = c.execWithStdin(ctx, f.containerID, []string{"cat"}, canceledInput{cancel})

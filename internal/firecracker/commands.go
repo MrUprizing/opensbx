@@ -164,7 +164,10 @@ func (c *Client) ListCommands(ctx context.Context, id string) ([]runtimeio.Comma
 				return nil, err
 			}
 		}
-		out = append(out, commandDetail(&row))
+		d := commandDetail(&row)
+		_, watching := c.commands.Load(row.ID)
+		d.Unobserved = row.ExitCode == nil && !watching
+		out = append(out, d)
 	}
 	return out, ctx.Err()
 }

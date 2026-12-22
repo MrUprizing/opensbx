@@ -284,7 +284,10 @@ printf 'hello\n' | opensbx exec -i "$SANDBOX_ID" -- cat
 
 `-i` connects stdin; `-t` requests a pseudo-terminal with merged stdout/stderr
 and terminal resizing (80×24 if no local terminal). Use `-i` alone for binary
-pipes. These flags exclude `--json`, `--quiet` and `--detach`. With `-it`,
+pipes. When input ends (immediately with `-t` alone), OpenSBX sends terminal
+EOF, flushing a partial line first. This assumes canonical mode with Ctrl+D
+as EOF. Raw-mode programs interpret these bytes themselves.
+These flags exclude `--json`, `--quiet` and `--detach`. With `-it`,
 Ctrl+C travels through the terminal to the guest. This direct session has no
 retained command ID, log replay or separate signal helper. Disconnecting from
 `exec` closes the attachment; it does not guarantee the guest process stopped.
@@ -305,10 +308,13 @@ opensbx sandbox network "$SANDBOX_ID"
 
 Create supports repeatable `--port/-p` (guest ports 1–65535, optional `/tcp` or
 `/udp`) and `--env/-e KEY=VALUE`. The backend assigns host ports and enforces its
-own limits and runtime capabilities; unsupported Apple operations fail honestly.
+own limits. Apple Container supports guest ports 2–65535.
 `--ttl` uses Go durations such as `30s`, `15m` or `2h`, must resolve to whole seconds
 and fit the duration/integer range. Create `0s` uses the backend default; renew
-requires a positive TTL. Memory requires explicit units: `MiB/GiB/KiB` are binary,
+requires a positive TTL and returns HTTP 409 for a stopped sandbox.
+Apple Container does not report a stop timestamp. Its sandbox `finished_at`
+is available only when the current daemon observed the stop.
+Memory requires explicit units: `MiB/GiB/KiB` are binary,
 `MB/GB/KB` decimal, `B` bytes. The result must be an exact whole MiB within 0–8192
 (for example, `1GiB` = 1024 MiB; `512MB` is not an exact whole MiB and is rejected).
 Backend memory fields are MiB despite historical “MB” labels. `--cpus` accepts
@@ -406,6 +412,10 @@ mean the daemon is unavailable, and the CLI never retries the mutation. After
 confirmed completion, a log stream that fails to close within
 five seconds produces an honest observation error.
 
+If the daemon loses track of a command before confirming its exit, `command list`
+shows `unknown` in a terminal. The JSON history marks the entry `"unobserved":true`
+and omits the unconfirmed exit code. The process may still be running.
+
 Logs default to a snapshot; `--follow/-f` consumes retained NDJSON records.
 `--json --follow` is rejected (use a JSON snapshot or raw follow). Logs exist only
 while the current server retains them; history surviving a restart does not imply
@@ -414,7 +424,8 @@ Docker retains a **1 MiB tail each of stdout and stderr**, and Apple and Firecra
 tail each**. Docker normally evicts completed in-memory commands after five minutes;
 Apple and Firecracker retain up to 128 tracked commands and can evict completed ones to make room.
 Snapshot endpoints return only these bounded tails, not a promise of complete
-history; an overwritten tail can begin inside a multibyte character.
+history; an overwritten tail can begin inside a multibyte character. A snapshot
+containing invalid UTF-8 fails with `INVALID_OUTPUT` (HTTP 422).
 
 Streaming emits available text promptly, including carriage-return progress and
 final unterminated text, in chunks of at most **32 KiB**, carrying only incomplete
@@ -460,7 +471,8 @@ explicit `--input PATH`. An empty `--input` path is rejected before reading stdi
 Interactive terminal stdin is rejected with a usage example. Read returns exact
 unadorned text without adding a newline. Directory listings preserve newline/tab layout but visibly escape
 ESC/OSC and other harmful controls; `--json` retains the wrapper and original text
-for both read and list. Use [push and pull](#binary-files-and-directories) for
+for both read and list. Invalid UTF-8 in either response results in
+`INVALID_OUTPUT` (HTTP 422). Use [push and pull](#binary-files-and-directories) for
 binary data or recursive copying.
 Remove uses backend deletion semantics (directories may be removed recursively);
 review the guest path first.

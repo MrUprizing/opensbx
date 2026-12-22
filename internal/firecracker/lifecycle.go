@@ -294,8 +294,19 @@ func (c *Client) RenewExpiration(ctx context.Context, id string, timeout int) er
 	if timeout <= 0 || int64(timeout) > math.MaxInt64/int64(time.Second) {
 		return sandbox.ErrInvalidInput
 	}
-	if _, err := c.owned(id); err != nil {
+	row, err := c.owned(id)
+	if err != nil {
 		return err
+	}
+	if err := c.repo.RequireIdle(kind, id); err != nil {
+		return err
+	}
+	state, err := c.backend.state(ctx, id, row.AttemptToken)
+	if err != nil {
+		return err
+	}
+	if state != "running" && state != "paused" {
+		return sandbox.ErrNotRunning
 	}
 	deadline := time.Now().Add(time.Duration(timeout) * time.Second)
 	if err = c.repo.SetDeadline(id, kind, &deadline); err != nil {

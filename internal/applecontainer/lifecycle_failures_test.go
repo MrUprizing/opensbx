@@ -77,6 +77,13 @@ func TestForeignRuntimeRejectedBeforeNativeCalls(t *testing.T) {
 	require.NotNil(t, stored)
 }
 
+func TestRenewStoppedSandboxDoesNotScheduleExpiration(t *testing.T) {
+	c, repo, _ := lifecycleFixture(t, expectCLI(t, inventoryStep(listJSON(fixtureID, "stopped", "[]"))))
+	require.NoError(t, repo.CreateOwnership(fixtureOwner()))
+	require.ErrorIs(t, c.RenewExpiration(t.Context(), fixtureID, 60), sandbox.ErrNotRunning)
+	require.Nil(t, c.getTimerEntry(fixtureID))
+}
+
 func TestPendingStartBlocksOtherMutations(t *testing.T) {
 	list := inventoryStep(listJSON(fixtureID, "stopped", "[]"))
 	c, repo, _ := lifecycleFixture(t, expectCLI(t, list, list, list))

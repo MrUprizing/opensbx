@@ -447,7 +447,7 @@ func TestDynamicCompletionReadsSandboxHintsWithoutMutation(t *testing.T) {
 			t.Errorf("completion made unexpected request %s %s", r.Method, r.URL.RequestURI())
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, `{"sandboxes":[{"id":"sbx-123","name":"demo"},{"id":"unsafe","name":"bad name\u001b"}]}`)
+		_, _ = io.WriteString(w, `{"sandboxes":[{"id":"sbx-123","name":"sbx-123"},{"id":"unsafe","name":"bad name\u001b"}]}`)
 	})
 	defer server.Close()
 	t.Setenv("ADDR", addr)

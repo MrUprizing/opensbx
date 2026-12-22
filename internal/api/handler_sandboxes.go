@@ -249,6 +249,7 @@ func (h *Handler) resumeSandbox(c *gin.Context) {
 // @Param        id    path      string                          true  "Sandbox ID"
 // @Param        body  body      models.RenewExpirationRequest   true  "New timeout"
 // @Success      200   {object}  models.RenewExpirationResponse
+// @Failure      409   {object}  ErrorResponse "Sandbox is stopped"
 // @Failure      400   {object}  ErrorResponse
 // @Failure      404   {object}  ErrorResponse
 // @Failure      500   {object}  ErrorResponse

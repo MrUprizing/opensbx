@@ -19,28 +19,55 @@ import (
 const commandLogLimit = 256 << 10
 const maxTrackedCommands = 128
 
-// The wrapper publishes its PID/starttime before the payload is allowed to
-// start. exec replaces the wrapper without changing either. All user values
-// are positional argv, never shell source. There is no host filesystem mount.
-// Isolate scratch variables from exported guest values. $$ still refers to
-// the parent shell that will exec the payload.
+// Restore shell-initialized variables from positional data. The empty
+// separator keeps executable names containing '=' out of the export loop.
+const execPayload = `
+shift 2
+while [ -n "$1" ]; do export "$1" || exit 125; shift; done
+shift
+exec "$@"
+`
+
+func wrappedPayload(args []string, info containerInfo, req runtimeio.ExecCommandRequest) []string {
+	for _, key := range []string{"PWD", "SHLVL", "IFS"} {
+		value, ok := req.Env[key]
+		if !ok {
+			for _, entry := range info.Configuration.InitProcess.Environment {
+				if value, ok = strings.CutPrefix(entry, key+"="); ok {
+					break
+				}
+			}
+		}
+		if ok {
+			args = append(args, key+"="+value)
+		}
+	}
+	return append(append(args, "", req.Command), req.Args...)
+}
+
+// The subshell isolates scratch variables and umask. $$ identifies the
+// parent that will exec the payload, preserving its PID and start time.
+// Remove the private directory before exec: a stopped guest cannot run a
+// cleanup command, and snapshots include its writable filesystem.
 const commandWrapper = `
-umask 077
 (
+umask 077
+set -f
 dir=$1; token=$2
-mkdir "$dir" || exit 125
+command -p mkdir "$dir" || exit 125
+trap 'command -p rm -f "$dir/identity.tmp" "$dir/identity"; command -p rmdir "$dir"' EXIT
 IFS= read -r stat < "/proc/$$/stat" || exit 125
 rest=${stat##*) }
 start=$(set -- $rest; shift 19; printf '%s' "$1")
 case "$start" in ''|*[!0-9]*) exit 125;; esac
 printf '%s %s %s\n' "$token" "$$" "$start" > "$dir/identity.tmp" || exit 125
-mv "$dir/identity.tmp" "$dir/identity" || exit 125
+command -p mv "$dir/identity.tmp" "$dir/identity" || exit 125
 IFS= read -r gate || exit 125
 [ "$gate" = "$token" ] || exit 125
+command -p rm "$dir/identity" && command -p rmdir "$dir" || exit 125
+trap - EXIT
 ) || exit 125
-shift 2
-exec "$@"
-`
+` + execPayload
 
 // Numeric signals here are Linux guest signal numbers, not Darwin numbers.
 // The /proc check narrows but cannot remove the check-to-kill kernel race.
@@ -105,10 +132,11 @@ func (c *Client) ExecCommand(ctx context.Context, sandbox string, req runtimeio.
 	if err := c.repo.RequireIdle("container", sandbox); err != nil {
 		return zero, err
 	}
-	if err := c.running(ctx, sandbox); err != nil {
+	info, err := c.runningInfo(ctx, sandbox)
+	if err != nil {
 		return zero, err
 	}
-	return c.startCommand(sandbox, req)
+	return c.startCommand(sandbox, info, req)
 }
 
 func (c *Client) reserveCommand() error {
@@ -137,7 +165,7 @@ func (c *Client) reserveCommand() error {
 	return nil
 }
 
-func (c *Client) startCommand(sandbox string, req runtimeio.ExecCommandRequest) (runtimeio.CommandDetail, error) {
+func (c *Client) startCommand(sandbox string, info containerInfo, req runtimeio.ExecCommandRequest) (runtimeio.CommandDetail, error) {
 	var zero runtimeio.CommandDetail
 	args := []string{"exec", "--interactive"}
 	if req.Cwd != "" {
@@ -170,8 +198,8 @@ func (c *Client) startCommand(sandbox string, req runtimeio.ExecCommandRequest) 
 		}
 	}()
 	dir := "/tmp/opensbx-" + id
-	args = append(args, sandbox, "/bin/sh", "-c", commandWrapper, "opensbx-command", dir, id, req.Command)
-	args = append(args, req.Args...)
+	args = append(args, sandbox, "/bin/sh", "-c", commandWrapper, "opensbx-command", dir, id)
+	args = wrappedPayload(args, info, req)
 	encoded, err := json.Marshal(req.Args)
 	if err != nil {
 		return zero, err
@@ -213,12 +241,6 @@ func (c *Client) startCommand(sandbox string, req runtimeio.ExecCommandRequest) 
 		r.persistErr = c.repo.UpdateCommandFinished(id, exit, at)
 		r.mu.Unlock()
 		close(r.done)
-		// Exact generated directory only; never supplied by an API caller.
-		cleanup, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		if _, err := c.lookup(cleanup, sandbox); err == nil {
-			_, _ = c.run(cleanup, nil, "exec", sandbox, "/bin/sh", "-c", `rm -f "$1/identity" "$1/identity.tmp"; rmdir "$1"`, "opensbx-cleanup", dir)
-		}
 	}()
 	// Handshake has its own bounded lifetime; disconnecting the HTTP caller
 	// does not cancel an accepted guest command.
@@ -226,7 +248,7 @@ func (c *Client) startCommand(sandbox string, req runtimeio.ExecCommandRequest) 
 	defer cancel()
 	defer gate.Close()
 	for {
-		b, readErr := c.run(ready, nil, "exec", sandbox, "/bin/sh", "-c", `cat "$1/identity"`, "opensbx-identity", dir)
+		b, readErr := c.run(ready, nil, "exec", sandbox, "/bin/sh", "-c", `command -p cat "$1/identity"`, "opensbx-identity", dir)
 		if readErr == nil {
 			fields := strings.Fields(string(b))
 			if len(fields) != 3 || fields[0] != id {

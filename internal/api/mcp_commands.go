@@ -149,7 +149,7 @@ func runMCPCommand(ctx context.Context, d *facade, id string, req models.ExecCom
 		return models.RunResult{}, errMCPExit
 	}
 	if !utf8.Valid(stdout.Bytes()) || !utf8.Valid(stderr.Bytes()) {
-		return models.RunResult{}, errMCPEncoding
+		return models.RunResult{}, errCommandEncoding
 	}
 	return models.RunResult{ExitCode: code, Stdout: stdout.String(), Stderr: stderr.String()}, nil
 }

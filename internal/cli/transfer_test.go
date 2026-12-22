@@ -60,6 +60,9 @@ func sendArchive(w http.ResponseWriter, data []byte, status string) {
 
 func TestFilePushBinaryAndDirectory(t *testing.T) {
 	dir := t.TempDir()
+	for _, key := range []string{"TMPDIR", "TMP", "TEMP"} {
+		t.Setenv(key, dir)
+	}
 	src := filepath.Join(dir, "tool")
 	data := []byte{0, 255, 1, 2}
 	require.NoError(t, os.WriteFile(src, data, 0700))

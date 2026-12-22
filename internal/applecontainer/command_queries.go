@@ -23,7 +23,9 @@ func (c *Client) GetCommand(ctx context.Context, sandbox, id string) (runtimeio.
 	if r := c.commands[id]; r != nil {
 		return r.snapshot()
 	}
-	return commandDetail(*row), nil
+	d := commandDetail(*row)
+	d.Unobserved = row.ExitCode == nil
+	return d, nil
 }
 func (c *Client) ListCommands(ctx context.Context, sandbox string) ([]runtimeio.CommandDetail, error) {
 	if _, err := c.owned(sandbox); err != nil {
@@ -35,7 +37,18 @@ func (c *Client) ListCommands(ctx context.Context, sandbox string) ([]runtimeio.
 	}
 	out := make([]runtimeio.CommandDetail, 0, len(rows))
 	for _, row := range rows {
-		out = append(out, commandDetail(row))
+		d := commandDetail(row)
+		if row.ExitCode == nil {
+			c.mu.Lock()
+			r := c.commands[row.ID]
+			c.mu.Unlock()
+			if r == nil {
+				d.Unobserved = true
+			} else if d, err = r.snapshot(); err != nil {
+				return nil, err
+			}
+		}
+		out = append(out, d)
 	}
 	return out, nil
 }

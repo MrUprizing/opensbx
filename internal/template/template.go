@@ -48,19 +48,30 @@ type Security struct {
 	NoNewPrivileges     *bool   `yaml:"no_new_privileges,omitempty" json:"no_new_privileges,omitempty"`
 }
 
-// YAML rejects UTF-16 escapes individually. Combine only paired JSON escapes
-// without decoding into a map, which would discard duplicate keys.
-func normalizeJSONPairs(data []byte) []byte {
-	if !bytes.Contains(data, []byte(`\u`)) || !json.Valid(data) {
+// YAML folds literal NEL into a space, rejects other C1 controls and
+// rejects UTF-16 escapes individually. Preserve JSON strings without
+// decoding into a map, which would discard duplicate keys.
+func normalizeJSON(data []byte) []byte {
+	if !json.Valid(data) {
 		return data
 	}
 	var out []byte
 	start := 0
-	for i := 0; i+12 <= len(data); i++ {
+	for i := 0; i < len(data); i++ {
+		if data[i] >= 0x7f {
+			r, size := utf8.DecodeRune(data[i:])
+			if r <= 0x9f {
+				out = append(out, data[start:i]...)
+				out = fmt.Appendf(out, `\u%04x`, r)
+				start = i + size
+			}
+			i += size - 1
+			continue
+		}
 		if data[i] != '\\' {
 			continue
 		}
-		if data[i+1] != 'u' || data[i+6] != '\\' || data[i+7] != 'u' {
+		if i+12 > len(data) || data[i+1] != 'u' || data[i+6] != '\\' || data[i+7] != 'u' {
 			i++ // Skip the escape, including a literal backslash.
 			continue
 		}
@@ -87,7 +98,7 @@ func Parse(data []byte) (Template, error) {
 	if len(data) > MaxBytes {
 		return value, errors.New("template exceeds the 1 MiB limit")
 	}
-	data = normalizeJSONPairs(data)
+	data = normalizeJSON(data)
 	dec := yaml.NewDecoder(bytes.NewReader(data))
 	dec.KnownFields(true)
 	if err := dec.Decode(&value); err != nil {

@@ -79,6 +79,7 @@ type CommandDetail struct {
 	Args           []string
 	Cwd, SandboxID string
 	ExitCode       *int
+	Unobserved     bool
 	StartedAt      int64
 	FinishedAt     *int64
 }

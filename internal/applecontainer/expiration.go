@@ -94,8 +94,15 @@ func (c *Client) RenewExpiration(ctx context.Context, id string, timeout int) er
 	if timeout <= 0 || int64(timeout) > int64(math.MaxInt64/int64(time.Second)) {
 		return errors.New("invalid sandbox timeout")
 	}
-	if _, err := c.lookup(ctx, id); err != nil {
+	info, err := c.lookup(ctx, id)
+	if err != nil {
 		return err
+	}
+	if info.Status.State != "running" {
+		if err := c.repo.RequireIdle("container", id); err != nil {
+			return err
+		}
+		return sandbox.ErrNotRunning
 	}
 	deadline := c.now().Add(time.Duration(timeout) * time.Second)
 	if err := c.repo.SetDeadline(id, "container", &deadline); err != nil {

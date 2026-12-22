@@ -328,6 +328,7 @@ func TestLiveExpirationAndRenewal(t *testing.T) {
 		_, runErr := c.Inspect(ctx, run.ID)
 		return err == nil && !d.Running && d.ExpiresAt == nil && errors.Is(runErr, sandbox.ErrNotFound)
 	}, 5*time.Second, 25*time.Millisecond)
+	require.ErrorIs(t, c.RenewExpiration(ctx, persistent.ID, 60), sandbox.ErrNotRunning)
 	d, err := c.Inspect(ctx, renewed.ID)
 	require.NoError(t, err)
 	require.True(t, d.Running)

@@ -30,6 +30,9 @@ func TestJSONSurrogatePairsPreserveTemplateValidation(t *testing.T) {
 		`"\\ud83d\\ude80"`:            `\ud83d\ude80`,
 		`"\\\ud83d\ude80"`:            `\🚀`,
 		`"\u0041\ud83d\ude80"`:        "A🚀",
+		"\"a\u0085b\"":                "a\u0085b",
+		`"a\u0085b"`:                  "a\u0085b",
+		"\"\x7f\u009f🚀\"":             "\x7f\u009f🚀",
 	} {
 		parsed, err := Parse([]byte(prefix + encoded + `}}`))
 		if err != nil || parsed.Env["VALUE"] != want {

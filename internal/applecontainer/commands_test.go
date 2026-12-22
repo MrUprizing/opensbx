@@ -43,10 +43,10 @@ func TestKillCommandTargetsOnlySelectedIdenticalCommandAndUsesGuestIdentity(t *t
 	processByPID := map[string]*controlledProcess{}
 	pidByToken := map[string]string{}
 	r.startFn = func(args []string, _ io.Reader, stdout, stderr io.Writer) (Process, error) {
-		if len(args) != 11 || args[0] != "exec" || args[1] != "--interactive" || args[2] != sandbox || args[3] != "/bin/sh" || args[4] != "-c" || args[5] != commandWrapper || args[6] != "opensbx-command" {
+		if len(args) != 12 || args[0] != "exec" || args[1] != "--interactive" || args[2] != sandbox || args[3] != "/bin/sh" || args[4] != "-c" || args[5] != commandWrapper || args[6] != "opensbx-command" {
 			return nil, fmt.Errorf("unexpected attached exec argv: %#v", args)
 		}
-		if args[9] != "sleep" || args[10] != "same argument" {
+		if args[9] != "" || args[10] != "sleep" || args[11] != "same argument" {
 			return nil, fmt.Errorf("payload argv was not positional: %#v", args)
 		}
 		token := args[8]
@@ -66,7 +66,7 @@ func TestKillCommandTargetsOnlySelectedIdenticalCommandAndUsesGuestIdentity(t *t
 		switch {
 		case reflect.DeepEqual(args, []string{"list", "--all", "--format", "json"}):
 			_, _ = io.WriteString(out, listJSON(sandbox, "running", "[]"))
-		case len(args) == 7 && args[0] == "exec" && args[1] == sandbox && args[2] == "/bin/sh" && args[3] == "-c" && args[4] == `cat "$1/identity"` && args[5] == "opensbx-identity":
+		case len(args) == 7 && args[0] == "exec" && args[1] == sandbox && args[2] == "/bin/sh" && args[3] == "-c" && args[4] == `command -p cat "$1/identity"` && args[5] == "opensbx-identity":
 			dir := args[6]
 			for token, pid := range pidByToken {
 				if strings.HasSuffix(dir, token) {
@@ -84,8 +84,6 @@ func TestKillCommandTargetsOnlySelectedIdenticalCommandAndUsesGuestIdentity(t *t
 				return p.Kill()
 			}
 			return fmt.Errorf("PID %s did not match an attached guest process", pid)
-		case len(args) == 7 && args[0] == "exec" && args[1] == sandbox && args[2] == "/bin/sh" && args[3] == "-c" && args[4] == `rm -f "$1/identity" "$1/identity.tmp"; rmdir "$1"` && args[5] == "opensbx-cleanup":
-			return nil
 		default:
 			return fmt.Errorf("unrecognized exact CLI argv: %#v", args)
 		}

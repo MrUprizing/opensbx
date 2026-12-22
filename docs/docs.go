@@ -968,6 +968,12 @@ const docTemplate = `{
                             "$ref": "#/definitions/internal_api.ErrorResponse"
                         }
                     },
+                    "422": {
+                        "description": "Log snapshot is not UTF-8",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.ErrorResponse"
+                        }
+                    },
                     "500": {
                         "description": "Internal Server Error",
                         "schema": {
@@ -1023,6 +1029,12 @@ const docTemplate = `{
                     },
                     "404": {
                         "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.ErrorResponse"
+                        }
+                    },
+                    "422": {
+                        "description": "File content is not UTF-8",
                         "schema": {
                             "$ref": "#/definitions/internal_api.ErrorResponse"
                         }
@@ -1198,6 +1210,12 @@ const docTemplate = `{
                     },
                     "404": {
                         "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.ErrorResponse"
+                        }
+                    },
+                    "422": {
+                        "description": "Directory listing is not UTF-8",
                         "schema": {
                             "$ref": "#/definitions/internal_api.ErrorResponse"
                         }
@@ -1515,6 +1533,12 @@ const docTemplate = `{
                     },
                     "404": {
                         "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.ErrorResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "Sandbox is stopped",
                         "schema": {
                             "$ref": "#/definitions/internal_api.ErrorResponse"
                         }
@@ -2347,11 +2371,11 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "exit_code": {
-                    "description": "nil while running",
+                    "description": "omitted until confirmed",
                     "type": "integer"
                 },
                 "finished_at": {
-                    "description": "unix milliseconds, nil while running",
+                    "description": "unix milliseconds, omitted when unknown",
                     "type": "integer"
                 },
                 "id": {
@@ -2369,6 +2393,10 @@ const docTemplate = `{
                 "started_at": {
                     "description": "unix milliseconds",
                     "type": "integer"
+                },
+                "unobserved": {
+                    "description": "no active observer or confirmed exit; process state unknown",
+                    "type": "boolean"
                 }
             }
         },

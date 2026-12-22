@@ -52,6 +52,10 @@ For a server or a command you need to monitor, use `command_exec` with
 `command_logs` or `command_kill` (also requires `signal`). Foreground runs
 do not return a tracked ID. Command `env` is an object; `sandbox_create`
 accepts a list of `KEY=VALUE` strings instead.
+If history reports `unobserved: true`, the daemon has no confirmed exit or
+active observer for that command. Check the workload before retrying.
+`command_logs`, `file_read` and `file_list` return `INVALID_OUTPUT` when the
+requested text contains invalid UTF-8. Use `file_pull` for binary files.
 
 ## Prepare and reuse a sandbox
 

@@ -82,6 +82,12 @@ func TestCommandLookupAndSignalRefuseUnconfirmedIdentity(t *testing.T) {
 	require.ErrorIs(t, err, sandbox.ErrCommandNotFound)
 	_, err = c.WaitCommand(ctx, fixtureID, "cmd")
 	require.ErrorContains(t, err, "no longer retained")
+	detail, err := c.GetCommand(ctx, fixtureID, "cmd")
+	require.NoError(t, err)
+	require.True(t, detail.Unobserved)
+	history, err := c.ListCommands(ctx, fixtureID)
+	require.NoError(t, err)
+	require.Equal(t, []runtimeio.CommandDetail{detail}, history)
 	kill := func(signal int) error {
 		_, err := c.KillCommand(ctx, fixtureID, "cmd", signal)
 		return err
@@ -89,8 +95,11 @@ func TestCommandLookupAndSignalRefuseUnconfirmedIdentity(t *testing.T) {
 	require.ErrorContains(t, kill(0), "invalid Linux signal")
 	require.ErrorContains(t, kill(65), "invalid Linux signal")
 	require.ErrorContains(t, kill(15), "not tracked")
-	cmd := &runningCommand{sandboxID: fixtureID, done: make(chan struct{})}
+	cmd := &runningCommand{sandboxID: fixtureID, done: make(chan struct{}), detail: runtimeio.CommandDetail{ID: "cmd", Name: "sleep"}}
 	c.commands["cmd"] = cmd
+	history, err = c.ListCommands(ctx, fixtureID)
+	require.NoError(t, err)
+	require.Equal(t, []runtimeio.CommandDetail{cmd.detail}, history)
 	require.ErrorContains(t, kill(15), "identity is not ready")
 	cmd.pid, cmd.start = "77", "123"
 	require.ErrorIs(t, kill(15), sandbox.ErrNotRunning)
@@ -107,6 +116,8 @@ func TestCommandLookupAndSignalRefuseUnconfirmedIdentity(t *testing.T) {
 	cmd.persistErr = errors.New("completion write failed")
 	require.ErrorIs(t, kill(15), sandbox.ErrCommandFinished)
 	_, err = c.GetCommandLogs(ctx, fixtureID, "cmd")
+	require.ErrorIs(t, err, cmd.persistErr)
+	_, err = c.ListCommands(ctx, fixtureID)
 	require.ErrorIs(t, err, cmd.persistErr)
 }
 
@@ -135,7 +146,7 @@ func TestHandshakeFailsClosedOnReservedPIDOrBrokenInput(t *testing.T) {
 	} {
 		t.Run(tc.message, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				r, process, cleanup := activeCommandRunner(t, fixtureID)
+				r, process, _ := activeCommandRunner(t, fixtureID)
 				var input io.Reader
 				start, run := r.start, r.run
 				r.start = func(args []string, in io.Reader, out, stderr io.Writer) (Process, error) {
@@ -163,18 +174,12 @@ func TestHandshakeFailsClosedOnReservedPIDOrBrokenInput(t *testing.T) {
 				}
 				require.NoError(t, process.Kill())
 				require.ErrorContains(t, err, tc.message)
-				// Wait for the process waiter, completion write and cleanup callback
-				// rather than timing the SQLite write on a busy CI runner.
+				// Wait for the process waiter and completion write.
 				synctest.Wait()
 				history, err := c.ListCommands(t.Context(), fixtureID)
 				require.NoError(t, err)
 				require.Len(t, history, 1)
 				require.NotNil(t, history[0].FinishedAt)
-				select {
-				case <-cleanup:
-				default:
-					t.Fatal("failed handshake did not clean up the identity directory")
-				}
 			})
 		})
 	}

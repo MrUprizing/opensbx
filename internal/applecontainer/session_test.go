@@ -54,11 +54,11 @@ func TestDirectSessionChecksOwnerAndPreservesBinaryInput(t *testing.T) {
 
 func TestTerminalRunnerUsesControllingPTYAndFilteredEnvironment(t *testing.T) {
 	t.Setenv("API_KEY", "not-for-the-child")
-	r := cliRunner{path: writeExecutableFixture(t, `test -t 0 && test -t 1 && test -t 2 || exit 1
+	r := cliRunner{path: writeExecutableFixture(t, `test -t 0 && ! test -t 1 && ! test -t 2 || exit 1
 test -z "$API_KEY" || exit 2
 stty size
 read line
-printf 'guest:%s' "$line" >&2
+printf 'guest:%s\r\n' "$line" >&2
 exit 7
 `)}
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
@@ -69,8 +69,7 @@ exit 7
 	var exit *exec.ExitError
 	require.ErrorAs(t, err, &exit)
 	require.Equal(t, 7, exit.ExitCode())
-	require.Contains(t, out.String(), "32 100")
-	require.Contains(t, out.String(), "guest:hello")
+	require.Equal(t, "32 100\nguest:hello\r\n", out.String())
 }
 
 func TestOutputOnlyTerminalAttachesAppleConsole(t *testing.T) {
@@ -212,7 +211,7 @@ func TestInvalidTerminalCancelsAndReapsAttachedProcess(t *testing.T) {
 	require.NoError(t, err)
 	defer master.Close()
 	require.NoError(t, cmd.Start())
-	err = attachTerminal(ctx, cancel, cmd, master, sandbox.Session{Out: io.Discard})
+	err = attachTerminal(ctx, cancel, cmd, master, nil, sandbox.Session{Out: io.Discard})
 	// A non-terminal ioctl returns ENODEV on macOS and ENOTTY on Linux.
 	require.True(t, errors.Is(err, syscall.ENODEV) || errors.Is(err, syscall.ENOTTY), "raw mode error: %v", err)
 	require.ErrorIs(t, context.Cause(ctx), err)

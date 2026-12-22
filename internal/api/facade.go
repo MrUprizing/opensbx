@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // facade is the REST/MCP anti-corruption boundary. JSON DTOs never enter the
@@ -157,7 +158,8 @@ func (f *facade) Stats(ctx context.Context, id string) (models.SandboxStats, err
 	return models.SandboxStats{CPU: x.CPU, Memory: models.MemoryUsage{Usage: x.Memory.Usage, Limit: x.Memory.Limit, Percent: x.Memory.Percent}, PIDs: x.PIDs}, err
 }
 func commandDTO(x sandbox.Command, err error) (models.CommandDetail, error) {
-	return models.CommandDetail{ID: string(x.ID), SandboxID: string(x.SandboxID), Name: x.Name, Args: x.Args, Cwd: x.Cwd, ExitCode: x.ExitCode, StartedAt: x.StartedAt, FinishedAt: x.FinishedAt}, err
+	return models.CommandDetail{ID: string(x.ID), SandboxID: string(x.SandboxID), Name: x.Name, Args: x.Args, Cwd: x.Cwd,
+		ExitCode: x.ExitCode, Unobserved: x.Unobserved, StartedAt: x.StartedAt, FinishedAt: x.FinishedAt}, err
 }
 func (f *facade) ExecCommand(ctx context.Context, id string, req models.ExecCommandRequest) (models.CommandDetail, error) {
 	// Wait echoes command metadata with JSON escaping. Reserve the longest
@@ -197,13 +199,20 @@ func (f *facade) WaitCommand(ctx context.Context, id, cmd string) (models.Comman
 }
 func (f *facade) GetCommandLogs(ctx context.Context, id, cmd string) (models.CommandLogsResponse, error) {
 	x, err := f.app.GetCommandLogs(ctx, sandbox.SandboxID(id), sandbox.CommandID(cmd))
+	if err == nil && (!utf8.ValidString(x.Stdout) || !utf8.ValidString(x.Stderr)) {
+		return models.CommandLogsResponse{}, errCommandEncoding
+	}
 	return models.CommandLogsResponse{Stdout: x.Stdout, Stderr: x.Stderr, ExitCode: x.ExitCode}, err
 }
 func (f *facade) StreamCommandLogs(ctx context.Context, id, cmd string) (io.ReadCloser, io.ReadCloser, error) {
 	return f.app.StreamCommandLogs(ctx, sandbox.SandboxID(id), sandbox.CommandID(cmd))
 }
 func (f *facade) ReadFile(ctx context.Context, id, path string) (string, error) {
-	return f.app.ReadFile(ctx, sandbox.SandboxID(id), path)
+	content, err := f.app.ReadFile(ctx, sandbox.SandboxID(id), path)
+	if err == nil && !utf8.ValidString(content) {
+		return "", encodingError("file content is not UTF-8; use a binary file transfer")
+	}
+	return content, err
 }
 func (f *facade) WriteFile(ctx context.Context, id, path, content string) error {
 	return f.app.WriteFile(ctx, sandbox.SandboxID(id), path, content)
@@ -212,7 +221,11 @@ func (f *facade) DeleteFile(ctx context.Context, id, path string) error {
 	return f.app.DeleteFile(ctx, sandbox.SandboxID(id), path)
 }
 func (f *facade) ListDir(ctx context.Context, id, path string) (string, error) {
-	return f.app.ListDir(ctx, sandbox.SandboxID(id), path)
+	content, err := f.app.ListDir(ctx, sandbox.SandboxID(id), path)
+	if err == nil && !utf8.ValidString(content) {
+		return "", encodingError("directory listing is not UTF-8")
+	}
+	return content, err
 }
 func (f *facade) PullImage(ctx context.Context, ref string) error { return f.app.PullImage(ctx, ref) }
 func (f *facade) RemoveImage(ctx context.Context, ref string, force bool) error {

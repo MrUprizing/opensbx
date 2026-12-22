@@ -9,6 +9,13 @@ import (
 	"opensbx/internal/sandbox"
 )
 
+// Use only static diagnostics; never include the rejected guest bytes.
+type encodingError string
+
+func (e encodingError) Error() string { return string(e) }
+
+const errCommandEncoding encodingError = "command output is not UTF-8"
+
 // ErrorResponse is the standard error body returned by all API endpoints.
 type ErrorResponse struct {
 	Code    string `json:"code" example:"BAD_REQUEST"`
@@ -39,6 +46,10 @@ func requestTimeout(c *gin.Context, msg string) {
 // internalError writes a 500 response with code INTERNAL_ERROR.
 // It first checks for well-known sentinel errors and downgrades to the appropriate status code.
 func internalError(c *gin.Context, err error) {
+	if invalid, ok := err.(encodingError); ok {
+		c.JSON(http.StatusUnprocessableEntity, ErrorResponse{Code: "INVALID_OUTPUT", Message: invalid.Error()})
+		return
+	}
 	switch {
 	case errors.Is(err, sandbox.ErrSnapshotNotFound):
 		notFound(c, "snapshot")

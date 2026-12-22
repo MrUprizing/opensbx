@@ -115,9 +115,10 @@ type CommandDetail struct {
 	Args       []string `json:"args"`                  // arguments
 	Cwd        string   `json:"cwd"`                   // working directory
 	SandboxID  string   `json:"sandbox_id"`            // parent sandbox container ID
-	ExitCode   *int     `json:"exit_code,omitempty"`   // nil while running
+	ExitCode   *int     `json:"exit_code,omitempty"`   // omitted until confirmed
+	Unobserved bool     `json:"unobserved,omitempty"`  // no active observer or confirmed exit; process state unknown
 	StartedAt  int64    `json:"started_at"`            // unix milliseconds
-	FinishedAt *int64   `json:"finished_at,omitempty"` // unix milliseconds, nil while running
+	FinishedAt *int64   `json:"finished_at,omitempty"` // unix milliseconds, omitted when unknown
 }
 
 // CommandResponse wraps a single command.

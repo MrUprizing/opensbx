@@ -10,6 +10,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"opensbx/internal/runtimeio"
+	"opensbx/internal/sandbox"
 )
 
 func TestPortReservationFailureAbortsBeforeIntentAndNativeCreate(t *testing.T) {
@@ -77,6 +78,8 @@ func TestResourceArgumentValidationAndLoopbackPortReservations(t *testing.T) {
 }
 
 func TestPortBoundsAndDuplicateLimitsFailClosed(t *testing.T) {
+	_, err := normalizePorts([]string{"1/tcp"})
+	require.ErrorIs(t, err, sandbox.ErrUnsupported)
 	if _, err := normalizePorts(make([]string, 129)); err == nil {
 		t.Fatal("more than 128 published ports accepted")
 	}

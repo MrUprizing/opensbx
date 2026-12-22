@@ -128,6 +128,7 @@ func (c *Client) WaitCommand(ctx context.Context, sandboxID, cmdID string) (runt
 
 // dbCommandToDetail reconstructs an adapter-local command record.
 func (c *Client) dbCommandToDetail(cmd database.Command) (runtimeio.CommandDetail, error) {
+	unobserved := cmd.ExitCode == nil
 	if v, ok := c.commands.Load(cmd.ID); ok {
 		rc := v.(*runningCommand)
 		rc.mu.Lock()
@@ -135,6 +136,11 @@ func (c *Client) dbCommandToDetail(cmd database.Command) (runtimeio.CommandDetai
 		rc.mu.Unlock()
 		if err != nil {
 			return runtimeio.CommandDetail{}, err
+		}
+		select {
+		case <-rc.done:
+		default:
+			unobserved = false
 		}
 	}
 	var args []string
@@ -149,6 +155,7 @@ func (c *Client) dbCommandToDetail(cmd database.Command) (runtimeio.CommandDetai
 		Cwd:        cmd.Cwd,
 		SandboxID:  cmd.SandboxID,
 		ExitCode:   cmd.ExitCode,
+		Unobserved: unobserved,
 		StartedAt:  cmd.StartedAt,
 		FinishedAt: cmd.FinishedAt,
 	}, nil

@@ -186,7 +186,7 @@ func TestRemoveDoesNotLeaveCommandHistoryWhenSandboxDeletionFails(t *testing.T) 
 	}
 }
 
-func TestShutdownStopsSandboxKillsAttachedCLIAndWaitCleanupCompletes(t *testing.T) {
+func TestShutdownStopsSandboxAndKillsAttachedCLIWithoutGuestCleanup(t *testing.T) {
 	const sandbox = "opensbx-15151515151515151515151515151515"
 	r, process, cleanup := activeCommandRunner(t, sandbox)
 	c, repo := testClient(t, r)
@@ -213,8 +213,8 @@ func TestShutdownStopsSandboxKillsAttachedCLIAndWaitCleanupCompletes(t *testing.
 	}
 	select {
 	case <-cleanup:
-	case <-time.After(2 * time.Second):
-		t.Fatal("command exit did not clean its exact guest identity directory")
+		t.Fatal("guest cleanup ran after shutdown")
+	default:
 	}
 }
 
@@ -233,7 +233,7 @@ func activeCommandRunner(t *testing.T, sandbox string) (*synchronizedRunner, *co
 			current := state
 			stateMu.Unlock()
 			_, _ = io.WriteString(out, listJSON(sandbox, current, "[]"))
-		case len(args) == 7 && args[0] == "exec" && args[1] == sandbox && args[2] == "/bin/sh" && args[3] == "-c" && args[4] == `cat "$1/identity"` && args[5] == "opensbx-identity":
+		case len(args) == 7 && args[0] == "exec" && args[1] == sandbox && args[2] == "/bin/sh" && args[3] == "-c" && args[4] == `command -p cat "$1/identity"` && args[5] == "opensbx-identity":
 			dir := args[6]
 			for token, pid := range tokenToPID {
 				if strings.HasSuffix(dir, token) {
@@ -255,7 +255,7 @@ func activeCommandRunner(t *testing.T, sandbox string) (*synchronizedRunner, *co
 		return nil
 	}
 	r.start = func(args []string, _ io.Reader, _ io.Writer, _ io.Writer) (Process, error) {
-		if len(args) != 10 || args[0] != "exec" || args[1] != "--interactive" || args[2] != sandbox || args[5] != commandWrapper || args[6] != "opensbx-command" {
+		if len(args) != 11 || args[0] != "exec" || args[1] != "--interactive" || args[2] != sandbox || args[5] != commandWrapper || args[6] != "opensbx-command" {
 			return nil, fmt.Errorf("unexpected attached command argv %#v", args)
 		}
 		tokenToPID[args[8]] = "321"

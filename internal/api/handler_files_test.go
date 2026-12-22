@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"opensbx/models"
 )
 
 // ── File Tests ──────────────────────────────────────────────────────────────
@@ -25,6 +26,24 @@ func TestReadFile_MissingPath(t *testing.T) {
 
 	w := do(r, "GET", "/v1/sandboxes/abc123/files", nil)
 	assert.Equal(t, 400, w.Code)
+}
+
+func TestTextResponsesRejectInvalidUTF8(t *testing.T) {
+	for _, invalid := range []string{"A\xffB", "A\xe2\x82"} {
+		r := newRouter(&stub{
+			readFile: func(string, string) (string, error) { return invalid, nil },
+			listDir:  func(string, string) (string, error) { return invalid, nil },
+			getCommandLogs: func(string, string) (models.CommandLogsResponse, error) {
+				return models.CommandLogsResponse{Stderr: invalid}, nil
+			},
+		})
+		for _, suffix := range []string{"files?path=/tmp/x", "files/list?path=/tmp", "cmd/test/logs"} {
+			w := do(r, "GET", "/v1/sandboxes/abc123/"+suffix, nil)
+			assert.Equal(t, 422, w.Code, suffix)
+			assert.Contains(t, w.Body.String(), "INVALID_OUTPUT")
+			assert.Contains(t, w.Body.String(), "UTF-8")
+		}
+	}
 }
 
 func TestWriteFile(t *testing.T) {

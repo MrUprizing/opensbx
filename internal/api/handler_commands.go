@@ -141,6 +141,7 @@ func (h *Handler) killCommand(c *gin.Context) {
 // @Failure      404  {object}  ErrorResponse
 // @Failure      500  {object}  ErrorResponse
 // @Security     ApiKeyAuth
+// @Failure      422  {object}  ErrorResponse "Log snapshot is not UTF-8"
 // @Router       /sandboxes/{id}/cmd/{cmdId}/logs [get]
 func (h *Handler) getCommandLogs(c *gin.Context) {
 	sandboxID := c.Param("id")

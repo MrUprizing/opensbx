@@ -26,9 +26,15 @@ func (c *Client) RenewExpiration(ctx context.Context, id string, timeout int) er
 		return lockErr
 	}
 	defer unlock()
-	// Verify the sandbox exists.
-	if _, err := c.cli.ContainerInspect(ctx, id, moby.ContainerInspectOptions{}); err != nil {
+	info, err := c.cli.ContainerInspect(ctx, id, moby.ContainerInspectOptions{})
+	if err != nil {
 		return wrapNotFound(err)
+	}
+	if info.Container.State == nil || !info.Container.State.Running {
+		if err := c.repo.RequireIdle("docker", id); err != nil {
+			return err
+		}
+		return sandbox.ErrNotRunning
 	}
 
 	deadline := time.Now().Add(time.Duration(timeout) * time.Second)

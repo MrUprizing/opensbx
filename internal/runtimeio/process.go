@@ -10,7 +10,8 @@ func command(item CommandDetail, id sandbox.SandboxID, err error) (sandbox.Comma
 	if err != nil {
 		return sandbox.Command{}, err
 	}
-	return sandbox.Command{ID: sandbox.CommandID(item.ID), SandboxID: id, Name: item.Name, Args: item.Args, Cwd: item.Cwd, ExitCode: item.ExitCode, StartedAt: item.StartedAt, FinishedAt: item.FinishedAt}, nil
+	return sandbox.Command{ID: sandbox.CommandID(item.ID), SandboxID: id, Name: item.Name, Args: item.Args, Cwd: item.Cwd,
+		ExitCode: item.ExitCode, Unobserved: item.Unobserved, StartedAt: item.StartedAt, FinishedAt: item.FinishedAt}, nil
 }
 func (a *Adapter) ExecCommand(ctx context.Context, id sandbox.SandboxID, req sandbox.ProcessRequest) (sandbox.Command, error) {
 	row, err := a.native(id)

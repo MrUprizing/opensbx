@@ -165,8 +165,10 @@ environment with startup hooks suppressed; they never cancel the payload's conte
 
 Docker's ExecInspect PID acknowledges startup only: it is not a guest signal target.
 The signal path waits for native startup and verified identity, then checks `/proc`
-start-time and uses builtin kill with a single positive guest PID. Apple's existing
-wrapper/handshake remains unchanged. These checks narrow but do not eliminate the
+start-time and uses builtin kill with a single positive guest PID. Apple's wrapper
+publishes the PID and start time in a private directory, waits for the daemon's
+acknowledgement and removes the directory before executing the payload. Its
+private umask applies only to the handshake. These checks narrow but do not eliminate the
 guest-local kernel check-to-kill/PID-reuse race and never target descendants as a group.
 Neither observation failure nor local capture overflow authorizes a sandbox/server
 kill. See [Docker helper protocol](docker-command-identity.md) for fixture contracts.

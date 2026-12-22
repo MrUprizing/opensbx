@@ -387,6 +387,33 @@ func TestMCPBackendFailuresAreToolErrorsNotSuccessfulPayloads(t *testing.T) {
 	}
 }
 
+type binaryOutputStub struct{ mcpDockerStub }
+
+func (*binaryOutputStub) ReadFile(context.Context, sandbox.SandboxID, string) (string, error) {
+	return "payload\xff", nil
+}
+
+func (*binaryOutputStub) GetCommandLogs(context.Context, sandbox.SandboxID, sandbox.CommandID) (sandbox.Logs, error) {
+	return sandbox.Logs{Stdout: "payload\xff"}, nil
+}
+
+func TestMCPTextToolsRejectBinaryOutput(t *testing.T) {
+	session := newMCPTestSession(t, &binaryOutputStub{})
+	for name, args := range map[string]map[string]any{
+		"file_read":    {"sandbox_id": "sb-1", "path": "/tmp/file"},
+		"command_logs": {"sandbox_id": "sb-1", "command_id": "cmd-1"},
+	} {
+		result, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: name, Arguments: args})
+		if err != nil || !result.IsError || len(result.Content) != 1 || result.StructuredContent != nil {
+			t.Fatalf("%s: expected one tool error, got %+v, %v", name, result, err)
+		}
+		text := result.Content[0].(*mcp.TextContent).Text
+		if !containsAll(text, "INVALID_OUTPUT", "UTF-8") || strings.Contains(text, "payload") {
+			t.Fatalf("%s: unexpected diagnostic %q", name, text)
+		}
+	}
+}
+
 func TestMCPRejectsOversizedWaitRecordBeforeDispatch(t *testing.T) {
 	d := &mcpDockerStub{}
 	session := newMCPTestSession(t, d)
