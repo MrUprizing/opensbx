@@ -9,6 +9,8 @@ import (
 	"testing"
 
 	"github.com/gin-gonic/gin"
+	"github.com/google/jsonschema-go/jsonschema"
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/require"
 	"opensbx/internal/applecontainer"
@@ -17,6 +19,38 @@ import (
 	"opensbx/internal/service"
 	"opensbx/models"
 )
+
+func TestMCPCommandListLimitSchema(t *testing.T) {
+	session := newMCPTestSession(t, &mcpDockerStub{})
+	list, err := session.ListTools(t.Context(), nil)
+	require.NoError(t, err)
+	var schema jsonschema.Schema
+	for _, tool := range list.Tools {
+		if tool.Name == "command_list" {
+			data, err := json.Marshal(tool.InputSchema)
+			require.NoError(t, err)
+			require.NoError(t, json.Unmarshal(data, &schema))
+			break
+		}
+	}
+	require.Equal(t, []string{"id"}, schema.Required)
+	require.Contains(t, schema.Properties, "limit")
+	require.Equal(t, new(1.0), schema.Properties["limit"].Minimum)
+	require.Equal(t, new(200.0), schema.Properties["limit"].Maximum)
+
+	for _, limit := range []int{1, 200, 0, 201} {
+		result, err := session.CallTool(t.Context(), &mcp.CallToolParams{
+			Name: "command_list", Arguments: map[string]any{"id": "sb-1", "limit": limit},
+		})
+		if limit == 1 || limit == 200 {
+			mcpSuccess(t, result, err)
+			continue
+		}
+		var rpc *jsonrpc.Error
+		require.ErrorAs(t, err, &rpc)
+		require.EqualValues(t, jsonrpc.CodeInvalidParams, rpc.Code)
+	}
+}
 
 func TestCommandHistoryPagesAcrossRESTAndMCP(t *testing.T) {
 	db := database.New(":memory:")
@@ -86,12 +120,8 @@ func TestCommandHistoryPagesAcrossRESTAndMCP(t *testing.T) {
 		get("public", "?"+q, 400)
 	}
 	get("other", "?cursor="+first.NextCursor, 400)
-	for _, args := range []map[string]any{
-		{"id": "public", "limit": 0}, {"id": "public", "limit": 201}, {"id": "other", "cursor": first.NextCursor},
-	} {
-		result, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "command_list", Arguments: args})
-		require.NoError(t, err)
-		require.True(t, result.IsError)
-		require.Contains(t, result.Content[0].(*mcp.TextContent).Text, "BAD_REQUEST")
-	}
+	result, err = session.CallTool(t.Context(), &mcp.CallToolParams{
+		Name: "command_list", Arguments: map[string]any{"id": "other", "cursor": first.NextCursor},
+	})
+	checkMCPError(t, result, err, "BAD_REQUEST")
 }

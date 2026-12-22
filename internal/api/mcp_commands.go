@@ -9,6 +9,7 @@ import (
 	"opensbx/internal/sandbox"
 	"opensbx/models"
 
+	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -76,13 +77,25 @@ func addMCPCommandTools(server *mcp.Server, d *facade) {
 			return models.CommandResponse{Command: cmd}, err
 		})
 
-	addMCPTool(server, "command_list", "List commands oldest first. Prefer a limit and follow next_cursor; omitting both parameters returns all commands.", mcpRead,
-		func(ctx context.Context, args commandListArgs) (models.CommandListResponse, error) {
-			if args.ID == "" {
-				return models.CommandListResponse{}, mcpInvalid("id is required")
-			}
-			return d.ListCommands(ctx, args.ID, args.Limit, args.Cursor)
-		})
+	listSchema, err := jsonschema.For[commandListArgs](nil)
+	if err != nil {
+		panic(err)
+	}
+	limit := listSchema.Properties["limit"]
+	limit.Minimum = new(1.0)
+	limit.Maximum = new(float64(sandbox.MaxCommandPageSize))
+	mcp.AddTool(server, &mcp.Tool{
+		Name:        "command_list",
+		Description: "List commands oldest first. Prefer a limit and follow next_cursor; omitting both parameters returns all commands.",
+		Annotations: mcpRead,
+		InputSchema: listSchema,
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, args commandListArgs) (*mcp.CallToolResult, models.CommandListResponse, error) {
+		if args.ID == "" {
+			return nil, models.CommandListResponse{}, mcpInvalid("id is required")
+		}
+		out, err := d.ListCommands(ctx, args.ID, args.Limit, args.Cursor)
+		return nil, out, err
+	})
 
 	addMCPTool(server, "command_get", "Get command status", mcpRead,
 		func(ctx context.Context, args commandGetArgs) (models.CommandResponse, error) {

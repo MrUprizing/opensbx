@@ -86,7 +86,9 @@ requested text contains invalid UTF-8. Use `file_pull` for binary files.
   pass `next_cursor` as `cursor` with the same `id` until `next_cursor` is
   absent. Results are ordered by start time and command ID, oldest first.
   `limit` accepts 1–200; `cursor` alone uses 50. Omitting both returns the
-  entire history.
+  entire history. `tools/list` declares both bounds in the input schema.
+  Out-of-range limits return JSON-RPC `-32602`; invalid cursors return
+  the tool error `BAD_REQUEST`.
 - Tool failures set `isError: true` and return a JSON text block such as
   `{"code":"NOT_FOUND","message":"resource not found"}` without a successful
   `structuredContent`. Codes include `BAD_REQUEST`, `UNSUPPORTED`, `NOT_FOUND`,
