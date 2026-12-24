@@ -79,7 +79,7 @@ func TestExtractIntoDoesNotClobberExistingFiles(t *testing.T) {
 		{Name: "existing/child/", Typeflag: tar.TypeDir, Mode: 0700},
 	} {
 		var pathErr *os.PathError
-		require.ErrorAs(t, extractInto(bytes.NewReader(makeTar(t, entry)), root), &pathErr)
+		require.ErrorAs(t, extractInto(bytes.NewReader(makeTar(t, entry)), root, nil), &pathErr)
 		got, err := os.ReadFile(path)
 		require.NoError(t, err)
 		require.Equal(t, "original", string(got))
@@ -90,7 +90,7 @@ func TestMissingStageAndDisappearingEntry(t *testing.T) {
 	dir := t.TempDir()
 	stage := filepath.Join(dir, "stage")
 	dst := filepath.Join(dir, "result")
-	require.ErrorIs(t, extractStage(bytes.NewReader(makeTar(t)), stage), os.ErrNotExist)
+	require.ErrorIs(t, extractStage(bytes.NewReader(makeTar(t)), stage, nil), os.ErrNotExist)
 	require.ErrorIs(t, publishExact(stage, dst), os.ErrNotExist)
 	require.NoError(t, os.Mkdir(stage, 0700))
 	require.ErrorIs(t, publishEntry(filepath.Join(stage, "gone"), dst), os.ErrNotExist)
@@ -120,7 +120,7 @@ func TestExtractIntoReportsLostDirectoryBeforeApplyingModes(t *testing.T) {
 		require.NoError(t, os.Remove(filepath.Join(dir, "empty")))
 		return 0, io.EOF
 	}))
-	require.ErrorIs(t, extractInto(src, root), os.ErrNotExist)
+	require.ErrorIs(t, extractInto(src, root, nil), os.ErrNotExist)
 }
 
 func TestCreateTarContentsRejectsNestedSymlink(t *testing.T) {

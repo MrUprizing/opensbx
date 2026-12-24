@@ -121,6 +121,40 @@ func (h *harness) developerWorkflow(t *testing.T) {
 		require.NoError(t, err)
 		require.NotZero(t, info.Mode()&0111)
 	}
+	tree := filepath.Join(dir, "deep")
+	rel := filepath.Join(strings.Repeat("a/", 63), "leaf")
+	require.NoError(t, os.MkdirAll(filepath.Dir(filepath.Join(tree, rel)), 0700))
+	payload := []byte{0xff, 0, 42}
+	require.NoError(t, os.WriteFile(filepath.Join(tree, rel), payload, 0600))
+	for i, name := range []string{"a:b", `x\y`, "foo:bar", `a:tree\root`} {
+		local := filepath.Join(tree, rel)
+		guest := "/tmp/" + name
+		dst := filepath.Join(dir, fmt.Sprintf("copy-%d", i))
+		if i == 3 {
+			local = tree
+		}
+		cli(nil, "file", "push", id, local, guest)
+		cli(nil, "file", "pull", id, guest, dst)
+		if local == tree {
+			dst = filepath.Join(dst, rel)
+		}
+		got, err := os.ReadFile(dst)
+		require.NoError(t, err)
+		require.Equal(t, payload, got)
+	}
+	cli(nil, "exec", id, "--", "sh", "-c", `mkdir -p /tmp/case/Docs /tmp/case/docs; echo A >/tmp/case/Docs/a; echo B >/tmp/case/docs/b`)
+	dst := filepath.Join(dir, "case")
+	_, stderr, err = h.commandCLI(t, nil, "file", "pull", id, "/tmp/case", dst)
+	if _, probeErr := os.Stat(filepath.Join(dir, "SRC")); probeErr == nil {
+		require.Error(t, err)
+		require.Contains(t, string(stderr), "conflicting directory")
+		require.NoDirExists(t, dst)
+	} else {
+		require.ErrorIs(t, probeErr, os.ErrNotExist)
+		require.NoError(t, err, "%s", stderr)
+		require.FileExists(t, filepath.Join(dst, "Docs", "a"))
+		require.FileExists(t, filepath.Join(dst, "docs", "b"))
+	}
 }
 
 // Wait for the daemon to confirm adoption, then capture the native identity

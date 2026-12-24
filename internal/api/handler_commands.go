@@ -29,8 +29,7 @@ import (
 // @Router       /sandboxes/{id}/cmd [post]
 func (h *Handler) execCommand(c *gin.Context) {
 	var req models.ExecCommandRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		badRequest(c, err.Error())
+	if !bindOneJSON(c, &req) {
 		return
 	}
 
@@ -137,8 +136,7 @@ func (h *Handler) getCommand(c *gin.Context) {
 // @Router       /sandboxes/{id}/cmd/{cmdId}/kill [post]
 func (h *Handler) killCommand(c *gin.Context) {
 	var req models.KillCommandRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		badRequest(c, err.Error())
+	if !bindOneJSON(c, &req) {
 		return
 	}
 

@@ -65,7 +65,10 @@ requested text contains invalid UTF-8. Use `file_pull` for binary files.
 2. Verify `sandbox_get` and discover the project directory with `file_list`.
    Use `file_read` and `file_write` for text. `file_push` accepts base64 binary
    or tar; `file_pull` returns base64 tar. The decoded limit is 4 MiB and
-   the entire encoded HTTP request must fit in 1 MiB.
+   the entire encoded HTTP request must fit in 1 MiB. A binary `file_push`
+   sets mode `0644`. In a download, a guest basename containing `:` or `\`
+   uses `payload` as its archive root. The returned `path` retains the
+   original guest path. See [transfer limits](usage.md#binary-files-and-directories).
 3. Check `availability.snapshots` **before** stopping the source. Stopping a
    gVisor sandbox can discard changes. For a copy, verify the source is stopped, not paused.
    Use `sandbox_stop` only when authorized. `sandbox_clone` takes the source

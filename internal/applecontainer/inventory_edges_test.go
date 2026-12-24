@@ -108,6 +108,7 @@ func TestFileOperationsRejectInvalidGuestPathsBeforeInventory(t *testing.T) {
 	_, err := c.ReadFile(t.Context(), fixtureID, "")
 	require.ErrorContains(t, err, "guest path")
 	require.ErrorContains(t, c.DeleteFile(t.Context(), fixtureID, "bad\x00name"), "guest path")
+	require.ErrorIs(t, c.WriteFile(t.Context(), fixtureID, "/tmp/bad\xff", "data"), sandbox.ErrInvalidInput)
 }
 
 func TestExportRejectsStaleTokenAndRedactsTransportErrors(t *testing.T) {

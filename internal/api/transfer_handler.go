@@ -76,12 +76,6 @@ const getScript = `set -eu
 test -e "$1" && test ! -L "$1"
 exec tar -C "$(dirname -- "$1")" -cf - -- "$(basename -- "$1")"`
 
-func (h *Handler) registerTransfers(v1 *gin.RouterGroup) {
-	const route = "/sandboxes/:id/files/transfer"
-	v1.PUT(route, h.push)
-	v1.GET(route, limitRequestBody, h.pull)
-}
-
 func (f *facade) transfer(ctx context.Context, id, guest, script string, in io.ReadCloser, out io.Writer, extra ...string) error {
 	if !path.IsAbs(guest) || guest == "/" || path.Clean(guest) != guest || strings.ContainsAny(guest, "\x00\r\n") {
 		return fmt.Errorf("%w: expected an absolute, clean guest path below /", sandbox.ErrInvalidInput)

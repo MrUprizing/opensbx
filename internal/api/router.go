@@ -13,7 +13,15 @@ func (h *Handler) RegisterHealthCheck(r *gin.Engine) {
 
 // RegisterRoutes attaches all sandbox routes to the given router group.
 func (h *Handler) RegisterRoutes(v1 *gin.RouterGroup) {
-	h.registerTransfers(v1)
+	files := v1.Group("/sandboxes/:id/files", requireUTF8Path)
+	files.PUT("/transfer", h.push) // Binary uploads have a separate streaming limit.
+	files.Use(limitRequestBody)
+	files.GET("/transfer", h.pull)
+	files.GET("", h.readFile)
+	files.PUT("", h.writeFile)
+	files.DELETE("", h.deleteFile)
+	files.GET("/list", h.listDir)
+
 	v1 = v1.Group("", limitRequestBody)
 	v1.GET("/capabilities", h.capabilities)
 	if _, ok := h.app.app.(sandbox.WarmService); ok {
@@ -53,10 +61,6 @@ func (h *Handler) RegisterRoutes(v1 *gin.RouterGroup) {
 	sb.POST("/:id/cmd/:cmdId/kill", h.killCommand)
 	sb.GET("/:id/cmd/:cmdId/logs", h.getCommandLogs)
 	sb.GET("/:id/stats", h.getStats)
-	sb.GET("/:id/files", h.readFile)
-	sb.PUT("/:id/files", h.writeFile)
-	sb.DELETE("/:id/files", h.deleteFile)
-	sb.GET("/:id/files/list", h.listDir)
 
 	img := v1.Group("/images")
 	img.GET("", h.listImages)

@@ -2,16 +2,21 @@ package api
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
+	"unicode/utf8"
 
 	"opensbx/internal/sandbox"
 	"opensbx/models"
 
 	"github.com/gin-gonic/gin"
 )
+
+func requireUTF8Path(c *gin.Context) {
+	if !utf8.ValidString(c.Query("path")) {
+		c.AbortWithStatusJSON(http.StatusBadRequest, ErrorResponse{Code: "BAD_REQUEST", Message: "guest path must be valid UTF-8"})
+	}
+}
 
 // File backends may wrap a native ID or untrusted guest diagnostics. Only
 // expose stable domain errors and the facade's own encoding diagnostics.
@@ -95,14 +100,7 @@ func (h *Handler) writeFile(c *gin.Context) {
 	var req struct {
 		Content *string `json:"content"`
 	}
-	decoder := json.NewDecoder(c.Request.Body)
-	if err := decoder.Decode(&req); err != nil {
-		badRequest(c, err.Error())
-		return
-	}
-	var extra any
-	if err := decoder.Decode(&extra); !errors.Is(err, io.EOF) {
-		badRequest(c, "body must contain exactly one JSON object")
+	if !bindOneJSON(c, &req) {
 		return
 	}
 

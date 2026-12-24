@@ -60,7 +60,7 @@ func addMCPTransferTools(server *mcp.Server, d *facade) {
 				return pullResult{}, err
 			}
 			var clean limitedBuffer
-			if err := transfer.NormalizeTar(&output.buf, &clean); err != nil {
+			if err := transfer.NormalizeDownload(&output.buf, &clean, args.Path); err != nil {
 				return pullResult{}, err
 			}
 			return pullResult{args.Path, "tar", base64.StdEncoding.EncodeToString(clean.buf.Bytes())}, nil

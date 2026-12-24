@@ -106,7 +106,7 @@ func (r *runningCommand) snapshot() (runtimeio.CommandDetail, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	d := r.detail
-	d.Args = append([]string(nil), d.Args...)
+	d.Args = slices.Clone(d.Args)
 	return d, r.persistErr
 }
 func commandDetail(row database.Command) runtimeio.CommandDetail {

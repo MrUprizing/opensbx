@@ -57,7 +57,9 @@ func (h *harness) prewarming(t *testing.T) {
 		h.api(t, "POST", "/v1/sandboxes", map[string]any{"image": importedImage, "resources": models.ResourceLimits{CPUs: 0.01, Memory: 128}}, 201, &minimum)
 		require.NoError(t, h.captureOwnership())
 		require.Equal(t, 0.01, h.inspect(t, minimum.ID).Resources.CPUs)
-		require.Equal(t, "1000 100000", cli("exec", minimum.ID, "--", "sh", "-c", `if test -f /sys/fs/cgroup/cpu.max; then cat /sys/fs/cgroup/cpu.max; else cd /sys/fs/cgroup/cpu && echo "$(cat cpu.cfs_quota_us) $(cat cpu.cfs_period_us)"; fi`))
+		// Read the actual quota through a direct session. At 1 ms per period
+		// the tracked command's identity probe can exceed its five-second limit.
+		require.Equal(t, "1000 100000", cli("exec", "-i", minimum.ID, "--", "sh", "-c", `if test -f /sys/fs/cgroup/cpu.max; then cat /sys/fs/cgroup/cpu.max; else cd /sys/fs/cgroup/cpu && echo "$(cat cpu.cfs_quota_us) $(cat cpu.cfs_period_us)"; fi`))
 		h.remove(t, minimum.ID)
 		info, err := h.native("info", "--format", `{{.DefaultRuntime}} {{.MemoryLimit}} {{.SwapLimit}} {{.CPUCfsQuota}} {{.CPUCfsPeriod}}`)
 		require.NoError(t, err)

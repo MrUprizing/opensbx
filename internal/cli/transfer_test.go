@@ -18,6 +18,21 @@ import (
 
 const transferPath = "/v1/sandboxes/sbx-123/files/transfer"
 
+func TestFileCommandsRejectInvalidGuestUTF8BeforeHTTP(t *testing.T) {
+	useCLI(t, func(w http.ResponseWriter, r *http.Request) {
+		t.Error("unexpected HTTP request")
+		w.WriteHeader(500)
+	})
+	const bad = "/work/\xff"
+	for _, args := range [][]string{
+		{"write", "demo", bad}, {"read", "demo", bad}, {"list", "demo", bad},
+		{"remove", "demo", bad}, {"push", "demo", "local", bad}, {"pull", "demo", bad, "local"},
+	} {
+		err := Run(t.Context(), append([]string{"file"}, args...), strings.NewReader("data"), io.Discard, io.Discard)
+		require.ErrorContains(t, err, "UTF-8")
+	}
+}
+
 type unseekableArchive struct{ bytes.Buffer }
 
 func (*unseekableArchive) Seek(int64, int) (int64, error) {
@@ -143,6 +158,29 @@ func TestFilePullPublishesOnlyCompleteValidArchive(t *testing.T) {
 			}
 			require.NoError(t, err)
 			require.Equal(t, "pull "+dst+" complete\n", out.String())
+			got, err := os.ReadFile(dst)
+			require.NoError(t, err)
+			require.Equal(t, data, got)
+		})
+	}
+}
+
+func TestFilePullTreatsGuestBasenameAsData(t *testing.T) {
+	data := []byte("hello\x00\xff")
+	for _, name := range []string{"a:b", "C:", `x\y`, "foo:bar", "-a 'b' 😀"} {
+		t.Run(name, func(t *testing.T) {
+			archive := transferArchive(t, name, data)
+			useCLI(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/v1/sandboxes" {
+					serveCLIResponse(w, r)
+					return
+				}
+				assert.Equal(t, "/work/"+name, r.URL.Query().Get("path"))
+				sendArchive(w, archive, "complete")
+			})
+			dst := filepath.Join(t.TempDir(), "copy")
+			err := Run(t.Context(), []string{"file", "pull", "demo", "/work/" + name, dst}, nil, io.Discard, io.Discard)
+			require.NoError(t, err)
 			got, err := os.ReadFile(dst)
 			require.NoError(t, err)
 			require.Equal(t, data, got)

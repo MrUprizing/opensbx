@@ -70,6 +70,9 @@ func (h *harness) authentication(t *testing.T) {
 func (h *harness) images(t *testing.T) {
 	h.api(t, "POST", "/v1/sandboxes", map[string]any{"image": "e2e-missing:local"}, 400, nil)
 	source, lookup := h.imageSource(t)
+	invalid := json.RawMessage(fmt.Sprintf(`{"image":%q}{}`, source))
+	h.api(t, "POST", "/v1/images/pull", invalid, 400, nil)
+	h.api(t, "GET", "/v1/images/"+lookup, nil, 404, nil)
 	h.api(t, "POST", "/v1/images/pull", map[string]any{"image": source}, 200, nil)
 	var image models.ImageDetail
 	h.api(t, "GET", "/v1/images/"+lookup, nil, 200, &image)
@@ -388,6 +391,7 @@ func (h *harness) sandboxWorkflow(t *testing.T) {
 	var stats models.SandboxStats
 	h.api(t, "GET", "/v1/sandboxes/"+sb.ID+"/stats", nil, 200, &stats)
 	require.Positive(t, stats.Memory.Limit)
+	h.checkRejectedMutations(t, sb.ID)
 	if h.runtime == "docker" || h.runtime == "container" {
 		h.checkCommandAdmission(t, sb.ID)
 	}
@@ -403,6 +407,7 @@ func (h *harness) sandboxWorkflow(t *testing.T) {
 	require.Contains(t, string(stream), "e2e-stdout")
 	require.Contains(t, string(stream), "e2e-stderr")
 	long := h.command(t, sb.ID, "sleep", "300")
+	h.api(t, "POST", "/v1/sandboxes/"+sb.ID+"/cmd/"+long.ID+"/kill", json.RawMessage(`{"signal":15}oops`), 400, nil)
 	h.api(t, "POST", "/v1/sandboxes/"+sb.ID+"/cmd/"+long.ID+"/kill", map[string]int{"signal": 15}, 200, nil)
 	require.NotZero(t, *h.waitCommand(t, sb.ID, long.ID).ExitCode)
 
@@ -526,6 +531,31 @@ func (h *harness) checkCommandAdmission(t *testing.T, id string) {
 	require.NoError(t, json.Unmarshal(reply.data, &started))
 	require.Equal(t, observed, started.Command.ID)
 	require.Equal(t, new(0), h.waitCommand(t, id, observed).ExitCode)
+}
+
+func (h *harness) checkRejectedMutations(t *testing.T, id string) {
+	t.Helper()
+	base := "/v1/sandboxes/" + id
+	before := h.api(t, "GET", base+"/cmd", nil, 200, nil)
+	h.api(t, "POST", base+"/cmd?wait=true", json.RawMessage(`{"command":"touch","args":["/tmp/rejected"]}{}`), 400, nil)
+	require.JSONEq(t, string(before), string(h.api(t, "GET", base+"/cmd", nil, 200, nil)))
+	listing := h.api(t, "GET", base+"/files/list?path=/tmp", nil, 200, nil)
+	require.NotContains(t, string(listing), "rejected")
+	deadline := h.inspect(t, id).ExpiresAt
+	h.api(t, "POST", base+"/renew-expiration", json.RawMessage(`{"timeout":40}invalid`), 400, nil)
+	require.Equal(t, deadline, h.inspect(t, id).ExpiresAt)
+
+	file := base + "/files?path=/tmp/name%EF%BF%BD"
+	control := models.FileWriteRequest{Content: "control�😀"}
+	h.api(t, "PUT", file, control, 200, nil)
+	h.api(t, "PUT", base+"/files?path=/tmp/name%FF", models.FileWriteRequest{Content: "changed"}, 400, nil)
+	h.api(t, "DELETE", base+"/files?path=/tmp/name%FF", nil, 400, nil)
+	for _, raw := range []string{"\xff", `\ud800`} {
+		h.api(t, "PUT", file, json.RawMessage(`{"content":"`+raw+`"}`), 400, nil)
+	}
+	var read models.FileReadResponse
+	h.api(t, "GET", file, nil, 200, &read)
+	require.Equal(t, control.Content, read.Content)
 }
 
 func (h *harness) expiration(t *testing.T) {
@@ -709,6 +739,28 @@ func (h *harness) persistence(t *testing.T) {
 	sb := h.create(t, nil)
 	file := "/v1/sandboxes/" + sb.ID + "/files?path=/tmp/persist.txt"
 	h.api(t, "PUT", file, models.FileWriteRequest{Content: sb.ID}, 200, nil)
+	empty := h.command(t, sb.ID, "true", []string{}...)
+	require.Equal(t, []string{}, empty.Args)
+	waited, stderr, err := h.commandCLI(t, nil, "command", "wait", sb.ID, empty.ID, "--json")
+	require.NoError(t, err, "%s", stderr)
+	var result models.CommandResponse
+	require.NoError(t, json.Unmarshal(waited, &result))
+	require.Equal(t, empty.ID, result.Command.ID)
+	require.Equal(t, []string{}, result.Command.Args)
+	checkHistory := func() {
+		t.Helper()
+		require.Equal(t, []string{}, h.waitCommand(t, sb.ID, empty.ID).Args)
+		var history models.CommandListResponse
+		h.api(t, "GET", "/v1/sandboxes/"+sb.ID+"/cmd", nil, 200, &history)
+		for _, item := range history.Commands {
+			if item.ID == empty.ID {
+				require.Equal(t, []string{}, item.Args)
+				return
+			}
+		}
+		t.Fatal("missing completed command")
+	}
+	checkHistory()
 	h.command(t, sb.ID, "sleep", "300")
 	require.NoError(t, h.stop(), "SIGTERM must gracefully stop the real process")
 	states, err := h.inventory()
@@ -722,6 +774,7 @@ func (h *harness) persistence(t *testing.T) {
 	var read models.FileReadResponse
 	h.api(t, "GET", file, nil, 200, &read)
 	require.Equal(t, sb.ID, read.Content)
+	checkHistory()
 	require.Contains(t, string(h.api(t, "GET", "/v1/sandboxes/"+sb.ID+"/cmd", nil, 200, nil)), "sleep")
 	h.remove(t, sb.ID)
 	h.cli(t, "remove", importedImage)

@@ -493,6 +493,8 @@ opensbx file remove "$SANDBOX_ID" /tmp/message.txt
 printf '' | opensbx file write "$SANDBOX_ID" /tmp/empty.txt
 ```
 
+Guest paths must be valid UTF-8 for all file operations, including transfers.
+Invalid paths return `BAD_REQUEST` (HTTP 400) before the guest is accessed.
 Write consumes exact UTF-8 text, including empty text, from redirected stdin or
 explicit `--input PATH`. An empty `--input` path is rejected before reading stdin.
 Interactive terminal stdin is rejected with a usage example. Read returns exact
@@ -520,8 +522,19 @@ its contents to that exact destination. The local destination parent must
 exist. A guest needs `/bin/sh`, `tar` and ordinary Unix file utilities.
 The CLI reports progress on terminal stderr; `--json` returns a completion
 record. Only regular files and directories are supported. Links, path
-traversal, special files and conflicting entries fail. Transfers are bounded
-to 1 GiB (including tar overhead), 10,000 archive entries and 30 minutes.
+traversal, special files and conflicting entries fail. If two directory names
+refer to the same directory on the local filesystem (for example, `Docs` and
+`docs` on a case-insensitive volume), `pull` fails before publishing the copy.
+
+Single-file `push` sets mode `0755` if any executable bit is set, otherwise
+`0644`. This can widen access to private files. Use a directory transfer to
+carry individual file permissions in the archive.
+
+Transfers are bounded to 1 GiB (including tar overhead) and 30 minutes.
+A directory can contain up to 10,000 archive entries, with at most 64 path
+components and 4,096 bytes per relative path. The enclosing directory in a
+download is checked separately. The guest and local filesystem may impose
+shorter path limits.
 Allow temporary disk space for staging. The daemon shares 1 GiB of staging
 space across up to four simultaneous uploads.
 
@@ -646,6 +659,10 @@ publishing. MCP `file_push` takes `sandbox_id`, `path`, `format` (`binary`
 or `tar`) and `data_base64`. `file_pull` takes `sandbox_id`, `path` and returns
 base64 tar. MCP transfers have a 4 MiB decoded ceiling; the encoded request
 limit below further restricts uploads.
+
+REST endpoints that accept JSON expect a single document, with only whitespace
+after it. REST and MCP reject malformed UTF-8 and unpaired UTF-16 surrogate
+escapes with HTTP 400 before dispatch. A literal U+FFFD is valid.
 
 REST and MCP JSON management request bodies are limited to **1 MiB** and must finish
 reading within **10 seconds** before dispatch. The limit includes JSON escaping

@@ -3,6 +3,7 @@ package runtimeio
 import (
 	"fmt"
 	"strings"
+	"unicode/utf8"
 
 	"opensbx/internal/sandbox"
 )
@@ -34,8 +35,8 @@ fi
 )
 
 func ValidateGuestPath(path string) error {
-	if path == "" || strings.ContainsRune(path, 0) {
-		return fmt.Errorf("%w: guest path must be nonempty and contain no NUL", sandbox.ErrInvalidInput)
+	if path == "" || !utf8.ValidString(path) || strings.ContainsRune(path, 0) {
+		return fmt.Errorf("%w: guest path must be nonempty UTF-8 and contain no NUL", sandbox.ErrInvalidInput)
 	}
 	return nil
 }

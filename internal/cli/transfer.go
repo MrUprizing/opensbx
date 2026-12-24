@@ -86,7 +86,7 @@ func transferFiles(ctx context.Context, c *client.Client, action, id string, pos
 		if err != nil {
 			return err
 		}
-		if err := transfer.ExtractTarExact(name, local); err != nil {
+		if err := transfer.ExtractDownload(name, local, guest); err != nil {
 			return err
 		}
 		result.Path = local

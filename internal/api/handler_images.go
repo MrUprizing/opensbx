@@ -25,8 +25,7 @@ import (
 // @Router       /images/pull [post]
 func (h *Handler) pullImage(c *gin.Context) {
 	var req models.ImagePullRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		badRequest(c, err.Error())
+	if !bindOneJSON(c, &req) {
 		return
 	}
 

@@ -61,6 +61,40 @@ type entryPolicy struct {
 	seen     map[string]entryKind
 	count    int
 	expanded int64
+	download *downloadRoot
+}
+
+// A guest download wraps the transferred contents in one basename. Check
+// that component separately so it cannot consume the contents' path budget.
+type downloadRoot struct {
+	expected string
+	original string
+	safe     string
+}
+
+func (d *downloadRoot) validate(name string) (string, error) {
+	base, rel, nested := strings.Cut(name, "/")
+	if d.original == "" {
+		// A Linux basename such as "a:b" or "x\y" is opaque only when it
+		// matches the requested guest path. Never use it as a local path.
+		d.safe = base
+		if base == d.expected && len(base) <= maxTarPathBytes && strings.ContainsAny(base, `:\`) {
+			d.safe = "payload"
+		}
+		if _, err := ValidateTarPath(d.safe); err != nil {
+			return "", err
+		}
+		d.original = base
+	} else if base != d.original {
+		return "", invalid("transfer must contain one top-level path")
+	}
+	if !nested {
+		return d.safe, nil
+	}
+	if _, err := ValidateTarPath(rel); err != nil {
+		return "", err
+	}
+	return d.safe + "/" + rel, nil
 }
 
 type entryKind uint8
@@ -76,7 +110,11 @@ func (p *entryPolicy) accept(h *tar.Header) (string, fs.FileMode, error) {
 	if h.Typeflag == tar.TypeDir {
 		name = strings.TrimSuffix(name, "/")
 	}
-	clean, err := ValidateTarPath(name)
+	validate := ValidateTarPath
+	if p.download != nil {
+		validate = p.download.validate
+	}
+	clean, err := validate(name)
 	if err != nil {
 		return "", 0, err
 	}
@@ -95,7 +133,8 @@ func (p *entryPolicy) accept(h *tar.Header) (string, fs.FileMode, error) {
 	default:
 		return "", 0, invalid("links and special files are not allowed")
 	}
-	if p.count >= MaxTarEntries {
+	wrapper := p.download != nil && kind == explicitDir && clean == p.download.safe
+	if !wrapper && p.count >= MaxTarEntries {
 		return "", 0, invalid("too many entries")
 	}
 	if prior, ok := p.seen[clean]; ok {
@@ -112,7 +151,9 @@ func (p *entryPolicy) accept(h *tar.Header) (string, fs.FileMode, error) {
 		}
 	}
 	p.seen[clean] = kind
-	p.count++
+	if !wrapper {
+		p.count++
+	}
 	p.expanded += h.Size
 	return clean, safeMode(h.Mode), nil
 }
@@ -206,16 +247,28 @@ func (w *boundedWriter) Write(p []byte) (int, error) {
 // NormalizeTar validates and repacks a complete tar archive containing only
 // regular files and directories. Output contains no unsafe metadata or links.
 func NormalizeTar(src io.Reader, dst io.Writer) error {
+	return normalizeTar(src, dst, nil)
+}
+
+// NormalizeDownload validates a single guest tree before returning it via MCP.
+func NormalizeDownload(src io.Reader, dst io.Writer, guest string) error {
+	return normalizeTar(src, dst, &downloadRoot{expected: path.Base(guest)})
+}
+
+func normalizeTar(src io.Reader, dst io.Writer, download *downloadRoot) error {
 	input := &countedReader{r: src}
 	tr := tar.NewReader(input)
 	tw := tar.NewWriter(&boundedWriter{w: dst})
-	policy := entryPolicy{seen: make(map[string]entryKind)}
+	policy := entryPolicy{seen: make(map[string]entryKind), download: download}
 	markerStart := int64(0)
 	for {
 		h, err := tr.Next()
 		if err == io.EOF {
 			if err := checkTarEnd(input, markerStart); err != nil {
 				return err
+			}
+			if download != nil && download.original == "" {
+				return invalid("missing transfer root")
 			}
 			return tw.Close()
 		}
@@ -241,10 +294,30 @@ func NormalizeTar(src io.Reader, dst io.Writer) error {
 	}
 }
 
-func extractInto(src io.Reader, root *os.Root) error {
+// Create each spelling exactly once, including implicit parents. An existing
+// directory with a different spelling is a collision on this filesystem.
+func ensureDirectory(root *os.Root, created map[string]bool, name string, mode fs.FileMode) error {
+	if name == "." || created[name] {
+		return nil
+	}
+	if err := ensureDirectory(root, created, path.Dir(name), mode); err != nil {
+		return err
+	}
+	if err := root.Mkdir(name, mode); err != nil {
+		if errors.Is(err, fs.ErrExist) {
+			return fmt.Errorf("%w: conflicting directory: %w", ErrInvalidArchive, err)
+		}
+		return err
+	}
+	created[name] = true
+	return nil
+}
+
+func extractInto(src io.Reader, root *os.Root, download *downloadRoot) error {
 	input := &countedReader{r: src}
 	tr := tar.NewReader(input)
-	policy := entryPolicy{seen: make(map[string]entryKind)}
+	policy := entryPolicy{seen: make(map[string]entryKind), download: download}
+	created := make(map[string]bool)
 	markerStart := int64(0)
 	var directories []struct {
 		name string
@@ -274,7 +347,7 @@ func extractInto(src io.Reader, root *os.Root) error {
 			return err
 		}
 		if h.Typeflag == tar.TypeDir {
-			if err := root.MkdirAll(name, 0700); err != nil {
+			if err := ensureDirectory(root, created, name, 0700); err != nil {
 				return err
 			}
 			directories = append(directories, struct {
@@ -284,7 +357,7 @@ func extractInto(src io.Reader, root *os.Root) error {
 			markerStart = roundBlock(input.n)
 			continue
 		}
-		if err := root.MkdirAll(path.Dir(name), 0755); err != nil {
+		if err := ensureDirectory(root, created, path.Dir(name), 0755); err != nil {
 			return err
 		}
 		f, err := root.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, mode.Perm())
@@ -302,12 +375,12 @@ func extractInto(src io.Reader, root *os.Root) error {
 	}
 }
 
-func extractStage(src io.Reader, stage string) error {
+func extractStage(src io.Reader, stage string, download *downloadRoot) error {
 	root, err := os.OpenRoot(stage)
 	if err != nil {
 		return err
 	}
-	return cmp.Or(extractInto(src, root), root.Close())
+	return cmp.Or(extractInto(src, root, download), root.Close())
 }
 
 // ExtractTar extracts into a private sibling stage and publishes only after the
@@ -319,7 +392,7 @@ func ExtractTar(src io.Reader, destination string) error {
 		return err
 	}
 	defer os.RemoveAll(stage)
-	if err := extractStage(src, stage); err != nil {
+	if err := extractStage(src, stage, nil); err != nil {
 		return err
 	}
 	return publishEntry(stage, destination)
@@ -327,6 +400,12 @@ func ExtractTar(src io.Reader, destination string) error {
 
 // ExtractTarExact publishes the sole top-level tar entry at destination.
 func ExtractTarExact(srcPath, destination string) error {
+	return ExtractDownload(srcPath, destination, "")
+}
+
+// ExtractDownload publishes one tree, treating only the requested guest
+// basename as a transport label when it is not portable.
+func ExtractDownload(srcPath, destination, guest string) error {
 	stage, err := os.MkdirTemp(filepath.Dir(destination), ".opensbx-transfer-stage-*")
 	if err != nil {
 		return err
@@ -336,7 +415,7 @@ func ExtractTarExact(srcPath, destination string) error {
 	if err != nil {
 		return err
 	}
-	if err := cmp.Or(extractStage(f, stage), f.Close()); err != nil {
+	if err := cmp.Or(extractStage(f, stage, &downloadRoot{expected: path.Base(guest)}), f.Close()); err != nil {
 		return err
 	}
 	return publishExact(stage, destination)

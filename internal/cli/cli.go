@@ -146,10 +146,19 @@ func runOperation(ctx context.Context, spec commandSpec, pos, program []string, 
 		}
 	}
 	var text string
-	if spec.group == "file" && spec.name == "write" {
-		text, err = readText(in, o.input)
-		if err != nil {
-			return err
+	if spec.group == "file" && len(pos) > 1 {
+		guest := pos[1]
+		if spec.name == "push" {
+			guest = pos[2]
+		}
+		if !utf8.ValidString(guest) {
+			return errors.New("guest path must be valid UTF-8")
+		}
+		if spec.name == "write" {
+			text, err = readText(in, o.input)
+			if err != nil {
+				return err
+			}
 		}
 	}
 	c, err := client.NewLocal(o.addr, os.Getenv("API_KEY"), o.dataDir)

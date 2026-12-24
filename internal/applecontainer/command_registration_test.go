@@ -17,6 +17,50 @@ import (
 	"opensbx/internal/sandbox"
 )
 
+func TestCommandArgumentsAcrossObserverAndHistory(t *testing.T) {
+	for name, args := range map[string][]string{"omitted": nil, "empty": {}} {
+		t.Run(name, func(t *testing.T) {
+			r, process := commandHandshakeRunner(t, fixtureID, "success")
+			c := handshakeClient(t, r)
+			ctx := t.Context()
+			defer process.Kill()
+			d, err := c.ExecCommand(ctx, fixtureID, runtimeio.ExecCommandRequest{Command: "true", Args: args})
+			require.NoError(t, err)
+			require.Equal(t, args, d.Args)
+			check := func() {
+				t.Helper()
+				current, err := c.GetCommand(ctx, fixtureID, d.ID)
+				require.NoError(t, err)
+				require.Equal(t, args, current.Args)
+				history, _, err := c.ListCommands(ctx, fixtureID, nil)
+				require.NoError(t, err)
+				require.Len(t, history, 1)
+				require.Equal(t, d.ID, history[0].ID)
+				require.Equal(t, args, history[0].Args)
+			}
+			check()
+			require.NoError(t, process.Kill())
+			for range 2 {
+				waited, err := c.WaitCommand(ctx, fixtureID, d.ID)
+				require.NoError(t, err)
+				require.Equal(t, args, waited.Args)
+				check()
+				c.mu.Lock()
+				delete(c.commands, d.ID)
+				c.mu.Unlock()
+			}
+		})
+	}
+}
+
+func TestCommandSnapshotDoesNotShareArguments(t *testing.T) {
+	r := runningCommand{detail: runtimeio.CommandDetail{Args: []string{"original", ""}}}
+	d, err := r.snapshot()
+	require.NoError(t, err)
+	d.Args[0] = "modified"
+	require.Equal(t, []string{"original", ""}, r.detail.Args)
+}
+
 func TestCommandListOverlappingRemoval(t *testing.T) {
 	r, _ := commandHandshakeRunner(t, fixtureID, "success")
 	c, repo, db := lifecycleFixture(t, r)

@@ -201,7 +201,9 @@ func (h *harness) crash() error {
 
 func (h *harness) request(method, path string, body any, key string, headers map[string]string) (int, []byte, error) {
 	var encoded bytes.Buffer
-	if body != nil {
+	if raw, ok := body.(json.RawMessage); ok {
+		encoded.Write(raw) // Exercise malformed requests without repairing them.
+	} else if body != nil {
 		if err := json.NewEncoder(&encoded).Encode(body); err != nil {
 			return 0, nil, err
 		}

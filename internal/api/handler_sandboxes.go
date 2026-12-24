@@ -257,8 +257,7 @@ func (h *Handler) resumeSandbox(c *gin.Context) {
 // @Router       /sandboxes/{id}/renew-expiration [post]
 func (h *Handler) renewExpiration(c *gin.Context) {
 	var req models.RenewExpirationRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		badRequest(c, err.Error())
+	if !bindOneJSON(c, &req) {
 		return
 	}
 

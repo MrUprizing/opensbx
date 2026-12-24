@@ -168,6 +168,36 @@ func TestMCPTransferFailures(t *testing.T) {
 	}
 }
 
+func TestMCPDownloadPreservesPathAndNormalizesTransportRoot(t *testing.T) {
+	rel := strings.Repeat("a/", 63) + "file"
+	var data bytes.Buffer
+	tw := tar.NewWriter(&data)
+	require.NoError(t, tw.WriteHeader(&tar.Header{Name: `x\y/` + rel, Mode: 0600, Size: 1}))
+	_, err := tw.Write([]byte{0xff})
+	require.NoError(t, err)
+	require.NoError(t, tw.Close())
+	session := newMCPTestSession(t, directApp{execute: func(_ context.Context, s sandbox.Session) (int, error) {
+		_, err := s.Out.Write(data.Bytes())
+		return 0, err
+	}})
+	result, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "file_pull", Arguments: map[string]string{
+		"sandbox_id": "sb", "path": `/work/x\y`,
+	}})
+	var pulled struct {
+		Path string `json:"path"`
+		Data []byte `json:"data_base64"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(mcpSuccess(t, result, err)), &pulled))
+	require.Equal(t, `/work/x\y`, pulled.Path)
+	tr := tar.NewReader(bytes.NewReader(pulled.Data))
+	header, err := tr.Next()
+	require.NoError(t, err)
+	require.Equal(t, "payload/"+rel, header.Name)
+	content, err := io.ReadAll(tr)
+	require.NoError(t, err)
+	require.Equal(t, []byte{0xff}, content)
+}
+
 const transferURL = "/sandboxes/sb/files/transfer?path=/work/data"
 
 func putTransfer(ctx context.Context, r http.Handler, body io.Reader) *httptest.ResponseRecorder {
@@ -196,7 +226,7 @@ func TestHTTPTransfer(t *testing.T) {
 func TestHTTPTransferErrorsBeforeStreaming(t *testing.T) {
 	r := testRoutes(&mcpDockerStub{})
 	require.Equal(t, 415, r.request("PUT", transferURL, "{}").Code)
-	for _, path := range []string{"relative", "/", "/work/../data", "/work/%00"} {
+	for _, path := range []string{"relative", "/", "/work/../data", "/work/%00", "/work/%FF"} {
 		w := r.request("GET", "/sandboxes/sb/files/transfer?path="+path, "")
 		requireAPIError(t, w, 400, "BAD_REQUEST")
 		require.Empty(t, w.Header().Get("Trailer"))
@@ -224,6 +254,18 @@ func TestHTTPTransferErrorsBeforeStreaming(t *testing.T) {
 		}
 		requireAPIError(t, putTransfer(t.Context(), r, nil), 503, "BUSY")
 	})
+}
+
+func TestUploadRejectsInvalidGuestPathBeforeStaging(t *testing.T) {
+	app := transferApp{uploads: make(chan upload, 1)}
+	body := bytes.NewReader([]byte{0xff, 0})
+	req := httptest.NewRequest("PUT", "/v1/sandboxes/sb/files/transfer?path=/work/%FF", body)
+	req.Header.Set("Content-Type", "application/octet-stream")
+	w := httptest.NewRecorder()
+	testRoutes(app).ServeHTTP(w, req)
+	require.Equal(t, 2, body.Len())
+	require.Empty(t, app.uploads)
+	requireAPIError(t, w, 400, "BAD_REQUEST")
 }
 
 func TestDownloadRejectsExcessBytesWithoutPartialWrite(t *testing.T) {
