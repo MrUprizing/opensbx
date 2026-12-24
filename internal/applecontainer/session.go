@@ -4,10 +4,8 @@ import (
 	"context"
 	"errors"
 	"io"
-	"maps"
 	"os"
 	"os/exec"
-	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -53,15 +51,16 @@ func (c *Client) Session(ctx context.Context, id string, req sandbox.ProcessRequ
 	if req.Cwd != "" {
 		args = append(args, "--workdir="+req.Cwd)
 	}
-	for _, key := range slices.Sorted(maps.Keys(req.Env)) {
-		args = append(args, "--env", key+"="+req.Env[key])
-	}
 	args = append(args, id)
 	if tty {
 		// Apple resizes the guest *after* starting the process. Seed the size
 		// before a short command can observe 0x0; keep all user data in argv.
-		args = append(args, "/bin/sh", "-c", `if command -p -v stty >/dev/null; then command -p stty rows "$1" cols "$2"; fi`+execPayload,
+		args = append(args, "/bin/sh", "-c", `if command -p -v stty >/dev/null; then command -p stty rows "$1" cols "$2"; fi; shift 2`+execPayload,
 			"opensbx-tty", strconv.Itoa(int(session.Window.Height)), strconv.Itoa(int(session.Window.Width)))
+	} else if len(req.Env) != 0 {
+		args = append(args, "/bin/sh", "-c", execPayload, "opensbx-session")
+	}
+	if tty || len(req.Env) != 0 {
 		args = wrappedPayload(args, info, runtimeio.ExecCommandRequest(req))
 	} else {
 		args = append(args, req.Command)

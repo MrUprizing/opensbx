@@ -71,7 +71,7 @@ func TestDockerClientCreateInspectListAndLifecycle(t *testing.T) {
 	fixture.mu.Unlock()
 
 	detail, err := dc.Inspect(ctx, created.ID)
-	if err != nil || !detail.Running || detail.Name != "demo" || detail.Resources.Memory != 1024 || detail.Resources.CPUs != 1 {
+	if err != nil || !detail.Running || detail.Name != "demo" || detail.Resources.Memory != 512 || detail.Resources.CPUs != 1.5 {
 		t.Fatalf("Inspect() = %+v, %v", detail, err)
 	}
 	list, err := dc.List(ctx)

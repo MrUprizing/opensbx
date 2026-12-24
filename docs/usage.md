@@ -286,7 +286,9 @@ printf 'hello\n' | opensbx exec -i "$SANDBOX_ID" -- cat
 and terminal resizing (80×24 if no local terminal). Use `-i` alone for binary
 pipes. When input ends (immediately with `-t` alone), OpenSBX sends terminal
 EOF, flushing a partial line first. This assumes canonical mode with Ctrl+D
-as EOF. Raw-mode programs interpret these bytes themselves.
+as EOF and Ctrl+V as literal-next (`VLNEXT`). A final unpaired Ctrl+V is
+delivered as a literal Ctrl+V before EOF. Raw mode and custom terminal
+settings can deliver the EOF control bytes as data.
 These flags exclude `--json`, `--quiet` and `--detach`. With `-it`,
 Ctrl+C travels through the terminal to the guest. This direct session has no
 retained command ID, log replay or separate signal helper. Disconnecting from
@@ -318,8 +320,9 @@ Memory requires explicit units: `MiB/GiB/KiB` are binary,
 `MB/GB/KB` decimal, `B` bytes. The result must be an exact whole MiB within 0–8192
 (for example, `1GiB` = 1024 MiB; `512MB` is not an exact whole MiB and is rejected).
 Backend memory fields are MiB despite historical “MB” labels. `--cpus` accepts
-finite fractional values from 0 to 4. Zero resource values use backend defaults;
-omitted values retain the existing defaults.
+finite values from 0 to 4. Zero resource values use backend defaults.
+Docker requires at least 0.01 CPU and 6 MiB for explicit positive limits.
+Apple Container and Firecracker require whole CPUs.
 
 **Daemon versus resource:** root `opensbx start` and `opensbx stop` only control
 the server, never a sandbox based on argument count. `sandbox start/stop TARGET`
@@ -361,8 +364,16 @@ the cursor can appear, and earlier entries are never repeated.
 
 Foreground exec streams guest stdout/stderr to the corresponding local streams,
 waits for a confirmed exit code and exits with the guest's status, including failure.
-`--detach/-d` returns details immediately. `--cwd` selects the guest working directory;
-repeat `--env/-e`. `command wait` also returns the confirmed guest status. Kill
+`--detach/-d` returns details immediately. `--cwd` selects the guest working directory.
+Docker requires an existing absolute guest directory. Apple Container handles
+relative and missing paths according to its native working-directory behavior.
+Omit `--cwd` to use the image default. Repeat `--env/-e` to override inherited
+variables for this execution, including empty values. On Apple Container,
+`exec -i` with overrides uses the guest's `/bin/sh`, as do monitored and TTY
+commands. Apple Container limits a command to 64 KiB and 1024 entries total,
+counting the executable, arguments,
+explicit working directory and `KEY=VALUE` entries with their NUL terminators.
+`command wait` also returns the confirmed guest status. Kill
 defaults to TERM and accepts familiar names (with or without `SIG`) or POSIX numbers
 1–64. Names use Linux guest signal numbering rather than host numbering.
 
@@ -490,6 +501,10 @@ ESC/OSC and other harmful controls; `--json` retains the wrapper and original te
 for both read and list. Invalid UTF-8 in either response results in
 `INVALID_OUTPUT` (HTTP 422). Use [push and pull](#binary-files-and-directories) for
 binary data or recursive copying.
+On Docker and Apple Container, reading or listing a missing path returns
+`NOT_FOUND` (404). Reading a directory, listing a regular file, or writing to
+a path ending in `/` returns `BAD_REQUEST` (400). File operations require a
+running sandbox (`CONFLICT`, 409). Removing an absent path succeeds.
 Remove uses backend deletion semantics (directories may be removed recursively);
 review the guest path first.
 

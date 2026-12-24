@@ -7,19 +7,31 @@ import (
 
 type Window struct{ Width, Height uint16 }
 
-// TerminalInput emulates EOF on a canonical PTY without closing its output.
+const (
+	terminalEOF   = '\x04' // VEOF (Ctrl-D)
+	terminalLNext = '\x16' // VLNEXT (Ctrl-V)
+)
+
+// TerminalInput emulates EOF on a canonical PTY with default control characters.
 // VEOF first releases a pending line; only VEOF on an empty line ends a read.
-// Raw-mode programs control their own interpretation of these bytes.
+// Raw mode or custom terminal settings may deliver these bytes as data.
+// Use a non-PTY session for binary input.
 type TerminalInput struct {
-	Dst     io.Writer
-	pending bool
+	Dst         io.Writer
+	pending     bool
+	literalNext bool
 }
 
 func (in *TerminalInput) Write(p []byte) (int, error) {
 	n, err := in.Dst.Write(p)
-	if n > 0 {
-		switch p[n-1] {
-		case '\n', '\r', 4:
+	for _, b := range p[:n] {
+		switch {
+		case in.literalNext:
+			in.literalNext = false
+			in.pending = true
+		case b == terminalLNext:
+			in.literalNext = true
+		case b == '\n' || b == '\r' || b == terminalEOF:
 			in.pending = false
 		default:
 			in.pending = true
@@ -29,10 +41,14 @@ func (in *TerminalInput) Write(p []byte) (int, error) {
 }
 
 func (in *TerminalInput) EOF() {
-	if in.pending {
-		_, _ = in.Dst.Write([]byte{4, 4})
-	} else {
-		_, _ = in.Dst.Write([]byte{4})
+	switch {
+	case in.literalNext:
+		// Complete a dangling VLNEXT with itself so it cannot quote VEOF.
+		_, _ = in.Dst.Write([]byte{terminalLNext, terminalEOF, terminalEOF})
+	case in.pending:
+		_, _ = in.Dst.Write([]byte{terminalEOF, terminalEOF})
+	default:
+		_, _ = in.Dst.Write([]byte{terminalEOF})
 	}
 }
 

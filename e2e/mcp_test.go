@@ -79,6 +79,33 @@ func (h *harness) mcpWorkflow(t *testing.T) {
 	call("sandbox_create", map[string]any{"image": importedImage, "timeout": 300, "security": map[string]string{"network": "none"}}, &sb)
 	require.NoError(t, h.captureOwnership())
 	require.Contains(t, h.owned, sb.ID)
+	if h.runtime == "container" || h.runtime == "docker" {
+		reject := func(tool string, args map[string]any, want string) {
+			t.Helper()
+			result, err := session.CallTool(ctx, &mcp.CallToolParams{Name: tool, Arguments: args})
+			require.NoError(t, err)
+			require.True(t, result.IsError)
+			require.Len(t, result.Content, 1)
+			var failure struct{ Code, Message string }
+			require.NoError(t, json.Unmarshal([]byte(result.Content[0].(*mcp.TextContent).Text), &failure))
+			require.Equal(t, want, failure.Code)
+			require.NotContains(t, failure.Message, h.owned[sb.ID])
+		}
+		for _, tool := range []string{"file_read", "file_list"} {
+			reject(tool, map[string]any{"sandbox_id": sb.ID, "path": "/tmp/missing"}, "NOT_FOUND")
+		}
+		reject("file_read", map[string]any{"sandbox_id": sb.ID, "path": "/tmp"}, "BAD_REQUEST")
+		reject("file_write", map[string]any{"sandbox_id": sb.ID, "path": "/tmp/invalid/", "content": "text"}, "BAD_REQUEST")
+		call("sandbox_stop", map[string]any{"id": sb.ID}, nil)
+		reject("file_read", map[string]any{"sandbox_id": sb.ID, "path": "/etc/os-release"}, "CONFLICT")
+		call("sandbox_start", map[string]any{"id": sb.ID}, nil)
+		if h.runtime == "docker" {
+			reject("sandbox_create", map[string]any{"image": importedImage, "resources": map[string]any{"cpus": 0.001}}, "BAD_REQUEST")
+			reject("command_exec", map[string]any{"sandbox_id": sb.ID, "command": "pwd", "cwd": "/nonexistent"}, "BAD_REQUEST")
+		} else {
+			reject("command_exec", map[string]any{"sandbox_id": sb.ID, "command": "-bad"}, "BAD_REQUEST")
+		}
+	}
 	var detail models.SandboxDetail
 	call("sandbox_get", map[string]any{"id": sb.ID}, &detail)
 	require.NotNil(t, detail.Security)

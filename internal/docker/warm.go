@@ -26,7 +26,17 @@ func (c *Client) HandleWarm(ctx context.Context, id string, action runtimeio.War
 	if action.Discard {
 		return c.removeLocked(ctx, id)
 	}
-	idle := action.Image.Resources
+	idle, err := action.Image.Resources.DockerLimits()
+	if err != nil {
+		return err
+	}
+	target := idle
+	if action.Claim {
+		target, err = action.Resources.DockerLimits()
+		if err != nil {
+			return err
+		}
+	}
 	before, err := c.inspectWarm(ctx, row, idle)
 	if err != nil {
 		return err
@@ -34,13 +44,13 @@ func (c *Client) HandleWarm(ctx context.Context, id string, action runtimeio.War
 	if !action.Claim {
 		return nil
 	}
-	if target := action.Resources; target != idle {
-		if !c.startup.ElasticWarm || target.MemoryMB < idle.MemoryMB || target.CPUs < idle.CPUs {
+	if target != idle {
+		if !c.startup.ElasticWarm || target.MemoryBytes < idle.MemoryBytes || target.NanoCPUs < idle.NanoCPUs {
 			return sandbox.ErrUnsupported
 		}
 		// Docker's default combined RAM + swap limit is twice the RAM limit.
 		// Raise both together; never expose a partially updated guest.
-		limits := container.Resources{Memory: target.MemoryMB << 20, MemorySwap: target.MemoryMB << 21, NanoCPUs: int64(target.CPUs * 1e9)}
+		limits := container.Resources{Memory: target.MemoryBytes, MemorySwap: 2 * target.MemoryBytes, NanoCPUs: target.NanoCPUs}
 		update, err := c.cli.ContainerUpdate(ctx, id, moby.ContainerUpdateOptions{Resources: &limits})
 		if err != nil {
 			return err
@@ -65,7 +75,7 @@ func (c *Client) HandleWarm(ctx context.Context, id string, action runtimeio.War
 	return nil
 }
 
-func (c *Client) inspectWarm(ctx context.Context, row *database.Sandbox, limits sandbox.ResourceLimits) (container.InspectResponse, error) {
+func (c *Client) inspectWarm(ctx context.Context, row *database.Sandbox, limits sandbox.DockerLimits) (container.InspectResponse, error) {
 	result, err := c.cli.ContainerInspect(ctx, row.NativeID, moby.ContainerInspectOptions{})
 	if err != nil {
 		return container.InspectResponse{}, wrapNotFound(err)
@@ -74,7 +84,7 @@ func (c *Client) inspectWarm(ctx context.Context, row *database.Sandbox, limits 
 	h := info.HostConfig
 	if info.ID != row.NativeID || info.Config == nil || info.Config.Labels[ownerLabel] != row.AttemptToken ||
 		info.Image != row.NativeImage || info.State == nil || !info.State.Running || info.State.Paused || info.State.Restarting ||
-		h == nil || h.Memory != limits.MemoryMB<<20 || h.NanoCPUs != int64(limits.CPUs*1e9) ||
+		!matchesLimits(h, limits) ||
 		len(h.PortBindings) != 0 || h.PublishAllPorts {
 		return info, sandbox.ErrNotRunning
 	}

@@ -1157,6 +1157,10 @@ paths:
           description: Not Found
           schema:
             $ref: '#/definitions/internal_api.ErrorResponse'
+        "409":
+          description: Sandbox is not running
+          schema:
+            $ref: '#/definitions/internal_api.ErrorResponse'
         "500":
           description: Internal Server Error
           schema:
@@ -1192,6 +1196,10 @@ paths:
             $ref: '#/definitions/internal_api.ErrorResponse'
         "404":
           description: Not Found
+          schema:
+            $ref: '#/definitions/internal_api.ErrorResponse'
+        "409":
+          description: Sandbox is not running
           schema:
             $ref: '#/definitions/internal_api.ErrorResponse'
         "422":
@@ -1246,6 +1254,10 @@ paths:
           description: Not Found
           schema:
             $ref: '#/definitions/internal_api.ErrorResponse'
+        "409":
+          description: Sandbox is not running
+          schema:
+            $ref: '#/definitions/internal_api.ErrorResponse'
         "500":
           description: Internal Server Error
           schema:
@@ -1276,8 +1288,16 @@ paths:
           description: OK
           schema:
             $ref: '#/definitions/models.FileListResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/internal_api.ErrorResponse'
         "404":
           description: Not Found
+          schema:
+            $ref: '#/definitions/internal_api.ErrorResponse'
+        "409":
+          description: Sandbox is not running
           schema:
             $ref: '#/definitions/internal_api.ErrorResponse'
         "422":

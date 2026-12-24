@@ -15,6 +15,10 @@ import (
 	moby "github.com/moby/moby/client"
 )
 
+func matchesLimits(h *container.HostConfig, limits sandbox.DockerLimits) bool {
+	return h != nil && h.Memory == limits.MemoryBytes && h.NanoCPUs == limits.NanoCPUs
+}
+
 // reserveName checks both in-flight creations and durable owners. The caller
 // releases a successful reservation after commit or rollback.
 func (c *Client) reserveName(name string) (bool, error) {
@@ -38,6 +42,11 @@ func (c *Client) Create(ctx context.Context, req runtimeio.CreateSandboxRequest)
 		return response, err
 	}
 	defer leave()
+	requested := req.Limits()
+	limits, err := (sandbox.ResourceLimits{MemoryMB: requested.Memory, CPUs: requested.CPUs}).DockerLimits()
+	if err != nil {
+		return response, err
+	}
 	// Verify image exists locally
 	exists, err := c.ImageExists(ctx, req.Image)
 	if err != nil {
@@ -62,6 +71,7 @@ func (c *Client) Create(ctx context.Context, req runtimeio.CreateSandboxRequest)
 
 	hostCfg := &container.HostConfig{
 		PortBindings: buildPortBindings(ports),
+		Resources:    container.Resources{Memory: limits.MemoryBytes, NanoCPUs: limits.NanoCPUs},
 	}
 	isolation := c.isolation()
 	if isolation == "gvisor" {
@@ -72,12 +82,6 @@ func (c *Client) Create(ctx context.Context, req runtimeio.CreateSandboxRequest)
 		hostCfg.Init = new(true)
 	}
 
-	// Apply resource limits (defaults: 1GB RAM, 1 vCPU)
-	limits := req.Limits()
-	hostCfg.Resources = container.Resources{
-		Memory:   limits.Memory * 1024 * 1024, // MB to bytes
-		NanoCPUs: int64(limits.CPUs * 1e9),
-	}
 	applySecurity(hostCfg, req.Security)
 
 	// Auto-generate a unique sandbox name.
@@ -157,7 +161,7 @@ func (c *Client) Create(ctx context.Context, req runtimeio.CreateSandboxRequest)
 		return runtimeio.CreateSandboxResponse{}, err
 	}
 
-	// Inspect to get Docker-assigned host ports.
+	// Verify the running configuration before publishing ownership.
 	info, err := c.cli.ContainerInspect(ctx, result.ID, moby.ContainerInspectOptions{})
 	if err != nil {
 		return runtimeio.CreateSandboxResponse{}, err
@@ -168,6 +172,9 @@ func (c *Client) Create(ctx context.Context, req runtimeio.CreateSandboxRequest)
 	}
 	if err := verifySecurity(info.Container, req.Security); err != nil {
 		return response, err
+	}
+	if !matchesLimits(info.Container.HostConfig, limits) {
+		return response, fmt.Errorf("%w: Docker did not confirm the requested CPU and memory limits", sandbox.ErrUnsupported)
 	}
 	assignedPorts := extractPorts(info.Container.NetworkSettings.Ports)
 

@@ -13,7 +13,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/require"
 	"opensbx/internal/database"
+	"opensbx/internal/runtimeio"
+	"opensbx/internal/sandbox"
 )
 
 func isolatedFileScriptRunner(t *testing.T, id, root string) *synchronizedRunner {
@@ -35,12 +38,10 @@ func isolatedFileScriptRunner(t *testing.T, id, root string) *synchronizedRunner
 				return fmt.Errorf("test runner refused path outside TempDir: %q", path)
 			}
 			allowed := map[string]bool{
-				`case "$1" in /*) ;; *) set -- "./$1";; esac; cat > "$1"`:                        true,
-				`case "$1" in /*) ;; *) set -- "./$1";; esac; mkdir -p "${1%/*}/" && cat > "$1"`: true,
-				`case "$1" in /*) ;; *) set -- "./$1";; esac; exec cat "$1"`:                     true,
-				`case "$1" in /*) ;; *) set -- "./$1";; esac; exec rm "$1"`:                      true,
-				`case "$1" in /*) ;; *) set -- "./$1";; esac; exec rm -rf "$1"`:                  true,
-				`case "$1" in /*) ;; *) set -- "./$1";; esac; exec rm -rf -- "$1"`:               true,
+				runtimeio.FilePath + runtimeio.MakeParentsScript + ` && cat > "$1"`: true,
+				runtimeio.FilePath + runtimeio.ReadFileScript:                       true,
+				runtimeio.FilePath + runtimeio.ListDirScript:                        true,
+				`case "$1" in /*) ;; *) set -- "./$1";; esac; exec rm -rf -- "$1"`:  true,
 			}
 			if !allowed[args[5]] {
 				return fmt.Errorf("test runner refuses unknown guest script %q", args[5])
@@ -56,6 +57,38 @@ func isolatedFileScriptRunner(t *testing.T, id, root string) *synchronizedRunner
 		}
 	}
 	return r
+}
+
+func TestGuestFileTypeAndMissingPathErrors(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires POSIX guest shell")
+	}
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "entry"), []byte("text"), 0600))
+	require.NoError(t, os.Symlink("entry", filepath.Join(dir, "link")))
+	c, repo := testClient(t, isolatedFileScriptRunner(t, fixtureID, dir))
+	require.NoError(t, repo.CreateOwnership(fixtureOwner()))
+	ctx := t.Context()
+	for _, path := range []string{"absent", "missing/parent/file", "-missing"} {
+		_, err := c.ReadFile(ctx, fixtureID, path)
+		require.ErrorIs(t, err, sandbox.ErrPathNotFound)
+		_, err = c.ListDir(ctx, fixtureID, path)
+		require.ErrorIs(t, err, sandbox.ErrPathNotFound)
+	}
+	_, err := c.ReadFile(ctx, fixtureID, ".")
+	require.ErrorIs(t, err, sandbox.ErrInvalidInput)
+	_, err = c.ListDir(ctx, fixtureID, "entry")
+	require.ErrorIs(t, err, sandbox.ErrInvalidInput)
+	require.ErrorIs(t, c.WriteFile(ctx, fixtureID, "entry/", "bad"), sandbox.ErrInvalidInput)
+	require.ErrorIs(t, c.WriteFile(ctx, fixtureID, ".", "bad"), sandbox.ErrInvalidInput)
+	for _, path := range []string{"entry/child", "link/sub/child"} {
+		_, err := c.ReadFile(ctx, fixtureID, path)
+		require.ErrorIs(t, err, sandbox.ErrInvalidInput)
+		require.ErrorIs(t, c.WriteFile(ctx, fixtureID, path, "bad"), sandbox.ErrInvalidInput)
+	}
+	got, err := c.ReadFile(ctx, fixtureID, "link")
+	require.NoError(t, err)
+	require.Equal(t, "text", got)
 }
 
 func TestFileOperationScriptsCreateParentsAndTreatPathsAsLiteralArguments(t *testing.T) {

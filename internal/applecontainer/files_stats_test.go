@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"opensbx/internal/database"
+	"opensbx/internal/runtimeio"
 	"opensbx/internal/sandbox"
 )
 
@@ -22,7 +23,7 @@ func TestDeleteAndListFileOperationsUseFixedScriptsAndReturnGuestErrors(t *testi
 		case reflect.DeepEqual(args, []string{"list", "--all", "--format", "json"}):
 			_, _ = io.WriteString(out, listJSON(id, "running", "[]"))
 		case len(args) == 8 && args[0] == "exec" && args[1] == "--interactive" && args[2] == id && args[3] == "/bin/sh" && args[4] == "-c" && args[6] == "opensbx-file" && args[7] == "relative":
-			if args[5] != `case "$1" in /*) ;; *) set -- "./$1";; esac; exec ls -la "$1"` {
+			if args[5] != runtimeio.FilePath+runtimeio.ListDirScript {
 				t.Fatalf("ListDir script/argument changed: %#v", args)
 			}
 			_, _ = io.WriteString(out, "directory listing\n")

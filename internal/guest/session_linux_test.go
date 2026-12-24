@@ -52,19 +52,51 @@ func TestTerminalSessionResizeAndEOF(t *testing.T) {
 	require.NoError(t, gp.Write(client, gp.Frame{Kind: "resize", Window: sandbox.Window{Width: 120, Height: 40}}))
 	require.NoError(t, gp.Write(client, gp.Frame{Kind: "stdin", Data: []byte("hello")}))
 	require.NoError(t, gp.Write(client, gp.Frame{Kind: "eof"}))
+	output := readTerminalOutput(t, client)
+	require.True(t, bytes.HasSuffix(output, []byte("hello40 120\r\n")), string(output))
+	finish()
+}
+
+func readTerminalOutput(t *testing.T, client *os.File) []byte {
+	t.Helper()
 	var output bytes.Buffer
 	for {
 		frame, err := gp.Read(client)
 		require.NoError(t, err)
 		if frame.Kind == "exit" {
 			require.Zero(t, frame.Result.Code)
-			break
+			return output.Bytes()
 		}
 		require.Equal(t, "stdout", frame.Kind)
 		output.Write(frame.Data)
 	}
-	require.True(t, bytes.HasSuffix(output.Bytes(), []byte("hello40 120\r\n")), output.String())
-	finish()
+}
+
+func TestTerminalSessionLiteralNextEOF(t *testing.T) {
+	for _, tc := range []struct {
+		name, script, tail, want string
+	}{
+		{"dangling", "stty -echo && printf . && exec cat", "", "abc\x16"},
+		{"quoted EOF", "stty -echo && printf . && exec cat", "\x04", "abc\x04"},
+		// Raw mode receives the EOF emulation bytes as data. Bound the read
+		// explicitly because the line discipline won't terminate it.
+		{"raw", "stty raw -echo && printf . && exec head -c 7", "", "abc\x16\x16\x04\x04"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := processFrame("session")
+			req.Window = sandbox.Window{Width: 80, Height: 24}
+			client, finish := requestAsync(t, shellAgent(t, tc.script), req)
+			readFrame(t, client, "started")
+			require.Equal(t, ".", string(readFrame(t, client, "stdout").Data))
+			require.NoError(t, gp.Write(client, gp.Frame{Kind: "stdin", Data: []byte("abc\x16")}))
+			if tc.tail != "" {
+				require.NoError(t, gp.Write(client, gp.Frame{Kind: "stdin", Data: []byte(tc.tail)}))
+			}
+			require.NoError(t, gp.Write(client, gp.Frame{Kind: "eof"}))
+			require.Equal(t, []byte(tc.want), readTerminalOutput(t, client))
+			finish()
+		})
+	}
 }
 
 func TestSessionRejectsInvalidWindowAndReapsOnBrokenAck(t *testing.T) {

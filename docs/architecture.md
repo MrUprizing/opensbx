@@ -173,6 +173,13 @@ guest-local kernel check-to-kill/PID-reuse race and never target descendants as 
 Neither observation failure nor local capture overflow authorizes a sandbox/server
 kill. See [Docker helper protocol](docker-command-identity.md) for fixture contracts.
 
+Docker installs an observer before inserting the command into SQLite. Apple
+reserves the command ID before insertion and publishes the observer when the
+handshake ends. While registration is pending, list and detail queries can
+return the unfinished row. Log readers and waiters can cancel their own wait
+without interrupting registration. `unobserved` indicates a command with
+neither an observer nor a confirmed exit after registration.
+
 Log retention remains bounded (Docker 1MiB/stream, Apple and Firecracker 256KiB/stream). A streaming
 reader that missed output returns `sandbox.ErrLogTruncated` before reading any
 overwritten tail. API log readers emit available chunks up to32KiB, retaining only

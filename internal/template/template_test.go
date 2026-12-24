@@ -2,6 +2,7 @@ package template
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -43,6 +44,44 @@ func TestJSONSurrogatePairsPreserveTemplateValidation(t *testing.T) {
 		if _, err := Parse([]byte(prefix + tail + `}}`)); err == nil {
 			t.Errorf("accepted invalid template with %s", tail)
 		}
+	}
+}
+
+func TestJSONSeparatorsPreserveWhitespace(t *testing.T) {
+	const prefix = `{"version":1,"image":"local","env":{"VALUE":"`
+	for _, separator := range []rune{'\u2028', '\u2029', '\u0085', '\x7f', '\u009f'} {
+		for _, space := range []string{"", " ", "  ", ` \t `} {
+			suffix := space + `b\ud83d\ude80\\u2028"}}`
+			literal := prefix + `a\\` + string(separator) + suffix
+			escaped := prefix + `a\\` + fmt.Sprintf(`\u%04x`, separator) + suffix
+			var want Template
+			if err := json.Unmarshal([]byte(literal), &want); err != nil {
+				t.Fatal(err)
+			}
+			for _, data := range []string{literal, escaped} {
+				got, err := Parse([]byte(data))
+				if err != nil || got.Env["VALUE"] != want.Env["VALUE"] {
+					t.Errorf("parse %q: got %q, %v; want %q", data, got.Env["VALUE"], err, want.Env["VALUE"])
+				}
+			}
+		}
+	}
+}
+
+func TestJSONSeparatorsPreserveValidation(t *testing.T) {
+	const value = "a\u2028 b\u2029  c"
+	for _, input := range []string{
+		`{"version":1,"image":"local","env":{"VALUE":"` + value + `","VALUE":"again"}}`,
+		`{"version":1,"image":"local","env":{"VALUE":"` + value + `\ud83d"}}`,
+		`{"version":1,"image":"local","unknown":"` + value + `"}`,
+	} {
+		if _, err := Parse([]byte(input)); err == nil {
+			t.Errorf("accepted invalid template %q", input)
+		}
+	}
+	yaml := "version: 1\nimage: local\nenv:\n  VALUE: \"" + value + "\"\n"
+	if got := string(normalizeJSON([]byte(yaml))); got != yaml {
+		t.Errorf("changed YAML to %q", got)
 	}
 }
 

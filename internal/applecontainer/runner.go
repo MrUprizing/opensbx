@@ -132,13 +132,21 @@ func (c *Client) run(ctx context.Context, in io.Reader, args ...string) ([]byte,
 	}
 	return []byte(s), nil
 }
+
+// Keep only the numeric status for callers with a guest exit protocol.
+type cliExitStatus int
+
+func (s cliExitStatus) Error() string {
+	return fmt.Sprintf("CLI or guest exited with status %d", int(s))
+}
+
 func safeError(err error) error {
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return err
 	}
 	var exit interface{ ExitCode() int }
 	if errors.As(err, &exit) {
-		return fmt.Errorf("CLI or guest exited with status %d", exit.ExitCode())
+		return cliExitStatus(exit.ExitCode())
 	}
 	return errors.New("CLI execution failed")
 }

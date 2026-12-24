@@ -62,7 +62,7 @@ func TestWrappedPayloadRestoresOverridesAndInheritedValues(t *testing.T) {
 	var info containerInfo
 	info.Configuration.InitProcess.Environment = []string{"PWD=/original", "SHLVL=19"}
 	req := runtimeio.ExecCommandRequest{Command: "a=b", Args: []string{"", "SHLVL=1"}, Env: map[string]string{"PWD": "/a b", "IFS": ""}}
-	require.Equal(t, []string{"PWD=/a b", "SHLVL=19", "IFS=", "", "a=b", "", "SHLVL=1"}, wrappedPayload(nil, info, req))
+	require.Equal(t, []string{"SHLVL=19", "IFS=", "PWD=/a b", "", "a=b", "", "SHLVL=1"}, wrappedPayload(nil, info, req))
 }
 
 type exitStatusError int

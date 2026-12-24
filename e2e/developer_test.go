@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -39,6 +40,13 @@ func (h *harness) developerWorkflow(t *testing.T) {
 	require.NotEmpty(t, id)
 	require.NoError(t, h.captureOwnership())
 	defer h.remove(t, id)
+	for _, sep := range []string{"\u2028", "\u2029"} {
+		raw := filepath.Join(dir, "literal.json")
+		value := "a" + sep + "  b"
+		require.NoError(t, os.WriteFile(raw, []byte(`{"version":1,"image":"`+importedImage+`","env":{"VALUE":"`+value+`"}}`), 0600))
+		require.True(t, json.Valid(cli(nil, "template", "validate", raw, "--json")))
+		require.Equal(t, value+"\n", string(cli(nil, "run", "--template", raw, "--", "printenv", "VALUE")))
+	}
 	before := h.api(t, "GET", "/v1/sandboxes", nil, 200, nil)
 	out, stderr, err := h.commandCLI(t, nil, "run", "--json", "--template", template, "-e", "MODE=flag", "--", "sh", "-c", `printf "$MODE"; printf err >&2; exit 7`)
 	var exit *exec.ExitError
@@ -68,10 +76,26 @@ func (h *harness) developerWorkflow(t *testing.T) {
 	require.True(t, bytes.Equal(data, cli(data, "exec", "-i", id, "--", "cat")))
 	require.Contains(t, string(cli(nil, "exec", "-t", id, "--", "sh", "-c", "test -t 1 && stty size")), "24 80")
 	require.Equal(t, "done\r\n", string(cli(nil, "exec", "-t", id, "--", "sh", "-c", `timeout 5 cat && echo done`)))
+	for _, tc := range []struct{ input, want string }{
+		{"abc\x16", "abc\x16"}, {"abc\x16\x04", "abc\x04"}, {"abc\x16\x16", "abc\x16"},
+	} {
+		// Separate the guest's bytes from any terminal echo.
+		out := cli([]byte(tc.input), "exec", "-it", id, "--", "sh", "-c", `value=$(timeout 5 cat) && printf 'read:%s:end' "$value"`)
+		require.Contains(t, string(out), "read:"+tc.want+":end")
+	}
 	if h.runtime == "container" {
-		env := string(cli(nil, "exec", id, "-e", "PATH=/missing", "-e", "PWD=/custom", "-e", "SHLVL=19", "--", "/bin/busybox", "env"))
-		require.Contains(t, env, "PWD=/custom\n")
-		require.Contains(t, env, "SHLVL=19\n")
+		for _, flags := range [][]string{nil, {"-i"}, {"-t"}, {"-it"}} {
+			args := append([]string{"exec", id}, flags...)
+			args = append(args, "-e", "MODE=override", "-e", "PATH=/missing", "-e", "PWD=/custom", "-e", "SHLVL=19", "-e", "IFS=", "--", "/bin/busybox", "env")
+			env := "\n" + strings.ReplaceAll(string(cli(nil, args...)), "\r\n", "\n")
+			for _, pair := range []string{"MODE=override", "PATH=/missing", "PWD=/custom", "SHLVL=19", "IFS="} {
+				key, _, _ := strings.Cut(pair, "=")
+				require.Equal(t, 1, strings.Count(env, "\n"+key+"="), "%v: %s", flags, env)
+				require.Contains(t, env, "\n"+pair+"\n")
+			}
+		}
+		require.Equal(t, "template\n", string(cli(nil, "exec", "-i", id, "--", "printenv", "MODE")))
+		require.True(t, bytes.Equal(data, cli(data, "exec", "-i", id, "-e", "MODE=override", "--", "cat")))
 		require.Equal(t, cli(nil, "exec", "-i", id, "--", "sh", "-c", "umask"), cli(nil, "exec", id, "--", "sh", "-c", "umask"))
 	}
 	src := filepath.Join(dir, "src")

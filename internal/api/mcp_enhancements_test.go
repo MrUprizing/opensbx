@@ -267,6 +267,7 @@ func TestMCPSafeErrorClassification(t *testing.T) {
 		sandbox.ErrSnapshotConflict: "CONFLICT", sandbox.ErrSnapshotBusy: "BUSY",
 		sandbox.ErrSnapshotNotFound: "NOT_FOUND", sandbox.ErrInvalidInput: "BAD_REQUEST",
 		sandbox.ErrImageNotFound: "NOT_FOUND", sandbox.ErrCommandFinished: "CONFLICT",
+		sandbox.ErrPathNotFound: "NOT_FOUND", sandbox.ErrNotRunning: "CONFLICT",
 		sandbox.ErrUnsupported: "UNSUPPORTED", context.DeadlineExceeded: "TIMEOUT", context.Canceled: "CANCELLED",
 	} {
 		session := newMCPTestSession(t, &mcpDockerStub{waitError: fmt.Errorf("secret: %w", sentinel)})

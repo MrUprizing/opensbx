@@ -48,9 +48,10 @@ type Security struct {
 	NoNewPrivileges     *bool   `yaml:"no_new_privileges,omitempty" json:"no_new_privileges,omitempty"`
 }
 
-// YAML folds literal NEL into a space, rejects other C1 controls and
-// rejects UTF-16 escapes individually. Preserve JSON strings without
-// decoding into a map, which would discard duplicate keys.
+// YAML folds literal NEL, strips indentation after U+2028 and U+2029,
+// and rejects other C1 controls and individual UTF-16 surrogate escapes.
+// Preserve JSON strings without decoding into a map, which would discard
+// duplicate keys.
 func normalizeJSON(data []byte) []byte {
 	if !json.Valid(data) {
 		return data
@@ -60,7 +61,7 @@ func normalizeJSON(data []byte) []byte {
 	for i := 0; i < len(data); i++ {
 		if data[i] >= 0x7f {
 			r, size := utf8.DecodeRune(data[i:])
-			if r <= 0x9f {
+			if r <= 0x9f || r == '\u2028' || r == '\u2029' {
 				out = append(out, data[start:i]...)
 				out = fmt.Appendf(out, `\u%04x`, r)
 				start = i + size

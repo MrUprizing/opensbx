@@ -1,15 +1,42 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
 
+	"opensbx/internal/sandbox"
 	"opensbx/models"
 
 	"github.com/gin-gonic/gin"
 )
+
+// File backends may wrap a native ID or untrusted guest diagnostics. Only
+// expose stable domain errors and the facade's own encoding diagnostics.
+func fileError(c *gin.Context, err error) {
+	if _, ok := err.(encodingError); ok {
+		internalError(c, err)
+		return
+	}
+	switch {
+	case errors.Is(err, sandbox.ErrPathNotFound):
+		notFound(c, "guest path")
+	case errors.Is(err, sandbox.ErrInvalidInput):
+		badRequest(c, "invalid guest path, file type or content")
+	case errors.Is(err, sandbox.ErrNotRunning):
+		conflict(c, sandbox.ErrNotRunning.Error())
+	case errors.Is(err, sandbox.ErrNotFound):
+		notFound(c, "sandbox")
+	case errors.Is(err, sandbox.ErrUnsupported):
+		internalError(c, sandbox.ErrUnsupported)
+	case errors.Is(err, context.DeadlineExceeded):
+		internalError(c, context.DeadlineExceeded)
+	default:
+		internalError(c, errors.New("file operation failed"))
+	}
+}
 
 // readFile handles GET /v1/sandboxes/:id/files?path=<path>.
 // @Summary      Read a file
@@ -22,6 +49,7 @@ import (
 // @Failure      422   {object}  ErrorResponse "File content is not UTF-8"
 // @Failure      400   {object}  ErrorResponse
 // @Failure      404   {object}  ErrorResponse
+// @Failure      409   {object}  ErrorResponse "Sandbox is not running"
 // @Failure      500   {object}  ErrorResponse
 // @Security     ApiKeyAuth
 // @Router       /sandboxes/{id}/files [get]
@@ -34,7 +62,7 @@ func (h *Handler) readFile(c *gin.Context) {
 
 	content, err := h.app.ReadFile(c.Request.Context(), c.Param("id"), path)
 	if err != nil {
-		internalError(c, err)
+		fileError(c, err)
 		return
 	}
 
@@ -53,6 +81,7 @@ func (h *Handler) readFile(c *gin.Context) {
 // @Success      200   {object}  map[string]string  "path and status"
 // @Failure      400   {object}  ErrorResponse
 // @Failure      404   {object}  ErrorResponse
+// @Failure      409   {object}  ErrorResponse "Sandbox is not running"
 // @Failure      500   {object}  ErrorResponse
 // @Security     ApiKeyAuth
 // @Router       /sandboxes/{id}/files [put]
@@ -82,7 +111,7 @@ func (h *Handler) writeFile(c *gin.Context) {
 		return
 	}
 	if err := h.app.WriteFile(c.Request.Context(), c.Param("id"), path, *req.Content); err != nil {
-		internalError(c, err)
+		fileError(c, err)
 		return
 	}
 
@@ -98,6 +127,7 @@ func (h *Handler) writeFile(c *gin.Context) {
 // @Success      204  "No Content"
 // @Failure      400   {object}  ErrorResponse
 // @Failure      404   {object}  ErrorResponse
+// @Failure      409   {object}  ErrorResponse "Sandbox is not running"
 // @Failure      500   {object}  ErrorResponse
 // @Security     ApiKeyAuth
 // @Router       /sandboxes/{id}/files [delete]
@@ -109,7 +139,7 @@ func (h *Handler) deleteFile(c *gin.Context) {
 	}
 
 	if err := h.app.DeleteFile(c.Request.Context(), c.Param("id"), path); err != nil {
-		internalError(c, err)
+		fileError(c, err)
 		return
 	}
 
@@ -125,7 +155,9 @@ func (h *Handler) deleteFile(c *gin.Context) {
 // @Param        path  query     string  false  "Directory path (default: /)"
 // @Success      200   {object}  models.FileListResponse
 // @Failure      422   {object}  ErrorResponse "Directory listing is not UTF-8"
+// @Failure      400   {object}  ErrorResponse
 // @Failure      404   {object}  ErrorResponse
+// @Failure      409   {object}  ErrorResponse "Sandbox is not running"
 // @Failure      500   {object}  ErrorResponse
 // @Security     ApiKeyAuth
 // @Router       /sandboxes/{id}/files/list [get]
@@ -134,7 +166,7 @@ func (h *Handler) listDir(c *gin.Context) {
 
 	output, err := h.app.ListDir(c.Request.Context(), c.Param("id"), path)
 	if err != nil {
-		internalError(c, err)
+		fileError(c, err)
 		return
 	}
 

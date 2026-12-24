@@ -73,6 +73,11 @@ func (s *Service) provision(ctx context.Context, opts sandbox.CreateOptions, eph
 			return sandbox.Created{}, fmt.Errorf("%w: %v", sandbox.ErrInvalidInput, err)
 		}
 	}
+	if s.caps.Runtime == "docker" {
+		if _, err := opts.Resources.DockerLimits(); err != nil {
+			return sandbox.Created{}, err
+		}
+	}
 	if !s.caps.FractionalCPU && math.Trunc(opts.Resources.CPUs) != opts.Resources.CPUs {
 		return sandbox.Created{}, fmt.Errorf("%w: fractional CPUs", sandbox.ErrUnsupported)
 	}

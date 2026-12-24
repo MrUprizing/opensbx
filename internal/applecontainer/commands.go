@@ -5,7 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"sort"
+	"maps"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -19,28 +20,30 @@ import (
 const commandLogLimit = 256 << 10
 const maxTrackedCommands = 128
 
-// Restore shell-initialized variables from positional data. The empty
+// Apple can append duplicate --env keys. Export overrides after shell startup
+// so direct executables see exactly one value per key. The empty
 // separator keeps executable names containing '=' out of the export loop.
 const execPayload = `
-shift 2
 while [ -n "$1" ]; do export "$1" || exit 125; shift; done
 shift
 exec "$@"
 `
 
 func wrappedPayload(args []string, info containerInfo, req runtimeio.ExecCommandRequest) []string {
+	// The shell may reset these even if the caller supplied no override.
 	for _, key := range []string{"PWD", "SHLVL", "IFS"} {
-		value, ok := req.Env[key]
-		if !ok {
-			for _, entry := range info.Configuration.InitProcess.Environment {
-				if value, ok = strings.CutPrefix(entry, key+"="); ok {
-					break
-				}
+		if _, ok := req.Env[key]; ok {
+			continue
+		}
+		for _, entry := range info.Configuration.InitProcess.Environment {
+			if strings.HasPrefix(entry, key+"=") {
+				args = append(args, entry)
+				break
 			}
 		}
-		if ok {
-			args = append(args, key+"="+value)
-		}
+	}
+	for _, key := range slices.Sorted(maps.Keys(req.Env)) {
+		args = append(args, key+"="+req.Env[key])
 	}
 	return append(append(args, "", req.Command), req.Args...)
 }
@@ -67,6 +70,7 @@ IFS= read -r gate || exit 125
 command -p rm "$dir/identity" && command -p rmdir "$dir" || exit 125
 trap - EXIT
 ) || exit 125
+shift 2
 ` + execPayload
 
 // Numeric signals here are Linux guest signal numbers, not Darwin numbers.
@@ -81,6 +85,11 @@ actual=$(set -- $rest; shift 19; printf '%s' "$1")
 [ "$actual" = "$expected" ] || exit 124
 kill -"$signal" "$pid"
 `
+
+type commandRegistration struct {
+	ready   chan struct{}
+	started *runningCommand // Read by waiters only after ready closes.
+}
 
 type runningCommand struct {
 	sandboxID      string
@@ -105,11 +114,14 @@ func commandDetail(row database.Command) runtimeio.CommandDetail {
 	_ = json.Unmarshal([]byte(row.Args), &args)
 	return runtimeio.CommandDetail{ID: row.ID, Name: row.Name, Args: args, Cwd: row.Cwd, SandboxID: row.SandboxID, StartedAt: row.StartedAt, FinishedAt: row.FinishedAt, ExitCode: row.ExitCode}
 }
-func (c *Client) commandRow(sandbox, id string) (*database.Command, error) {
+func (c *Client) commandRow(ctx context.Context, sandbox, id string) (*database.Command, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if _, err := c.owned(sandbox); err != nil {
 		return nil, err
 	}
-	row, err := c.repo.FindCommandByID(id)
+	row, err := c.repo.WithContext(ctx).FindCommandByID(id)
 	if err != nil {
 		return nil, err
 	}
@@ -121,7 +133,7 @@ func (c *Client) commandRow(sandbox, id string) (*database.Command, error) {
 
 func (c *Client) ExecCommand(ctx context.Context, sandbox string, req runtimeio.ExecCommandRequest) (runtimeio.CommandDetail, error) {
 	if err := validateCommandInput(req); err != nil {
-		return runtimeio.CommandDetail{}, err
+		return runtimeio.CommandDetail{}, errors.Join(domain.ErrInvalidInput, err)
 	}
 	unlock, lockErr := c.lifecycle.Lock(ctx, sandbox)
 	if lockErr != nil {
@@ -139,19 +151,18 @@ func (c *Client) ExecCommand(ctx context.Context, sandbox string, req runtimeio.
 	return c.startCommand(sandbox, info, req)
 }
 
-func (c *Client) reserveCommand() error {
+func (c *Client) reserveCommand(id string, pending *commandRegistration) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if len(c.commands)+c.pendingCommands >= maxTrackedCommands {
+	if len(c.commands)+len(c.pendingCommands) >= maxTrackedCommands {
 		// Evict only completed log buffers. Persistent metadata remains available.
 		var oldest string
 		var at int64
 		for id, r := range c.commands {
 			select {
 			case <-r.done:
-				d, _ := r.snapshot()
-				if oldest == "" || d.StartedAt < at {
-					oldest, at = id, d.StartedAt
+				if oldest == "" || r.detail.StartedAt < at {
+					oldest, at = id, r.detail.StartedAt
 				}
 			default:
 			}
@@ -161,7 +172,10 @@ func (c *Client) reserveCommand() error {
 		}
 		delete(c.commands, oldest)
 	}
-	c.pendingCommands++
+	if c.pendingCommands == nil {
+		c.pendingCommands = make(map[string]*commandRegistration)
+	}
+	c.pendingCommands[id] = pending
 	return nil
 }
 
@@ -171,31 +185,27 @@ func (c *Client) startCommand(sandbox string, info containerInfo, req runtimeio.
 	if req.Cwd != "" {
 		args = append(args, "--workdir="+req.Cwd)
 	}
-	envKeys := make([]string, 0, len(req.Env))
-	for k := range req.Env {
-		envKeys = append(envKeys, k)
-	}
-	sort.Strings(envKeys)
-	for _, key := range envKeys {
-		args = append(args, "--env", key+"="+req.Env[key])
-	}
 	id, err := randomID("cmd_")
 	if err != nil {
 		return zero, err
 	}
-	if err := c.reserveCommand(); err != nil {
+	pending := &commandRegistration{ready: make(chan struct{})}
+	if err := c.reserveCommand(id, pending); err != nil {
 		return zero, err
 	}
-	// Reserve capacity across native IO, then publish the completed handshake
-	// before releasing the sandbox lock, including on post-start failures.
-	var started *runningCommand
+	// Reserve the ID before the row becomes visible. Publish even a failed
+	// handshake if a process started: its waiter still owns completion.
 	defer func() {
 		c.mu.Lock()
-		defer c.mu.Unlock()
-		c.pendingCommands--
-		if started != nil {
-			c.commands[id] = started
+		delete(c.pendingCommands, id)
+		if len(c.pendingCommands) == 0 {
+			c.pendingCommands = nil
 		}
+		if pending.started != nil {
+			c.commands[id] = pending.started
+		}
+		c.mu.Unlock()
+		close(pending.ready)
 	}()
 	dir := "/tmp/opensbx-" + id
 	args = append(args, sandbox, "/bin/sh", "-c", commandWrapper, "opensbx-command", dir, id)
@@ -222,7 +232,7 @@ func (c *Client) startCommand(sandbox string, info containerInfo, req runtimeio.
 		return zero, safeError(err)
 	}
 	r.process = p
-	started = r
+	pending.started = r
 	go func() {
 		err := p.Wait()
 		_ = input.Close()
@@ -235,10 +245,11 @@ func (c *Client) startCommand(sandbox string, info containerInfo, req runtimeio.
 			}
 		}
 		at := c.now().UnixMilli()
+		persistErr := c.repo.UpdateCommandFinished(id, exit, at)
 		r.mu.Lock()
 		r.detail.ExitCode = &exit
 		r.detail.FinishedAt = &at
-		r.persistErr = c.repo.UpdateCommandFinished(id, exit, at)
+		r.persistErr = persistErr
 		r.mu.Unlock()
 		close(r.done)
 	}()

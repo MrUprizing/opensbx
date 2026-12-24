@@ -31,7 +31,7 @@ type Client struct {
 	listenConfig    net.ListenConfig
 	lifecycle       runtimeio.Lifecycle
 	mu              sync.Mutex // Guards maps and invalidator, never held during native IO.
-	pendingCommands int
+	pendingCommands map[string]*commandRegistration
 	timers          map[string]*expiration
 	finished        map[string]string
 	commands        map[string]*runningCommand

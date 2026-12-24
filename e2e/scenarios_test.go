@@ -388,6 +388,9 @@ func (h *harness) sandboxWorkflow(t *testing.T) {
 	var stats models.SandboxStats
 	h.api(t, "GET", "/v1/sandboxes/"+sb.ID+"/stats", nil, 200, &stats)
 	require.Positive(t, stats.Memory.Limit)
+	if h.runtime == "docker" || h.runtime == "container" {
+		h.checkCommandAdmission(t, sb.ID)
+	}
 
 	cmd := h.command(t, sb.ID, "sh", "-c", "printf 'e2e-stdout'; printf 'e2e-stderr' >&2; exit 7")
 	finished := h.waitCommand(t, sb.ID, cmd.ID)
@@ -409,6 +412,28 @@ func (h *harness) sandboxWorkflow(t *testing.T) {
 	h.api(t, "GET", file, nil, 200, &read)
 	require.Equal(t, sb.ID, read.Content)
 	require.Contains(t, string(h.api(t, "GET", "/v1/sandboxes/"+sb.ID+"/files/list?path=/tmp", nil, 200, nil)), "e2e.txt")
+	if h.runtime == "docker" || h.runtime == "container" {
+		for _, tc := range []struct {
+			method, path string
+			status       int
+			code         string
+		}{
+			{"GET", "?path=/tmp/absent", 404, "NOT_FOUND"},
+			{"GET", "/list?path=/tmp/absent", 404, "NOT_FOUND"},
+			{"GET", "?path=/tmp", 400, "BAD_REQUEST"},
+			{"GET", "/list?path=/tmp/e2e.txt", 400, "BAD_REQUEST"},
+			{"PUT", "?path=/tmp/absent/", 400, "BAD_REQUEST"},
+		} {
+			var body any
+			if tc.method == "PUT" {
+				body = models.FileWriteRequest{Content: "example"}
+			}
+			reply := h.api(t, tc.method, "/v1/sandboxes/"+sb.ID+"/files"+tc.path, body, tc.status, nil)
+			require.Contains(t, string(reply), tc.code)
+			require.NotContains(t, string(reply), h.owned[sb.ID])
+		}
+		h.api(t, "DELETE", "/v1/sandboxes/"+sb.ID+"/files?path=/tmp/absent", nil, 204, nil)
+	}
 
 	h.startApp(t, sb.ID, sb.ID)
 	for _, path := range []string{"/", "/v1/health", "/swagger/index.html", "/v1/mcp"} {
@@ -424,6 +449,11 @@ func (h *harness) sandboxWorkflow(t *testing.T) {
 	}
 	h.api(t, "POST", "/v1/sandboxes/"+sb.ID+"/stop", nil, 200, nil)
 	require.False(t, h.inspect(t, sb.ID).Running)
+	if h.runtime == "docker" || h.runtime == "container" {
+		reply := h.api(t, "GET", file, nil, 409, nil)
+		require.Contains(t, string(reply), "CONFLICT")
+		require.NotContains(t, string(reply), h.owned[sb.ID])
+	}
 	expectUnavailable(t, sb.URL)
 	h.api(t, "POST", "/v1/sandboxes/"+sb.ID+"/start", nil, 200, nil)
 	h.api(t, "GET", file, nil, 200, &read)
@@ -438,6 +468,64 @@ func (h *harness) sandboxWorkflow(t *testing.T) {
 	require.Zero(t, *h.waitCommand(t, sb.ID, deleted.ID).ExitCode, "delete must remove the actual guest file")
 	h.remove(t, sb.ID)
 	expectUnavailable(t, sb.URL)
+}
+
+func (h *harness) checkCommandAdmission(t *testing.T, id string) {
+	t.Helper()
+	path := "/v1/sandboxes/" + id + "/cmd"
+	bad := []models.ExecCommandRequest{{Command: "-bad"}, {Command: "true", Args: []string{strings.Repeat("x", 65536)}}}
+	if h.runtime == "docker" {
+		bad = []models.ExecCommandRequest{{Command: "pwd", Cwd: "relative"}, {Command: "pwd", Cwd: "/nonexistent"}, {Command: "pwd", Cwd: "/etc/os-release"}}
+	}
+	before := h.api(t, "GET", path, nil, 200, nil)
+	for _, req := range bad {
+		reply := h.api(t, "POST", path, req, 400, nil)
+		require.Contains(t, string(reply), "BAD_REQUEST")
+		require.NotContains(t, string(reply), "identity")
+	}
+	require.JSONEq(t, string(before), string(h.api(t, "GET", path, nil, 200, nil)))
+	if h.runtime == "docker" {
+		out, stderr, err := h.commandCLI(t, nil, "exec", id, "--cwd", "/tmp", "--", "pwd")
+		require.NoError(t, err, "%s", stderr)
+		require.Equal(t, "/tmp\n", string(out))
+	}
+	// A concurrent reader must be able to use any ID returned by the list,
+	// even while the POST is still establishing the guest identity.
+	type result struct {
+		status int
+		data   []byte
+		err    error
+	}
+	done := make(chan result, 1)
+	go func() {
+		status, data, err := h.request("POST", path, models.ExecCommandRequest{Command: "sleep", Args: []string{"0.35"}}, h.key, nil)
+		done <- result{status, data, err}
+	}()
+	var observed string
+	eventually(t, 10*time.Second, "command history registration", func() (bool, string) {
+		var list models.CommandListResponse
+		body := h.api(t, "GET", path, nil, 200, &list)
+		for _, cmd := range list.Commands {
+			if cmd.Name != "sleep" {
+				continue
+			}
+			require.False(t, cmd.Unobserved)
+			observed = cmd.ID
+			return true, ""
+		}
+		return false, string(body)
+	})
+	var detail models.CommandResponse
+	h.api(t, "GET", path+"/"+observed, nil, 200, &detail)
+	require.False(t, detail.Command.Unobserved)
+	h.api(t, "GET", path+"/"+observed+"/logs", nil, 200, nil)
+	reply := <-done
+	require.NoError(t, reply.err)
+	require.Equal(t, 200, reply.status, "%s", reply.data)
+	var started models.CommandResponse
+	require.NoError(t, json.Unmarshal(reply.data, &started))
+	require.Equal(t, observed, started.Command.ID)
+	require.Equal(t, new(0), h.waitCommand(t, id, observed).ExitCode)
 }
 
 func (h *harness) expiration(t *testing.T) {

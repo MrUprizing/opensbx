@@ -1,11 +1,13 @@
 package docker
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 
 	"opensbx/internal/images"
@@ -134,6 +136,10 @@ func (f *dockerAPIFixture) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
 		running, paused, labels, hostPort, env := f.running, f.paused, f.containerLabels, f.containerHostPort, append([]string(nil), f.containerEnv...)
 		runtime := f.createHost.Runtime
+		memory, nanoCPUs := f.createHost.Memory, f.createHost.NanoCPUs
+		if f.createBody.Image == "" {
+			memory, nanoCPUs = 1024<<20, 1e9
+		}
 		if len(f.inspectRuntimes) > 0 {
 			runtime, f.inspectRuntimes = f.inspectRuntimes[0], f.inspectRuntimes[1:]
 		}
@@ -147,9 +153,12 @@ func (f *dockerAPIFixture) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		if running {
 			status = "running"
 		}
-		_, _ = fmt.Fprintf(w, `{"Id":"container-1","Name":"/demo","Config":{"Image":"alpine:latest","Labels":%s,"Env":%s},"State":{"Status":%q,"Running":%t,"Paused":%t,"StartedAt":"2026-01-01T00:00:00Z","FinishedAt":"0001-01-01T00:00:00Z"},"HostConfig":{"Runtime":%q,"Memory":1073741824,"NanoCpus":1000000000},"NetworkSettings":{"Ports":{"3000/tcp":[{"HostIp":"127.0.0.1","HostPort":%q}]}}}`, labelsJSON, envJSON, status, running, paused, runtime, hostPort)
+		_, _ = fmt.Fprintf(w, `{"Id":"container-1","Name":"/demo","Config":{"Image":"alpine:latest","Labels":%s,"Env":%s},"State":{"Status":%q,"Running":%t,"Paused":%t,"StartedAt":"2026-01-01T00:00:00Z","FinishedAt":"0001-01-01T00:00:00Z"},"HostConfig":{"Runtime":%q,"Memory":%d,"NanoCpus":%d},"NetworkSettings":{"Ports":{"3000/tcp":[{"HostIp":"127.0.0.1","HostPort":%q}]}}}`, labelsJSON, envJSON, status, running, paused, runtime, memory, nanoCPUs, hostPort)
 	case r.Method == http.MethodGet && path == "/containers/container-2/json":
 		_, _ = w.Write([]byte(`{"Id":"container-2","Name":"/demo-two","Config":{"Image":"alpine:latest","Labels":{}},"State":{"Status":"running","Running":true,"Paused":false,"StartedAt":"2026-01-01T00:00:00Z","FinishedAt":"0001-01-01T00:00:00Z"},"HostConfig":{"Memory":1073741824,"NanoCpus":1000000000},"NetworkSettings":{"Ports":{}}}`))
+	case r.Method == http.MethodHead && path == "/containers/container-1/archive":
+		stat, _ := json.Marshal(container.PathStat{Name: r.URL.Query().Get("path"), Mode: os.ModeDir | 0755})
+		w.Header().Set("X-Docker-Container-Path-Stat", base64.StdEncoding.EncodeToString(stat))
 	case r.Method == http.MethodGet && path == "/containers/container-1/archive":
 		w.WriteHeader(http.StatusNotFound)
 		_, _ = w.Write([]byte(`{"message":"not found"}`))

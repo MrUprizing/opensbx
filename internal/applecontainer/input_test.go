@@ -2,6 +2,7 @@ package applecontainer
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"reflect"
@@ -10,6 +11,7 @@ import (
 
 	"opensbx/internal/database"
 	"opensbx/internal/runtimeio"
+	domain "opensbx/internal/sandbox"
 )
 
 func TestExecInputBudgetIncludesAllFieldsAtExactByteAndEntryBoundaries(t *testing.T) {
@@ -106,6 +108,11 @@ func TestExecInputBudgetRejectionsPrecedeCLICommandPersistenceAndLaunch(t *testi
 	if err := repo.Save(database.Sandbox{ID: sandbox, Name: sandbox}); err != nil {
 		t.Fatal(err)
 	}
+	done := make(chan struct{})
+	close(done)
+	for i := range maxTrackedCommands {
+		c.commands[fmt.Sprintf("cmd_%d", i)] = &runningCommand{done: done}
+	}
 	for _, tc := range []struct {
 		name      string
 		req       runtimeio.ExecCommandRequest
@@ -115,6 +122,8 @@ func TestExecInputBudgetRejectionsPrecedeCLICommandPersistenceAndLaunch(t *testi
 		{name: "oversized exec env key", req: runtimeio.ExecCommandRequest{Command: "echo", Env: map[string]string{strings.Repeat("K", maxInputBytes): "x"}}},
 		{name: "oversized exec env value", req: runtimeio.ExecCommandRequest{Command: "echo", Env: map[string]string{"K": strings.Repeat("v", maxInputBytes)}}},
 		{name: "exec entry overflow", req: runtimeio.ExecCommandRequest{Command: "echo", Args: make([]string, maxInputEntries)}},
+		{name: "empty executable", req: runtimeio.ExecCommandRequest{}},
+		{name: "option as executable", req: runtimeio.ExecCommandRequest{Command: "-bad"}},
 		{name: "nul executable", req: runtimeio.ExecCommandRequest{Command: "ec\x00ho"}},
 		{name: "nul argument", req: runtimeio.ExecCommandRequest{Command: "echo", Args: []string{"bad\x00arg"}}},
 		{name: "nul working directory", req: runtimeio.ExecCommandRequest{Command: "echo", Cwd: "/tmp/bad\x00cwd"}},
@@ -127,11 +136,14 @@ func TestExecInputBudgetRejectionsPrecedeCLICommandPersistenceAndLaunch(t *testi
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err := c.ExecCommand(context.Background(), sandbox, tc.req); err == nil {
-				t.Fatal("invalid or oversized command input accepted")
+			if _, err := c.ExecCommand(context.Background(), sandbox, tc.req); !errors.Is(err, domain.ErrInvalidInput) {
+				t.Errorf("ExecCommand error = %v, want ErrInvalidInput", err)
 			}
 			if got := len(r.calls) - beforeCalls; got != tc.wantCalls {
 				t.Errorf("invalid input made %d CLI calls, want %d", got, tc.wantCalls)
+			}
+			if len(c.commands) != maxTrackedCommands || len(c.pendingCommands) != 0 {
+				t.Error("invalid input evicted logs or left a pending command")
 			}
 			afterRows, err := repo.FindCommandsBySandbox(sandbox)
 			if err != nil || len(afterRows) != len(beforeRows) {

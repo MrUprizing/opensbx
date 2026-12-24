@@ -121,6 +121,10 @@ func TestCommandRegistrationRequiresEnvironmentAndDurableRecord(t *testing.T) {
 			_, err := c.ExecCommand(t.Context(), f.containerID, runtimeio.ExecCommandRequest{Command: "true"})
 			require.ErrorContains(t, err, tc.want)
 			require.NotContains(t, f.requests, "POST /exec/exec-1/start")
+			c.commands.Range(func(key, _ any) bool {
+				t.Errorf("failed registration retained observer %v", key)
+				return true
+			})
 			items, err := c.repo.FindCommandsBySandbox(f.containerID)
 			require.NoError(t, err)
 			require.Empty(t, items)

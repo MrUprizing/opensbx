@@ -30,8 +30,8 @@ func TestCommandStartFailureRetainsHistoryAndEvictsOnlyOldestFinishedLogs(t *tes
 	}
 	req := runtimeio.ExecCommandRequest{Command: "echo", Args: []string{"two words"}, Cwd: "/guest dir", Env: map[string]string{"Z": "a b", "A": "1"}}
 	r.startFn = func(args []string, _ io.Reader, _, _ io.Writer) (Process, error) {
-		require.Equal(t, []string{"exec", "--interactive", "--workdir=/guest dir", "--env", "A=1", "--env", "Z=a b", fixtureID}, args[:8])
-		require.Equal(t, []string{"echo", "two words"}, args[len(args)-2:])
+		require.Equal(t, []string{"exec", "--interactive", "--workdir=/guest dir", fixtureID}, args[:4])
+		require.Equal(t, []string{"A=1", "Z=a b", "", "echo", "two words"}, args[len(args)-5:])
 		return nil, errors.New("private transport path")
 	}
 	_, err := c.ExecCommand(t.Context(), fixtureID, req)

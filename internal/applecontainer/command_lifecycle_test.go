@@ -41,6 +41,13 @@ func TestCommandTrackingRejects129thActiveCommand(t *testing.T) {
 	if len(c.commands) != maxTrackedCommands {
 		t.Fatalf("active tracked command count changed to %d", len(c.commands))
 	}
+	delete(c.commands, "cmd_000")
+	if err := c.reserveCommand("pending", &commandRegistration{ready: make(chan struct{})}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.ExecCommand(t.Context(), id, runtimeio.ExecCommandRequest{Command: "echo"}); err == nil || !strings.Contains(err.Error(), "maximum 128") {
+		t.Fatalf("129th command with one pending registration error = %v", err)
+	}
 }
 
 func TestCommandLogAPIReturnsNewest256KiBPerStream(t *testing.T) {

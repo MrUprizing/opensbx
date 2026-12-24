@@ -12,6 +12,10 @@ assertions must remain, not be replaced with universal unsupported expectations.
 All three use Docker ExecCreate + ExecAttach with stdout/stderr multiplexing,
 no TTY/stdin and no host process lookup. `SOURCE` is the corresponding constant,
 never interpolated user shell source. Probe/payload preserve requested WorkingDir.
+For explicit working directories, a bounded Docker path stat checks the absolute
+guest directory before probing or launching. This check also applies to direct
+sessions. The native exec still enforces the working directory if it changes
+after stat. A path error never authorizes a fallback or retry.
 
 | Kind | Cmd |
 | --- | --- |
@@ -45,7 +49,9 @@ Direct payload Env is the sorted original request overrides, unmodified.
 
 ## Payload and filtering
 
-- DB/tracking exists before payload attach. The native inspect PID remains a host
+- Tracking is installed before the history insert becomes visible. Failed
+  persistence removes the observer without starting the payload. Both DB
+  and tracking exist before payload attach. The native inspect PID remains a host
   startup acknowledgment, independent of the guest PID in the protocol.
 - Wrapped payload emits **one initial stderr line**:
   `OPENSBX_EXEC NONCE GUEST_PID STARTTIME\n`, then restores environment and `exec --`

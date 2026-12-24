@@ -9,22 +9,44 @@ import (
 	"sync"
 	"time"
 
+	"opensbx/internal/database"
 	"opensbx/internal/runtimeio"
 	domain "opensbx/internal/sandbox"
 )
 
-func (c *Client) GetCommand(ctx context.Context, sandbox, id string) (runtimeio.CommandDetail, error) {
+func (c *Client) commandTracking(id string) (*runningCommand, *commandRegistration) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	row, err := c.commandRow(sandbox, id)
+	return c.commands[id], c.pendingCommands[id]
+}
+
+func (c *Client) GetCommand(ctx context.Context, sandbox, id string) (runtimeio.CommandDetail, error) {
+	row, err := c.commandRow(ctx, sandbox, id)
 	if err != nil {
 		return runtimeio.CommandDetail{}, err
 	}
-	if r := c.commands[id]; r != nil {
+	return c.observedDetail(ctx, *row)
+}
+
+func (c *Client) observedDetail(ctx context.Context, row database.Command) (runtimeio.CommandDetail, error) {
+	if row.ExitCode != nil {
+		return commandDetail(row), nil
+	}
+	r, pending := c.commandTracking(row.ID)
+	if r != nil {
 		return r.snapshot()
 	}
-	d := commandDetail(*row)
-	d.Unobserved = row.ExitCode == nil
+	if pending != nil {
+		return commandDetail(row), nil
+	}
+	// A failed start or eviction may have removed the observer after the
+	// query read an unfinished row. Confirm the exit before reporting loss.
+	latest, err := c.commandRow(ctx, row.SandboxID, row.ID)
+	if err != nil {
+		return runtimeio.CommandDetail{}, err
+	}
+	d := commandDetail(*latest)
+	d.Unobserved = latest.ExitCode == nil
 	return d, nil
 }
 func (c *Client) ListCommands(ctx context.Context, sandbox string, page *domain.CommandPage) ([]runtimeio.CommandDetail, *domain.CommandCursor, error) {
@@ -37,16 +59,9 @@ func (c *Client) ListCommands(ctx context.Context, sandbox string, page *domain.
 	}
 	out := make([]runtimeio.CommandDetail, 0, len(rows))
 	for _, row := range rows {
-		d := commandDetail(row)
-		if row.ExitCode == nil {
-			c.mu.Lock()
-			r := c.commands[row.ID]
-			c.mu.Unlock()
-			if r == nil {
-				d.Unobserved = true
-			} else if d, err = r.snapshot(); err != nil {
-				return nil, nil, err
-			}
+		d, err := c.observedDetail(ctx, row)
+		if err != nil {
+			return nil, nil, err
 		}
 		out = append(out, d)
 	}
@@ -59,7 +74,7 @@ func (c *Client) KillCommand(ctx context.Context, sandbox, id string, signal int
 	}
 	defer unlock()
 	var zero runtimeio.CommandDetail
-	row, err := c.commandRow(sandbox, id)
+	row, err := c.commandRow(ctx, sandbox, id)
 	if err != nil {
 		return zero, err
 	}
@@ -91,25 +106,36 @@ func (c *Client) KillCommand(ctx context.Context, sandbox, id string, signal int
 	}
 	return r.snapshot()
 }
-func (c *Client) tracked(sandbox, id string) (*runningCommand, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if _, err := c.commandRow(sandbox, id); err != nil {
+
+var errCommandNotRetained = errors.New("command logs/lifecycle are no longer retained in this server instance")
+
+func (c *Client) tracked(ctx context.Context, sandbox, id string) (*runningCommand, error) {
+	if _, err := c.commandRow(ctx, sandbox, id); err != nil {
 		return nil, err
 	}
-	r := c.commands[id]
+	r, pending := c.commandTracking(id)
+	if pending != nil {
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-pending.ready:
+			r = pending.started
+		}
+	}
 	if r == nil {
-		return nil, errors.New("command logs/lifecycle are no longer retained in this server instance")
+		return nil, errCommandNotRetained
 	}
 	return r, nil
 }
 func (c *Client) WaitCommand(ctx context.Context, sandbox, id string) (runtimeio.CommandDetail, error) {
-	r, err := c.tracked(sandbox, id)
-	if err != nil {
+	r, err := c.tracked(ctx, sandbox, id)
+	if errors.Is(err, errCommandNotRetained) {
 		d, e := c.GetCommand(ctx, sandbox, id)
-		if e == nil && d.ExitCode != nil {
-			return d, nil
+		if e != nil || d.ExitCode != nil {
+			return d, e
 		}
+	}
+	if err != nil {
 		return runtimeio.CommandDetail{}, err
 	}
 	select {
@@ -120,7 +146,7 @@ func (c *Client) WaitCommand(ctx context.Context, sandbox, id string) (runtimeio
 	}
 }
 func (c *Client) GetCommandLogs(ctx context.Context, sandbox, id string) (runtimeio.CommandLogsResponse, error) {
-	r, err := c.tracked(sandbox, id)
+	r, err := c.tracked(ctx, sandbox, id)
 	if err != nil {
 		return runtimeio.CommandLogsResponse{}, err
 	}
@@ -179,7 +205,7 @@ func (r *logReader) Read(p []byte) (int, error) {
 	}
 }
 func (c *Client) StreamCommandLogs(ctx context.Context, sandbox, id string) (io.ReadCloser, io.ReadCloser, error) {
-	r, err := c.tracked(sandbox, id)
+	r, err := c.tracked(ctx, sandbox, id)
 	if err != nil {
 		return nil, nil, err
 	}

@@ -149,7 +149,7 @@ func TestFileOperationsSurfaceExecTransportFailures(t *testing.T) {
 				fixture.mu.Lock()
 				requests := append([]string(nil), fixture.requests...)
 				fixture.mu.Unlock()
-				expected := []string{"POST /containers/container-1/exec"}
+				expected := []string{"GET /containers/container-1/json", "POST /containers/container-1/exec"}
 				if stage != "create" {
 					expected = append(expected, "POST /exec/exec-1/start")
 				}

@@ -28,6 +28,15 @@ func TestWarmCheckClaimFailuresAndDiscard(t *testing.T) {
 	f.responses = map[string][]int{"GET /containers/container-1/json": {404}}
 	limits := sandbox.ResourceLimits{MemoryMB: 1024, CPUs: 1}
 	action := runtimeio.WarmAction{ID: "public", Image: sandbox.WarmImage{Resources: limits}, Resources: limits, TTL: time.Minute}
+	for _, invalid := range []sandbox.ResourceLimits{{CPUs: 0.001}, {MemoryMB: 5}} {
+		check := action
+		check.Image.Resources = invalid
+		require.ErrorIs(t, c.HandleWarm(t.Context(), id, check), sandbox.ErrInvalidInput)
+		claim := action
+		claim.Claim, claim.Resources = true, invalid
+		require.ErrorIs(t, c.HandleWarm(t.Context(), id, claim), sandbox.ErrInvalidInput)
+	}
+	require.Empty(t, f.requests)
 	require.ErrorIs(t, c.HandleWarm(t.Context(), id, runtimeio.WarmAction{ID: "other"}), sandbox.ErrNotFound)
 	require.ErrorIs(t, c.HandleWarm(t.Context(), id, action), sandbox.ErrNotFound)
 	require.NoError(t, c.HandleWarm(t.Context(), id, action))
@@ -83,9 +92,11 @@ func TestElasticClaimRequiresVerifiedLiveUpdate(t *testing.T) {
 		change func(*container.InspectResponse)
 	}{
 		{"success", nil},
+		{"defaults", nil},
 		{"restart", func(i *container.InspectResponse) { i.State.Pid++ }},
 		{"swap ignored", func(i *container.InspectResponse) { i.HostConfig.MemorySwap = 512 << 20 }},
 		{"CPU ignored", func(i *container.InspectResponse) { i.HostConfig.NanoCPUs = 250000000 }},
+		{"memory ignored", func(i *container.InspectResponse) { i.HostConfig.Memory = 256 << 20 }},
 		{"owner changed", func(i *container.InspectResponse) { i.Config.Labels[ownerLabel] = "other" }},
 		{"warning", nil},
 		{"transport failure", nil},
@@ -119,11 +130,21 @@ func TestElasticClaimRequiresVerifiedLiveUpdate(t *testing.T) {
 			if tc.name == "shrink" {
 				action.Resources.MemoryMB = 128
 			}
+			if tc.name == "defaults" {
+				action.Resources = sandbox.ResourceLimits{}
+			}
 			err := dc.HandleWarm(t.Context(), row.NativeID, action)
-			if tc.name == "success" {
+			success := tc.name == "success" || tc.name == "defaults"
+			if success {
 				require.NoError(t, err)
 				dc.cancelTimer(row.NativeID)
-				require.EqualValues(t, 4096<<20, tr.info.HostConfig.MemorySwap)
+				if tc.name == "defaults" {
+					require.EqualValues(t, 1024<<20, tr.info.HostConfig.Memory)
+					require.EqualValues(t, 1e9, tr.info.HostConfig.NanoCPUs)
+					require.EqualValues(t, 2048<<20, tr.info.HostConfig.MemorySwap)
+				} else {
+					require.EqualValues(t, 4096<<20, tr.info.HostConfig.MemorySwap)
+				}
 			} else {
 				require.Error(t, err)
 			}
@@ -131,7 +152,7 @@ func TestElasticClaimRequiresVerifiedLiveUpdate(t *testing.T) {
 			stored, err := dc.repo.FindByID(row.ID)
 			require.NoError(t, err)
 			require.NotNil(t, stored)
-			require.Equal(t, tc.name != "success", stored.Warm)
+			require.Equal(t, !success, stored.Warm)
 			require.Equal(t, stored.Warm, stored.Ephemeral)
 		})
 	}

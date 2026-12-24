@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math"
 	"strings"
 	"time"
@@ -27,15 +28,8 @@ func (c *Client) runningInfo(ctx context.Context, id string) (containerInfo, err
 	}
 	return info, nil
 }
-func validGuestPath(path string) error {
-	if path == "" || strings.ContainsRune(path, 0) {
-		return errors.New("guest path must be nonempty and contain no NUL")
-	}
-	return nil
-}
-
 func (c *Client) file(ctx context.Context, id, path, script, content string) (string, error) {
-	if err := validGuestPath(path); err != nil {
+	if err := runtimeio.ValidateGuestPath(path); err != nil {
 		return "", err
 	}
 	if err := c.running(ctx, id); err != nil {
@@ -43,21 +37,27 @@ func (c *Client) file(ctx context.Context, id, path, script, content string) (st
 	}
 	// Only the fixed script is shell source, and only inside the guest. A path
 	// beginning with '-' is made explicitly relative by the fixed script.
-	args := []string{"exec", "--interactive", id, "/bin/sh", "-c", `case "$1" in /*) ;; *) set -- "./$1";; esac; ` + script, "opensbx-file", path}
+	args := []string{"exec", "--interactive", id, "/bin/sh", "-c", runtimeio.FilePath + script, "opensbx-file", path}
 	b, err := c.run(ctx, strings.NewReader(content), args...)
+	var status cliExitStatus
+	if errors.As(err, &status) {
+		if classified := runtimeio.FileExitError(script, int(status)); classified != nil {
+			return "", classified
+		}
+	}
 	return string(b), err
 }
 func (c *Client) ReadFile(ctx context.Context, id, path string) (string, error) {
-	return c.file(ctx, id, path, `exec cat "$1"`, "")
+	return c.file(ctx, id, path, runtimeio.ReadFileScript, "")
 }
 func (c *Client) WriteFile(ctx context.Context, id, path, content string) error {
 	if strings.HasSuffix(path, "/") {
-		return errors.New("guest file path cannot end in /")
+		return fmt.Errorf("%w: guest file path cannot end in /", sandbox.ErrInvalidInput)
 	}
 	if len(content) > outputLimit {
-		return errors.New("file content exceeds 4 MiB")
+		return fmt.Errorf("%w: file content exceeds 4 MiB", sandbox.ErrInvalidInput)
 	}
-	_, err := c.file(ctx, id, path, `mkdir -p "${1%/*}/" && cat > "$1"`, content)
+	_, err := c.file(ctx, id, path, runtimeio.MakeParentsScript+` && cat > "$1"`, content)
 	return err
 }
 func (c *Client) DeleteFile(ctx context.Context, id, path string) error {
@@ -65,7 +65,7 @@ func (c *Client) DeleteFile(ctx context.Context, id, path string) error {
 	return err
 }
 func (c *Client) ListDir(ctx context.Context, id, path string) (string, error) {
-	return c.file(ctx, id, path, `exec ls -la "$1"`, "")
+	return c.file(ctx, id, path, runtimeio.ListDirScript, "")
 }
 
 type statsSample struct {

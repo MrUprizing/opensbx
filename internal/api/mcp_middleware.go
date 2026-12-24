@@ -33,6 +33,8 @@ func mcpError(err error) ErrorResponse {
 		return ErrorResponse{"UNSUPPORTED", "requested capability unavailable"}
 	case errors.Is(err, sandbox.ErrImageNotFound):
 		return ErrorResponse{"NOT_FOUND", "image not found locally; check image_list"}
+	case errors.Is(err, sandbox.ErrPathNotFound):
+		return ErrorResponse{"NOT_FOUND", "guest path not found"}
 	case errors.Is(err, sandbox.ErrNotFound), errors.Is(err, sandbox.ErrCommandNotFound), errors.Is(err, sandbox.ErrSnapshotNotFound):
 		return ErrorResponse{"NOT_FOUND", "resource not found"}
 	case errors.Is(err, sandbox.ErrSnapshotBusy):

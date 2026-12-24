@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"strings"
 	"testing"
 
 	"opensbx/internal/applecontainer"
@@ -18,6 +19,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/stretchr/testify/require"
 )
 
 type appleContractRunner struct{ t *testing.T }
@@ -28,7 +30,7 @@ func (r *appleContractRunner) Run(_ context.Context, args []string, _ io.Reader,
 		_, _ = io.WriteString(out, `{"Status":"running","Client":{"Version":"1.4.1"},"Server":{"Version":"1.4.1"}}`)
 	case reflect.DeepEqual(args, []string{"list", "--all", "--format", "json"}):
 		_, _ = io.WriteString(out, `[{"Configuration":{"ID":"opensbx-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","Labels":{"io.opensbx.managed":"opensbx-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"Resources":{"CPUs":1,"MemoryInBytes":1073741824},"PublishedPorts":[]},"Status":{"State":"running"}}]`)
-	case len(args) == 8 && args[0] == "exec" && args[1] == "--interactive" && args[2] == "opensbx-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" && args[3] == "/bin/sh" && args[4] == "-c" && args[5] == `case "$1" in /*) ;; *) set -- "./$1";; esac; exec cat "$1"` && args[6] == "opensbx-file" && args[7] == "/tmp/contract.txt":
+	case len(args) == 8 && args[0] == "exec" && args[1] == "--interactive" && args[2] == "opensbx-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" && args[3] == "/bin/sh" && args[4] == "-c" && args[5] == runtimeio.FilePath+runtimeio.ReadFileScript && args[6] == "opensbx-file" && args[7] == "/tmp/contract.txt":
 		_, _ = io.WriteString(out, "apple fixture content")
 	default:
 		r.t.Fatalf("unexpected Apple adapter argv: %#v", args)
@@ -86,4 +88,23 @@ func TestInjectedAppleBackendKeepsRESTAndMCPFileReadContracts(t *testing.T) {
 	if err := json.Unmarshal([]byte(result.Content[0].(*mcp.TextContent).Text), &mcpResponse); err != nil || mcpResponse.Path != rest.Path || mcpResponse.Content != rest.Content {
 		t.Fatalf("MCP file response=%+v decode=%v", mcpResponse, err)
 	}
+
+	for _, body := range []string{`{"command":"-bad"}`, `{"command":"true","args":["` + strings.Repeat("x", 65536) + `"]}`} {
+		for _, suffix := range []string{"", "?wait=true"} {
+			response := httptest.NewRecorder()
+			router.ServeHTTP(response, httptest.NewRequest("POST", "/v1/sandboxes/"+id+"/cmd"+suffix, strings.NewReader(body)))
+			require.Equal(t, 400, response.Code)
+			require.Contains(t, response.Body.String(), `"BAD_REQUEST"`)
+		}
+		var args map[string]any
+		require.NoError(t, json.Unmarshal([]byte(body), &args))
+		args["sandbox_id"] = id
+		result, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "command_exec", Arguments: args})
+		require.NoError(t, err)
+		require.True(t, result.IsError)
+		require.Contains(t, result.Content[0].(*mcp.TextContent).Text, `"BAD_REQUEST"`)
+	}
+	rows, err := repo.FindCommandsBySandbox(id)
+	require.NoError(t, err)
+	require.Empty(t, rows)
 }

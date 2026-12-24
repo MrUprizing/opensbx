@@ -100,6 +100,9 @@ func (c *Client) ExecCommand(ctx context.Context, sandboxID string, req runtimei
 	if err := c.verifyStoredSecurity(ctx, sandboxID, info.Container); err != nil {
 		return runtimeio.CommandDetail{}, err
 	}
+	if err := c.checkWorkingDir(ctx, sandboxID, req.Cwd); err != nil {
+		return runtimeio.CommandDetail{}, err
+	}
 
 	cmdID := generateCmdID()
 	now := time.Now().UnixMilli()
@@ -154,19 +157,6 @@ func (c *Client) ExecCommand(ctx context.Context, sandboxID string, req runtimei
 		return runtimeio.CommandDetail{}, wrapNotFound(err)
 	}
 
-	// Persist command to DB.
-	argsJSON, _ := json.Marshal(req.Args)
-	if err := c.repo.SaveCommand(database.Command{
-		ID:        cmdID,
-		SandboxID: sandboxID,
-		Name:      req.Command,
-		Args:      string(argsJSON),
-		Cwd:       req.Cwd,
-		StartedAt: now,
-	}); err != nil {
-		return runtimeio.CommandDetail{}, fmt.Errorf("save command: %w", err)
-	}
-
 	// Set up ring buffers and tracking.
 	stdoutBuf := newRingBuffer(defaultRingSize)
 	stderrBuf := newRingBuffer(defaultRingSize)
@@ -186,7 +176,23 @@ func (c *Client) ExecCommand(ctx context.Context, sandboxID string, req runtimei
 	if !wrapped {
 		rc.publishIdentity(0, 0, fmt.Errorf("%w: %s", sandbox.ErrUnsupported, identityUnavailable))
 	}
+	// Readers can see the row as soon as SQLite commits. Install the observer
+	// first, but never attach (start the guest) until persistence succeeds.
 	c.commands.Store(cmdID, rc)
+	argsJSON, _ := json.Marshal(req.Args)
+	if err := c.repo.SaveCommand(database.Command{
+		ID: cmdID, SandboxID: sandboxID, Name: req.Command, Args: string(argsJSON),
+		Cwd: req.Cwd, StartedAt: now,
+	}); err != nil {
+		c.commands.Delete(cmdID)
+		cancel()
+		rc.publishIdentity(0, 0, err)
+		close(rc.attached)
+		stdoutBuf.closeWithError(err)
+		stderrBuf.closeWithError(err)
+		close(rc.done)
+		return runtimeio.CommandDetail{}, fmt.Errorf("save command: %w", err)
+	}
 
 	// Launch goroutine to attach and stream output.
 	go func() {

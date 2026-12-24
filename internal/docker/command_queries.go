@@ -130,16 +130,19 @@ func (c *Client) dbCommandToDetail(cmd database.Command) (runtimeio.CommandDetai
 	unobserved := cmd.ExitCode == nil
 	if v, ok := c.commands.Load(cmd.ID); ok {
 		rc := v.(*runningCommand)
+		// A row read before a confirmed exit is an older observation of a
+		// tracked command. Only an unconfirmed end can lose its observer.
+		select {
+		case <-rc.done:
+			unobserved = unobserved && !rc.finished
+		default:
+			unobserved = false
+		}
 		rc.mu.Lock()
 		err := rc.persistErr
 		rc.mu.Unlock()
 		if err != nil {
 			return runtimeio.CommandDetail{}, err
-		}
-		select {
-		case <-rc.done:
-		default:
-			unobserved = false
 		}
 	}
 	var args []string

@@ -56,8 +56,8 @@ func bindOptions(cmd *cobra.Command, spec commandSpec) *options {
 		_ = cmd.RegisterFlagCompletionFunc("profile", fixedCompletions("compatible", "restricted"))
 		_ = cmd.RegisterFlagCompletionFunc("network", fixedCompletions("default", "none"))
 		fs.StringArrayVarP(&o.ports, "port", "p", nil, "Guest port, repeatable (e.g. 3000 or 3000/tcp)")
-		fs.StringVar(&o.memory, "memory", "", "Memory with explicit units: MiB/GiB or MB/GB; whole MiB required (Firecracker minimum: 128 MiB)")
-		fs.StringVar(&o.cpus, "cpus", "", "CPU limit (0 through 4; 0 uses the source limit or server default). Apple Container and Firecracker require whole CPUs")
+		fs.StringVar(&o.memory, "memory", "", "Memory with explicit units: MiB/GiB or MB/GB; whole MiB required (Docker minimum: 6 MiB; Firecracker minimum: 128 MiB)")
+		fs.StringVar(&o.cpus, "cpus", "", "CPU limit up to 4 (0 uses the source limit or server default). Docker minimum: 0.01. Apple Container and Firecracker require whole CPUs")
 	}
 	if spec.createsSandbox() || spec.name == "exec" {
 		fs.StringArrayVarP(&o.env, "env", "e", nil, "Environment KEY=VALUE, repeatable (commas are literal)")
@@ -68,7 +68,7 @@ func bindOptions(cmd *cobra.Command, spec commandSpec) *options {
 	if spec.name == "exec" || spec.name == "run" {
 		fs.BoolVarP(&o.interactive, "interactive", "i", false, "Connect stdin to the guest")
 		fs.BoolVarP(&o.tty, "tty", "t", false, "Allocate a pseudo-terminal (merges stderr into stdout)")
-		fs.StringVar(&o.cwd, "cwd", "", "Guest working directory")
+		fs.StringVar(&o.cwd, "cwd", "", "Guest working directory (Docker requires an existing absolute path)")
 	}
 	if spec.name == "logs" {
 		fs.BoolVarP(&o.follow, "follow", "f", false, "Follow retained logs until stream closes")

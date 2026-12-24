@@ -5,6 +5,9 @@ import "errors"
 // ErrNotFound is returned when a container does not exist.
 var ErrNotFound = errors.New("sandbox not found")
 
+// ErrPathNotFound identifies a missing guest path in an existing sandbox.
+var ErrPathNotFound = errors.New("guest path not found")
+
 // ErrImageNotFound is returned when an image does not exist locally.
 var ErrImageNotFound = errors.New("image not found locally")
 

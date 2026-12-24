@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"strings"
@@ -20,6 +21,44 @@ import (
 	"opensbx/internal/sandbox"
 )
 
+func TestInteractiveOverridesReachDirectExecutable(t *testing.T) {
+	r := &scriptedRunner{t: t}
+	r.run = func(args []string, in io.Reader, out, stderr io.Writer) error {
+		if args[0] == "list" {
+			_, err := io.WriteString(out, listJSON(fixtureID, "running", "[]"))
+			return err
+		}
+		// Model a process reading the first occurrence of duplicated variables.
+		env := map[string]string{"MODE": "old", "EMPTY": "old", "KEEP": "inherited", "PATH": "/bin"}
+		for args = args[2:]; args[0] == "--env"; args = args[2:] {
+			k, v, _ := strings.Cut(args[1], "=")
+			if _, exists := env[k]; !exists {
+				env[k] = v
+			}
+		}
+		require.Equal(t, fixtureID, args[0])
+		cmd := exec.CommandContext(t.Context(), args[1], args[2:]...)
+		for k, v := range env {
+			cmd.Env = append(cmd.Env, k+"="+v)
+		}
+		cmd.Stdin, cmd.Stdout, cmd.Stderr = in, out, stderr
+		return cmd.Run()
+	}
+	c, repo := testClient(t, r)
+	require.NoError(t, repo.CreateOwnership(fixtureOwner()))
+	want := map[string]string{"MODE": "a b=$x", "EMPTY": "", "PATH": "/custom", "IFS": " ", "PWD": "/override", "NEW": "new\nvalue"}
+	var out bytes.Buffer
+	req := sandbox.ProcessRequest{Command: "/usr/bin/env", Env: maps.Clone(want)}
+	code, err := c.Session(t.Context(), fixtureID, req, sandbox.Session{Input: io.NopCloser(strings.NewReader("")), Out: &out, Err: io.Discard})
+	require.NoError(t, err)
+	require.Zero(t, code)
+	want["KEEP"] = "inherited"
+	for k, v := range want {
+		require.Contains(t, "\n"+out.String(), "\n"+k+"="+v+"\n")
+		require.Equal(t, 1, strings.Count("\n"+out.String(), "\n"+k+"="))
+	}
+}
+
 func TestDirectSessionChecksOwnerAndPreservesBinaryInput(t *testing.T) {
 	const id = "opensbx-0123456789abcdef0123456789abcdef"
 	state := "stopped"
@@ -30,7 +69,7 @@ func TestDirectSessionChecksOwnerAndPreservesBinaryInput(t *testing.T) {
 			return err
 		}
 		require.Equal(t, "running", state)
-		require.Equal(t, []string{"exec", "--interactive", "--workdir=/tmp", "--env", "MODE=test", id, "cat", "--", "a b"}, args)
+		require.Equal(t, []string{"exec", "--interactive", "--workdir=/tmp", id, "/bin/sh", "-c", execPayload, "opensbx-session", "MODE=test", "", "cat", "--", "a b"}, args)
 		_, err := io.Copy(out, in)
 		return err
 	}

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"opensbx/internal/database"
+	"opensbx/internal/runtimeio"
 	"opensbx/internal/sandbox"
 )
 
@@ -89,14 +90,14 @@ func TestFileOperationsUseLiteralGuestArgumentsAndPropagateFailures(t *testing.T
 			if args[7] != "-strange;$(touch nope)" {
 				t.Errorf("path was not passed as a positional argument: %#v", args)
 			}
-			if args[5] != `case "$1" in /*) ;; *) set -- "./$1";; esac; mkdir -p "${1%/*}/" && cat > "$1"` {
+			if args[5] != runtimeio.FilePath+runtimeio.MakeParentsScript+` && cat > "$1"` {
 				t.Errorf("unexpected fixed guest script %q", args[5])
 			}
 			b, _ := io.ReadAll(in)
 			if string(b) != "" {
 				t.Errorf("empty write sent %q", b)
 			}
-		case len(args) == 8 && args[0] == "exec" && args[1] == "--interactive" && args[2] == id && args[3] == "/bin/sh" && args[4] == "-c" && args[6] == "opensbx-file" && args[5] == `case "$1" in /*) ;; *) set -- "./$1";; esac; exec cat "$1"`:
+		case len(args) == 8 && args[0] == "exec" && args[1] == "--interactive" && args[2] == id && args[3] == "/bin/sh" && args[4] == "-c" && args[6] == "opensbx-file" && args[5] == runtimeio.FilePath+runtimeio.ReadFileScript:
 			_, _ = io.WriteString(out, "file data")
 		default:
 			t.Fatalf("unexpected CLI argv: %#v", args)

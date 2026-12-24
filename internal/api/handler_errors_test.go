@@ -34,7 +34,11 @@ func TestFileHandlersPropagateBackendErrors(t *testing.T) {
 			err                 error
 			status              int
 		}{
-			{"daemon", "INTERNAL_ERROR", "daemon unavailable", errors.New("daemon unavailable"), http.StatusInternalServerError},
+			{"daemon", "INTERNAL_ERROR", "file operation failed", errors.New("daemon unavailable: private-native-id"), http.StatusInternalServerError},
+			{"stopped", "CONFLICT", "sandbox is not running", fmt.Errorf("private-native-id: %w", sandbox.ErrNotRunning), http.StatusConflict},
+			{"missing path", "NOT_FOUND", "guest path not found", fmt.Errorf("private-native-id: %w", sandbox.ErrPathNotFound), http.StatusNotFound},
+			{"invalid input", "BAD_REQUEST", "invalid guest path, file type or content", fmt.Errorf("private-native-id: %w", sandbox.ErrInvalidInput), http.StatusBadRequest},
+			{"unsupported", "BAD_REQUEST", sandbox.ErrUnsupported.Error(), fmt.Errorf("private-native-id: %w", sandbox.ErrUnsupported), http.StatusBadRequest},
 			{"missing sandbox", "NOT_FOUND", "sandbox not found", fmt.Errorf("lookup: %w", sandbox.ErrNotFound), http.StatusNotFound},
 			{"deadline", "TIMEOUT", "operation timed out", fmt.Errorf("execution: %w", context.DeadlineExceeded), http.StatusRequestTimeout},
 		} {
