@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -79,13 +78,14 @@ func (f *facade) restore(ctx context.Context, id string, req models.RestoreReque
 	if violation := checkCreateLimits(req.Timeout, req.Resources); violation != nil {
 		return models.CreateSandboxResponse{}, fmt.Errorf("%w: %s", sandbox.ErrInvalidInput, violation.rest)
 	}
-	app, err := f.snapshots()
+	opts, err := creationOptions(models.CreateSandboxRequest{
+		Name: req.Name, Tags: req.Tags,
+		SandboxOptions: models.SandboxOptions{Env: req.Env, Ports: req.Ports, Timeout: req.Timeout, Resources: req.Resources, Security: req.Security},
+	})
 	if err != nil {
 		return models.CreateSandboxResponse{}, err
 	}
-	opts, err := creationOptions(models.CreateSandboxRequest{
-		Env: req.Env, Ports: req.Ports, Timeout: req.Timeout, Resources: req.Resources, Security: req.Security,
-	})
+	app, err := f.snapshots()
 	if err != nil {
 		return models.CreateSandboxResponse{}, err
 	}
@@ -95,16 +95,14 @@ func (f *facade) restore(ctx context.Context, id string, req models.RestoreReque
 	} else {
 		x, err = app.RestoreSnapshot(ctx, id, opts)
 	}
-	return models.CreateSandboxResponse{ID: string(x.ID), Name: x.Name, Ports: sandbox.PortStrings(x.Ports), URL: x.URL}, err
+	return createdDTO(x, err)
 }
 
 func snapshotBody[T any](c *gin.Context) (*T, bool) {
 	var body *T
-	dec := json.NewDecoder(c.Request.Body)
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&body); err == io.EOF {
+	if err := decodeSandboxJSON(c.Request.Body, &body); err == io.EOF {
 		return new(T), true
-	} else if err != nil || body == nil || dec.Decode(new(any)) != io.EOF {
+	} else if err != nil {
 		badRequest(c, "expected one JSON object with recognized snapshot options")
 		return nil, false
 	}
@@ -122,7 +120,7 @@ func snapshotResult(c *gin.Context, status int, data any, err error) {
 		return
 	}
 	for _, public := range []error{sandbox.ErrInvalidInput, sandbox.ErrUnsupported, sandbox.ErrNotFound, sandbox.ErrSnapshotNotFound,
-		sandbox.ErrSnapshotConflict, sandbox.ErrSnapshotBusy, context.DeadlineExceeded} {
+		sandbox.ErrConflict, sandbox.ErrSnapshotConflict, sandbox.ErrSnapshotBusy, context.DeadlineExceeded} {
 		if errors.Is(err, public) {
 			// Cleanup errors can be joined with a public error. Never expose
 			// the joined diagnostics (including private storage paths).

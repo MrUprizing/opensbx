@@ -13,7 +13,7 @@ import (
 
 func (h *harness) isolationPolicy(t *testing.T) {
 	restricted := h.runtime == "docker" || h.runtime == "firecracker"
-	h.api(t, "POST", "/v1/sandboxes/secure", map[string]any{
+	h.api(t, "POST", "/v1/sandboxes", map[string]any{
 		"image": importedImage, "security": map[string]string{"network": "none"}, "ports": []string{"8080"},
 	}, 400, nil)
 	args := []string{"create", importedImage, "--quiet"}
@@ -21,14 +21,14 @@ func (h *harness) isolationPolicy(t *testing.T) {
 		if h.runtime == "docker" {
 			h.checkWritableQuota(t)
 		} else {
-			body := h.api(t, "POST", "/v1/sandboxes/secure", map[string]any{
+			body := h.api(t, "POST", "/v1/sandboxes", map[string]any{
 				"image": importedImage, "resources": map[string]int{"storage_mib": 32},
 			}, 400, nil)
 			require.Contains(t, string(body), "writable-layer quota")
 		}
 		args = append(args, "--profile", "restricted")
 	} else {
-		h.api(t, "POST", "/v1/sandboxes/secure", map[string]any{
+		h.api(t, "POST", "/v1/sandboxes", map[string]any{
 			"image": importedImage, "security": map[string]string{"profile": "restricted"},
 		}, 400, nil)
 		args = append(args, "--network", "none", "--drop-all-capabilities", "--read-only")
@@ -105,13 +105,13 @@ func (h *harness) checkWritableQuota(t *testing.T) {
 		driver, err := h.native("info", "--format", "{{.Driver}}")
 		require.NoError(t, err)
 		if strings.TrimSpace(string(driver)) != "overlay2" {
-			body := h.api(t, "POST", "/v1/sandboxes/secure", request, 400, nil)
+			body := h.api(t, "POST", "/v1/sandboxes", request, 400, nil)
 			require.Contains(t, string(body), "writable-layer quota")
 		}
 		return
 	}
 	var created models.CreateSandboxResponse
-	h.api(t, "POST", "/v1/sandboxes/secure", request, 201, &created)
+	h.api(t, "POST", "/v1/sandboxes", request, 201, &created)
 	require.NoError(t, h.captureOwnership())
 	require.Contains(t, h.owned, created.ID)
 	detail := h.inspect(t, created.ID)

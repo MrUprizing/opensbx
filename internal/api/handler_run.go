@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"sync"
 	"time"
@@ -15,7 +14,7 @@ import (
 	"opensbx/models"
 )
 
-func (f *facade) executeSession(ctx context.Context, id string, req models.ExecCommandRequest, create *models.CreateSandboxRequest, streams sandbox.Session) (int, error) {
+func (f *facade) executeSession(ctx context.Context, id string, req models.ExecCommandRequest, create *models.SandboxOptions, streams sandbox.Session) (int, error) {
 	app, ok := f.app.(sandbox.RunService)
 	if !ok {
 		return 0, sandbox.ErrUnsupported
@@ -33,7 +32,7 @@ func (f *facade) executeSession(ctx context.Context, id string, req models.ExecC
 	if id != "" || create.Image == "" {
 		return 0, fmt.Errorf("%w: sandbox.image is required for a run only", sandbox.ErrInvalidInput)
 	}
-	opts, err := creationOptions(*create)
+	opts, err := creationOptions(models.CreateSandboxRequest{SandboxOptions: *create})
 	if err != nil {
 		return 0, err
 	}
@@ -69,7 +68,7 @@ func finalEvent(code int, err error) models.RunEvent {
 }
 
 // @Summary Run one command and remove its ephemeral sandbox
-// @Description Streams NDJSON stdout/stderr (base64 data), followed by exit after cleanup or error.
+// @Description Streams NDJSON stdout/stderr (base64 data), followed by exit after cleanup or error. Ephemeral sandboxes reject name and tags.
 // @Tags commands
 // @Accept json
 // @Produce application/x-ndjson
@@ -80,10 +79,8 @@ func finalEvent(code int, err error) models.RunEvent {
 // @Router /runs [post]
 func (h *Handler) run(c *gin.Context) {
 	var req models.RunRequest
-	dec := json.NewDecoder(c.Request.Body)
-	dec.DisallowUnknownFields()
-	if dec.Decode(&req) != nil || dec.Decode(new(any)) != io.EOF || req.Sandbox.Image == "" || req.Exec.Command == "" {
-		badRequest(c, "expected one run request with sandbox.image and exec.command")
+	if decodeSandboxJSON(c.Request.Body, &req) != nil || req.Sandbox.Image == "" || req.Exec.Command == "" {
+		badRequest(c, "expected one run request with sandbox.image and exec.command, without sandbox.name or sandbox.tags")
 		return
 	}
 	enc := json.NewEncoder(c.Writer)
@@ -136,7 +133,7 @@ func addMCPRunTool(server *mcp.Server, f *facade) {
 	}
 	addMCPTool(server, "sandbox_run", "Run a command in a disposable sandbox. Returns exit_code and UTF-8 output (8 MiB total) after removal.", mcpExternal,
 		func(ctx context.Context, args runArgs) (models.RunResult, error) {
-			create := models.CreateSandboxRequest{Image: args.Image, Security: args.Security, Resources: args.Resources, Timeout: args.Timeout, Ports: args.Ports}
+			create := models.SandboxOptions{Image: args.Image, Security: args.Security, Resources: args.Resources, Timeout: args.Timeout, Ports: args.Ports}
 			req := models.ExecCommandRequest{Command: args.Command, Args: args.Args, Cwd: args.Cwd, Env: args.Env}
 			return runMCPCommand(ctx, f, "", req, &create)
 		})

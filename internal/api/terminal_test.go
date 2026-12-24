@@ -58,6 +58,25 @@ func TestTerminalRejectsInvalidFrames(t *testing.T) {
 	}
 }
 
+func TestRunTerminalRejectsSandboxIdentity(t *testing.T) {
+	_, _, addr := directServer(t, directApp{})
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	for _, field := range []string{`"name":"dev"`, `"tags":{}`} {
+		conn, _, err := websocket.Dial(ctx, "ws://"+addr+"/v1/runs/terminal", &websocket.DialOptions{
+			HTTPHeader: http.Header{"Authorization": {"Bearer test-token"}},
+		})
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = conn.CloseNow() })
+		start := `{"type":"start","sandbox":{"image":"local",` + field + `},"exec":{"command":"demo"}}`
+		require.NoError(t, conn.Write(ctx, websocket.MessageText, []byte(start)))
+		kind, data, err := conn.Read(ctx)
+		require.NoError(t, err)
+		require.Equal(t, websocket.MessageText, kind)
+		require.JSONEq(t, `{"type":"error","error":"invalid terminal start message"}`, string(data))
+	}
+}
+
 func TestTerminalEmptyFrameDoesNotCloseInput(t *testing.T) {
 	_, _, addr := directServer(t, directApp{execute: func(_ context.Context, s sandbox.Session) (int, error) {
 		_, err := io.Copy(s.Err, s.Input)

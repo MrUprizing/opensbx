@@ -1,6 +1,7 @@
 package service
 
 import (
+	"cmp"
 	"context"
 	"sync"
 	"testing"
@@ -55,9 +56,14 @@ func (e *warmEngine) Create(ctx context.Context, req runtimeio.CreateSandboxRequ
 	id := sandbox.CreationID(ctx, "")
 	native := "native-" + id
 	expires := time.Now().Add(req.TTL())
-	err := e.repo.CreateOwnership(database.Sandbox{ID: id, NativeID: native, RuntimeKind: "fake", Name: id,
-		AttemptToken: native, Security: &req.Security, ImageRef: req.ImageRef, Ephemeral: req.Ephemeral, Warm: req.Warm, ExpiresAt: &expires})
-	return runtimeio.CreateSandboxResponse{ID: native, Name: id}, err
+	op := database.Operation{ID: "fake:" + native, PublicID: id, NativeID: native, Token: native, Kind: "create", RuntimeKind: "fake", PublicName: cmp.Or(req.Name, id)}
+	if err := e.repo.BeginCreate(op); err != nil {
+		return runtimeio.CreateSandboxResponse{}, err
+	}
+	err := e.repo.CommitCreation(op, database.Sandbox{ID: id, NativeID: native, RuntimeKind: "fake", Name: op.PublicName, Tags: req.Tags,
+		AttemptToken: native, Security: &req.Security, ImageRef: req.ImageRef, Ephemeral: req.Ephemeral, Warm: req.Warm, ExpiresAt: &expires}, true)
+	e.record("create", native)
+	return runtimeio.CreateSandboxResponse{ID: native, Name: op.PublicName}, err
 }
 
 func (e *warmEngine) HandleWarm(ctx context.Context, id string, action runtimeio.WarmAction) error {
@@ -84,7 +90,7 @@ func (c warmCache) Materialize(_ context.Context, image sandbox.Image) (string, 
 
 const warmRef = "example.test/team/app:stable"
 
-func warmFixture(t *testing.T, auto, block bool) (*Service, *warmEngine) {
+func warmFixture(t testing.TB, auto, block bool) (*Service, *warmEngine) {
 	t.Helper()
 	s, f, c, repo, _, _, _ := openPreparedService(t, sandbox.Capabilities{Runtime: "fake", Security: sandbox.SecurityCapabilities{NetworkNone: true}})
 	engine := &warmEngine{runtimeEngineFake: f}

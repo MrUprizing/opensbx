@@ -189,12 +189,14 @@ func parseDomainPorts(raw []string) []sandbox.Port {
 }
 func (s *domainStub) Ping(ctx context.Context) error { return s.dto.Ping(ctx) }
 func (s *domainStub) Create(ctx context.Context, opts sandbox.CreateOptions) (sandbox.Created, error) {
-	request := models.CreateSandboxRequest{Image: opts.Image, Ports: sandbox.PortStrings(opts.Ports), Timeout: int(opts.Timeout / time.Second), Env: opts.Env}
+	request := models.CreateSandboxRequest{Name: opts.Name, Tags: opts.Tags, SandboxOptions: models.SandboxOptions{
+		Image: opts.Image, Ports: sandbox.PortStrings(opts.Ports), Timeout: int(opts.Timeout / time.Second), Env: opts.Env,
+	}}
 	if opts.Resources != (sandbox.ResourceLimits{}) {
 		request.Resources = &models.ResourceLimits{Memory: opts.Resources.MemoryMB, CPUs: opts.Resources.CPUs}
 	}
 	x, err := s.dto.Create(ctx, request)
-	return sandbox.Created{ID: sandbox.SandboxID(x.ID), Name: x.Name, Ports: parseDomainPorts(x.Ports), URL: x.URL}, err
+	return sandbox.Created{Action: x.Action, ID: sandbox.SandboxID(x.ID), Name: x.Name, Image: x.Image, State: x.State, Tags: x.Tags, Ports: parseDomainPorts(x.Ports), URL: x.URL}, err
 }
 func (s *domainStub) List(ctx context.Context) ([]sandbox.Summary, error) {
 	items, err := s.dto.List(ctx)
@@ -203,13 +205,13 @@ func (s *domainStub) List(ctx context.Context) ([]sandbox.Summary, error) {
 	}
 	out := make([]sandbox.Summary, 0, len(items))
 	for _, x := range items {
-		out = append(out, sandbox.Summary{ID: sandbox.SandboxID(x.ID), Name: x.Name, Image: sandbox.ImageID(x.Image), Status: x.Status, State: x.State, Ports: parseDomainPorts(x.Ports), ExpiresAt: x.ExpiresAt, URL: x.URL})
+		out = append(out, sandbox.Summary{ID: sandbox.SandboxID(x.ID), Name: x.Name, Image: sandbox.ImageID(x.Image), Status: x.Status, State: x.State, Ports: parseDomainPorts(x.Ports), ExpiresAt: x.ExpiresAt, URL: x.URL, Tags: x.Tags})
 	}
 	return out, nil
 }
 func (s *domainStub) Inspect(ctx context.Context, id sandbox.SandboxID) (sandbox.Detail, error) {
 	x, err := s.dto.Inspect(ctx, string(id))
-	return sandbox.Detail{Summary: sandbox.Summary{ID: sandbox.SandboxID(x.ID), Name: x.Name, Image: sandbox.ImageID(x.Image), Status: x.Status, State: x.Status, Ports: parseDomainPorts(x.Ports), ExpiresAt: x.ExpiresAt, URL: x.URL}, Running: x.Running, Resources: sandbox.ResourceLimits{MemoryMB: x.Resources.Memory, CPUs: x.Resources.CPUs}, StartedAt: x.StartedAt, FinishedAt: x.FinishedAt}, err
+	return sandbox.Detail{Summary: sandbox.Summary{ID: sandbox.SandboxID(x.ID), Name: x.Name, Image: sandbox.ImageID(x.Image), Status: x.Status, State: x.Status, Ports: parseDomainPorts(x.Ports), ExpiresAt: x.ExpiresAt, URL: x.URL, Tags: x.Tags}, Running: x.Running, Resources: sandbox.ResourceLimits{MemoryMB: x.Resources.Memory, CPUs: x.Resources.CPUs}, StartedAt: x.StartedAt, FinishedAt: x.FinishedAt}, err
 }
 func (s *domainStub) Start(ctx context.Context, id sandbox.SandboxID) (sandbox.Started, error) {
 	x, err := s.dto.Start(ctx, string(id))

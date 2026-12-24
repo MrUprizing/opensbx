@@ -204,25 +204,23 @@ func TestCreateRequiresDurableReservation(t *testing.T) {
 	_, err = c.Create(sandbox.WithCreationID(t.Context(), "public"), req)
 	require.ErrorContains(t, err, "already has ownership")
 	require.NotContains(t, f.requests, "POST /containers/create")
-	c.names.Range(func(key, _ any) bool { t.Errorf("leaked reservation %v", key); return true })
+	ops, err := c.repo.Operations("docker")
+	require.NoError(t, err)
+	require.Empty(t, ops)
 }
 
 func TestNameReservationDistinguishesExistingAndInFlightOwners(t *testing.T) {
-	c, _ := newOwnedFixture(t)
-	reserved, err := c.reserveName("demo")
+	c, f := newOwnedFixture(t)
+	op := database.Operation{ID: "docker:pending", RuntimeKind: "docker", PublicID: "other", Kind: "create", PublicName: "new"}
+	require.NoError(t, c.repo.BeginCreate(op))
+	for _, name := range []string{"demo", "new"} {
+		_, err := c.Create(t.Context(), runtimeio.CreateSandboxRequest{Image: "alpine", Name: name})
+		require.ErrorIs(t, err, sandbox.ErrConflict)
+	}
+	require.NotContains(t, f.requests, "POST /containers/create")
+	ops, err := c.repo.Operations("docker")
 	require.NoError(t, err)
-	require.False(t, reserved)
-	_, held := c.names.Load("demo")
-	require.False(t, held)
-	reserved, err = c.reserveName("new")
-	require.NoError(t, err)
-	require.True(t, reserved)
-	defer c.names.Delete("new")
-	reserved, err = c.reserveName("new")
-	require.NoError(t, err)
-	require.False(t, reserved)
-	_, held = c.names.Load("new")
-	require.True(t, held, "a losing creator must not release the winner's reservation")
+	require.Equal(t, []database.Operation{op}, ops)
 }
 
 func TestCreateRollsBackWhenShutdownStartsBeforeBinding(t *testing.T) {

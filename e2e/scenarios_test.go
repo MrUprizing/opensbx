@@ -35,6 +35,7 @@ func TestEndToEnd(t *testing.T) {
 		{"Prewarming", h.prewarming},
 		{"SnapshotAndClone", h.snapshots},
 		{"IsolationPolicy", h.isolationPolicy},
+		{"NamedSandboxLifecycle", h.namedLifecycle},
 		{"CLITransportWorkflow", h.cliWorkflow},
 		{"DeveloperWorkflow", h.developerWorkflow},
 		{"SandboxCommandsFilesDomainAndLifecycle", h.sandboxWorkflow},
@@ -130,7 +131,7 @@ func (h *harness) cliWorkflow(t *testing.T) {
 	require.Error(t, unauthenticatedErr, "management CLI must not bypass API authentication")
 	require.Contains(t, string(unauthenticatedOutput), "HTTP 401")
 
-	created, stderr, err := h.commandCLI(t, nil, "create", importedImage, "--ttl", "300s", "--quiet")
+	created, stderr, err := h.commandCLI(t, nil, "create", importedImage, "--name", "cli-app", "--tag", "owner=cli", "--ttl", "300s", "--quiet")
 	require.NoError(t, err, "CLI create stderr=%s", stderr)
 	id := strings.TrimSpace(string(created))
 	require.NotEmpty(t, id)
@@ -141,6 +142,8 @@ func (h *harness) cliWorkflow(t *testing.T) {
 	var detail models.SandboxDetail
 	h.api(t, "GET", "/v1/sandboxes/"+id, nil, 200, &detail)
 	require.Equal(t, id, detail.ID, "API must inspect the resource created by CLI")
+	require.Equal(t, "cli-app", detail.Name)
+	require.Equal(t, "cli", detail.Tags["owner"])
 	listed, stderr, err := h.commandCLI(t, nil, "ls", "--json")
 	require.NoError(t, err, "CLI list stderr=%s", stderr)
 	require.Contains(t, string(listed), id)
@@ -305,7 +308,7 @@ func (h *harness) create(t *testing.T, ports []string) models.CreateSandboxRespo
 func (h *harness) createWithTimeout(t *testing.T, ports []string, timeout int) models.CreateSandboxResponse {
 	t.Helper()
 	var created models.CreateSandboxResponse
-	h.api(t, "POST", "/v1/sandboxes", models.CreateSandboxRequest{Image: importedImage, Ports: ports, Timeout: timeout}, 201, &created)
+	h.api(t, "POST", "/v1/sandboxes", models.SandboxOptions{Image: importedImage, Ports: ports, Timeout: timeout}, 201, &created)
 	require.NoError(t, h.captureOwnership())
 	require.Contains(t, h.owned, created.ID)
 	require.NotEqual(t, created.ID, h.owned[created.ID])
@@ -664,7 +667,11 @@ func (h *harness) concurrentOperations(t *testing.T) {
 }
 
 func (h *harness) abruptRecovery(t *testing.T) {
-	sb := h.create(t, nil)
+	var sb models.CreateSandboxResponse
+	request := map[string]any{"image": importedImage, "name": "survivor", "tags": map[string]string{"test": "recovery"}}
+	h.api(t, "POST", "/v1/sandboxes/ensure", request, 201, &sb)
+	require.NoError(t, h.captureOwnership())
+	require.Contains(t, h.owned, sb.ID)
 	file := "/v1/sandboxes/" + sb.ID + "/files?path=/tmp/crash-recovery.txt"
 	h.api(t, "PUT", file, models.FileWriteRequest{Content: sb.ID}, 200, nil)
 	command := h.command(t, sb.ID, "sleep", "300")
@@ -686,6 +693,11 @@ func (h *harness) abruptRecovery(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "running", states[h.owned[sb.ID]], "crash recovery must keep the existing sandbox identity manageable")
 	require.NotContains(t, states, interrupted, "crash recovery must delete the interrupted run")
+	var recovered models.CreateSandboxResponse
+	h.api(t, "POST", "/v1/sandboxes/ensure", request, 200, &recovered)
+	require.Equal(t, sb.ID, recovered.ID)
+	require.Equal(t, "reused", recovered.Action)
+	require.Equal(t, "recovery", recovered.Tags["test"])
 	detail := h.inspect(t, sb.ID)
 	require.True(t, detail.Running)
 	var read models.FileReadResponse

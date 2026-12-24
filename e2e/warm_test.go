@@ -133,9 +133,14 @@ func (h *harness) prewarming(t *testing.T) {
 	require.NoError(t, err)
 	require.NotContains(t, states, previous.NativeID)
 	var sized models.CreateSandboxResponse
-	h.api(t, "POST", "/v1/sandboxes", models.CreateSandboxRequest{Image: importedImage, Resources: limits}, 201, &sized)
+	h.api(t, "POST", "/v1/sandboxes/ensure", models.EnsureSandboxRequest{
+		SandboxOptions: models.SandboxOptions{Image: importedImage, Resources: limits},
+		Name:           "warm-app", Tags: map[string]string{"source": "reserve"},
+	}, 201, &sized)
 	require.Equal(t, restored.ID, sized.ID)
 	detail = h.inspect(t, sized.ID)
+	require.Equal(t, "warm-app", detail.Name)
+	require.Equal(t, "reserve", detail.Tags["source"])
 	require.Equal(t, limits.Memory, detail.Resources.Memory)
 	require.Equal(t, limits.CPUs, detail.Resources.CPUs)
 	h.remove(t, sized.ID)

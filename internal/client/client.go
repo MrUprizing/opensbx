@@ -310,10 +310,8 @@ func (c *Client) Logs(ctx context.Context, sandboxID, commandID string, stdout, 
 }
 
 func (c *Client) Resolve(ctx context.Context, target string) (string, error) {
-	var result struct {
-		Sandboxes []models.SandboxSummary `json:"sandboxes"`
-	}
-	if err := c.Request(ctx, http.MethodGet, Path("sandboxes"), nil, &result); err != nil {
+	result, err := c.ListSandboxes(ctx, nil, false)
+	if err != nil {
 		return "", err
 	}
 	var matches []models.SandboxSummary

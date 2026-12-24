@@ -3,6 +3,7 @@
 package firecracker
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -50,6 +51,7 @@ func (c *Client) Create(ctx context.Context, req runtimeio.CreateSandboxRequest)
 	defer unlock()
 	deadline := time.Now().Add(req.TTL())
 	op := database.Operation{RuntimeKind: kind, ID: kind + ":" + id, PublicID: sandbox.CreationID(ctx, id), NativeID: id, Token: r.Token, Kind: "create", Deadline: &deadline}
+	op.PublicName = cmp.Or(req.Name, op.PublicID)
 	if err = c.repo.BeginCreate(op); err != nil {
 		return result, err
 	}
@@ -80,7 +82,7 @@ func (c *Client) Create(ctx context.Context, req runtimeio.CreateSandboxRequest)
 	if err = c.finishBoot(ctx, m, disk.File); err != nil {
 		return result, err
 	}
-	row := database.Sandbox{ID: op.PublicID, Name: op.PublicID, NativeID: id, AttemptToken: r.Token, RuntimeKind: kind,
+	row := database.Sandbox{ID: op.PublicID, Name: op.PublicName, Tags: req.Tags, NativeID: id, AttemptToken: r.Token, RuntimeKind: kind,
 		NativeImage: req.Image, Image: sandbox.CreationImage(ctx, req.Image), ImageRef: req.ImageRef, Ports: m.Ports,
 		ExpiresAt: &deadline, Security: &req.Security, Ephemeral: req.Ephemeral, Warm: req.Warm}
 	if len(req.Ports) > 0 {
@@ -94,7 +96,7 @@ func (c *Client) Create(ctx context.Context, req runtimeio.CreateSandboxRequest)
 		c.attempts.Store(id, op)
 	}
 	c.schedule(id, deadline, time.Until(deadline))
-	return runtimeio.CreateSandboxResponse{ID: id, Name: id, Ports: req.Ports}, nil
+	return runtimeio.CreateSandboxResponse{ID: id, Name: row.Name, Ports: req.Ports}, nil
 }
 
 func (c *Client) finishBoot(ctx context.Context, m *instance, newDisk *os.File) error {

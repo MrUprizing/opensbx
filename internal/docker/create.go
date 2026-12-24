@@ -19,20 +19,6 @@ func matchesLimits(h *container.HostConfig, limits sandbox.DockerLimits) bool {
 	return h != nil && h.Memory == limits.MemoryBytes && h.NanoCPUs == limits.NanoCPUs
 }
 
-// reserveName checks both in-flight creations and durable owners. The caller
-// releases a successful reservation after commit or rollback.
-func (c *Client) reserveName(name string) (bool, error) {
-	if _, reserved := c.names.LoadOrStore(name, struct{}{}); reserved {
-		return false, nil
-	}
-	sb, err := c.repo.FindByName(name)
-	if sb != nil || err != nil {
-		c.names.Delete(name)
-		return false, err
-	}
-	return true, nil
-}
-
 // Create creates and starts a sandbox. Docker assigns host ports automatically.
 // Applies optional resource limits and schedules auto-stop with a default TTL of 15 minutes.
 // Returns ErrImageNotFound if the image does not exist locally.
@@ -84,23 +70,27 @@ func (c *Client) Create(ctx context.Context, req runtimeio.CreateSandboxRequest)
 
 	applySecurity(hostCfg, req.Security)
 
-	// Auto-generate a unique sandbox name.
-	name := generateUniqueName(func(n string) bool {
-		reserved, lookupErr := c.reserveName(n)
-		err = lookupErr
-		return err == nil && !reserved
-	})
-	if err != nil {
-		return response, err
-	}
-	defer c.names.Delete(name)
 	token := generateCmdID()
 	// A prechosen exact name and unpredictable label survive a lost create response.
-	nativeName := name + "-" + token
+	nativeName := "opensbx-" + token
 	cfg.Labels = map[string]string{ownerLabel: token}
 	deadline := time.Now().Add(req.TTL())
 	op := database.Operation{ID: "docker:" + token, RuntimeKind: "docker", PublicID: sandbox.CreationID(ctx, ""), NativeName: nativeName, Token: token, Kind: "create", Deadline: &deadline}
-	if err := c.repo.BeginCreate(op); err != nil {
+	// The intent reserves the public name until adoption or confirmed cleanup.
+	// Only generated names may be retried on collision.
+	repo := c.repo.WithContext(ctx)
+	name := req.Name
+	if name == "" {
+		name = generateUniqueName(func(candidate string) bool {
+			op.PublicName = candidate
+			err = repo.BeginCreate(op)
+			return errors.Is(err, sandbox.ErrConflict)
+		})
+	} else {
+		op.PublicName = name
+		err = repo.BeginCreate(op)
+	}
+	if err != nil {
 		return response, err
 	}
 	committed := false
@@ -186,6 +176,7 @@ func (c *Client) Create(ctx context.Context, req runtimeio.CreateSandboxRequest)
 		ID:          sandbox.CreationID(ctx, result.ID),
 		NativeID:    result.ID,
 		Name:        name,
+		Tags:        req.Tags,
 		Image:       sandbox.CreationImage(ctx, req.Image),
 		Ports:       database.JSONMap(assignedPorts),
 		Port:        mainPort,

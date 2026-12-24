@@ -65,7 +65,7 @@ func (h *Handler) terminal(c *gin.Context) {
 }
 
 // @Summary Open an ephemeral run over WebSocket
-// @Description Same terminal protocol, with a sandbox creation object in the first text message. Cleanup precedes exit.
+// @Description Same terminal protocol, with sandbox creation options excluding name and tags in the first text message. Cleanup precedes exit.
 // @Tags commands
 // @Success 101 {string} string "Switching Protocols"
 // @Security ApiKeyAuth
@@ -81,9 +81,7 @@ func (h *Handler) serveTerminal(ctx context.Context, conn *websocket.Conn, id st
 		return 0, err
 	}
 	var req models.TerminalRequest
-	dec := json.NewDecoder(bytes.NewReader(data))
-	dec.DisallowUnknownFields()
-	if kind != websocket.MessageText || dec.Decode(&req) != nil || dec.Decode(new(any)) != io.EOF ||
+	if kind != websocket.MessageText || decodeSandboxJSON(bytes.NewReader(data), &req) != nil ||
 		req.Type != "start" || (req.Width == 0) != (req.Height == 0) || (id == "") != (req.Sandbox != nil) {
 		return 0, errors.New("invalid terminal start message")
 	}

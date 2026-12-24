@@ -28,7 +28,7 @@ func TestRunDeliversOutputBeforeExit(t *testing.T) {
 	stop := context.AfterFunc(ctx, func() { _ = reader.CloseWithError(ctx.Err()) })
 	defer stop()
 	req := models.RunRequest{
-		Sandbox: models.CreateSandboxRequest{Image: "alpine"},
+		Sandbox: models.SandboxOptions{Image: "alpine"},
 		Exec:    models.ExecCommandRequest{Command: "test"},
 	}
 	c := servingClient(t, func(w http.ResponseWriter, r *http.Request) {
@@ -210,13 +210,13 @@ func TestTerminalRejectsInvalidStartAndHandshake(t *testing.T) {
 		assert.Equal(t, "/v1/sandboxes/sb-1/terminal", r.URL.Path)
 		http.NotFound(w, r)
 	})
-	start := func(sandbox *models.CreateSandboxRequest) error {
+	start := func(sandbox *models.SandboxOptions) error {
 		_, err := c.Terminal(t.Context(), "sb-1", models.TerminalRequest{Sandbox: sandbox}, nil, io.Discard, io.Discard, nil)
 		return err
 	}
 	var unsupported *json.UnsupportedValueError
-	require.ErrorAs(t, start(&models.CreateSandboxRequest{Resources: &models.ResourceLimits{CPUs: math.NaN()}}), &unsupported)
-	require.ErrorContains(t, start(&models.CreateSandboxRequest{Image: strings.Repeat("x", models.MaxRequestBytes)}), "exceeds 1 MiB")
+	require.ErrorAs(t, start(&models.SandboxOptions{Resources: &models.ResourceLimits{CPUs: math.NaN()}}), &unsupported)
+	require.ErrorContains(t, start(&models.SandboxOptions{Image: strings.Repeat("x", models.MaxRequestBytes)}), "exceeds 1 MiB")
 	require.ErrorContains(t, start(nil), "404")
 }
 

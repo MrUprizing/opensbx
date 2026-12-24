@@ -95,6 +95,8 @@ Opensbx exposes tools to manage isolated local sandboxes.
 - Check system_capabilities before choosing isolation or snapshot features.
 - ` + "`sandbox_run`" + ` runs one command in a disposable sandbox and returns its exit code and bounded UTF-8 output after cleanup.
 - ` + "`sandbox_create`" + ` provisions a container. Use security.profile=restricted for offline, read-only execution with bounded /tmp, fewer privileges and a process limit. Use sandbox_get to inspect security and resources.
+- ` + "`sandbox_ensure`" + ` requires name and image. Both create and ensure return action and sandbox; read the ID from sandbox.id.
+- ` + "`sandbox_list`" + ` matches all supplied tags. ` + "`sandbox_set_tags`" + ` replaces the entire tag set; pass an empty object to clear it.
 - ` + "`command_run`" + ` waits for a foreground command in an existing sandbox and returns exit_code, stdout and stderr (8 MiB combined).
 - ` + "`command_exec`" + ` starts a tracked command for later inspection.
 - ` + "`file_read`" + ` / ` + "`file_write`" + ` edits files in the container filesystem.

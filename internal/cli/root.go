@@ -13,6 +13,7 @@ import (
 	"opensbx/internal/client/resourceid"
 	"opensbx/internal/config"
 	"opensbx/internal/images"
+	"opensbx/internal/sandbox"
 	"opensbx/internal/terminaltext"
 
 	"github.com/spf13/cobra"
@@ -68,7 +69,7 @@ func newRoot(io streams, hooks ServerHooks, afterSeparator bool) *cobra.Command 
 	}
 	root.PersistentFlags().String("addr", addr, "Loopback API host:port (ADDR)")
 	root.PersistentFlags().Bool("json", false, "Structured management output")
-	root.PersistentFlags().BoolP("quiet", "q", false, "IDs only: create, clone, sandbox list, snapshot create/ls or detached exec")
+	root.PersistentFlags().BoolP("quiet", "q", false, "IDs only: create, clone, sandbox ensure/list, snapshot create/ls or detached exec")
 	root.CompletionOptions.DisableDefaultCmd = true
 	root.AddGroup(&cobra.Group{ID: "common", Title: "Common commands:"}, &cobra.Group{ID: "resources", Title: "Resource groups:"}, &cobra.Group{ID: "daemon", Title: "Daemon commands:"}, &cobra.Group{ID: "other", Title: "Other commands:"})
 	root.SetHelpCommandGroupID("other")
@@ -172,6 +173,9 @@ func newLeaf(spec commandSpec, name string, io streams, afterSeparator bool) *co
 	if spec.name == "clone" {
 		cmd.Long = spec.description + inheritance
 	}
+	if spec.name == "ensure" {
+		cmd.Long = spec.description + " The image and effective security policy must match on reuse. Tags, ports, CPUs, memory, TTL and environment variables apply only on creation. Images must already be local."
+	}
 	if spec.group == "snapshot" {
 		switch spec.name {
 		case "ls":
@@ -204,12 +208,23 @@ func newLeaf(spec commandSpec, name string, io streams, afterSeparator bool) *co
 			program = args[dash:]
 			args = args[:dash]
 		}
-		if cmd.Flags().Changed("name") {
+		if spec.group == "snapshot" && cmd.Flags().Changed("name") {
 			if err := resourceid.ValidateSnapshot(o.snapshotName); err != nil {
 				return err
 			}
 		}
 		if spec.createsSandbox() {
+			if spec.name == "ensure" {
+				o.name = args[0]
+				if strings.TrimSpace(o.image) == "" {
+					return errors.New("--image requires a nonempty image")
+				}
+			}
+			if spec.name == "ensure" || cmd.Flags().Changed("name") {
+				if err := sandbox.ValidateName(o.name); err != nil {
+					return err
+				}
+			}
 			if cmd.Flags().Changed("snapshot") {
 				if err := resourceid.ValidateSnapshot(o.snapshot); err != nil {
 					return err
@@ -223,7 +238,9 @@ func newLeaf(spec commandSpec, name string, io streams, afterSeparator bool) *co
 				if o.snapshot != "" && spec.name == "run" {
 					return errors.New("run requires an image; use create to restore a snapshot template")
 				}
-				args = []string{image}
+				o.image = image
+			} else if spec.acceptsImage() && o.snapshot == "" {
+				o.image = args[0]
 			}
 			if err := o.isolationFlags(cmd); err != nil {
 				return err
@@ -250,6 +267,10 @@ func leafExample(spec commandSpec, name string) string {
 		return "  opensbx " + path + " node:22 --port 3000 --ttl 15m --memory 1GiB --cpus 2\n  opensbx " + path + " --snapshot base --port 3000"
 	case "clone":
 		return "  opensbx " + path + " TARGET --ttl 15m --memory 1GiB"
+	case "ensure":
+		return "  opensbx " + path + " dev --image node:22 --tag project=web --start"
+	case "tags":
+		return "  opensbx " + path + " dev\n  opensbx " + path + " dev --set project=web --set env=test\n  opensbx " + path + " dev --clear"
 	case "exec":
 		return "  opensbx " + path + " TARGET -- node --version\n  opensbx " + path + " TARGET --detach --quiet -- node server.js\n  opensbx " + path + " -it TARGET -- sh"
 	case "run":

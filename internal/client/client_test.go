@@ -218,17 +218,17 @@ func TestOrdinaryMutationCanReceiveSuccessfulHeadersAfterTenSeconds(t *testing.T
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		time.Sleep(10*time.Second + 250*time.Millisecond)
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, `{"id":"sbx-1"}`)
+		_, _ = io.WriteString(w, `{"action":"created","sandbox":{"id":"sbx-1"}}`)
 	}))
 	defer server.Close()
 	c := localClient(t, server, "")
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	var result map[string]any
-	if err := c.Request(ctx, http.MethodPost, "/v1/sandboxes", map[string]string{"image": "node:22"}, &result); err != nil {
+	result, err := c.CreateSandbox(ctx, models.CreateSandboxRequest{SandboxOptions: models.SandboxOptions{Image: "node:22"}})
+	if err != nil {
 		t.Fatalf("successful mutation response after 10 seconds was rejected: %v", err)
 	}
-	if result["id"] != "sbx-1" {
+	if result.ID != "sbx-1" {
 		t.Fatalf("mutation result = %#v", result)
 	}
 }

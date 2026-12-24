@@ -134,6 +134,24 @@ func testRequest() runtimeio.CreateSandboxRequest {
 	return runtimeio.CreateSandboxRequest{Image: "image-ref", Security: sandbox.SecurityPolicy{Version: 1, Profile: "compatible", Network: "default"}, Ports: []string{"80/tcp"}}
 }
 
+func TestNamedMachineReservesPublicIdentityBeforeBoot(t *testing.T) {
+	c, v := testClient(t)
+	req := testRequest()
+	req.Name, req.Tags = "frontend", map[string]string{"project": "demo"}
+	created, err := c.Create(sandbox.WithCreationID(t.Context(), "sbx-one"), req)
+	require.NoError(t, err)
+	require.NotEqual(t, req.Name, created.ID)
+	require.Equal(t, req.Name, created.Name)
+	_, err = c.Create(sandbox.WithCreationID(t.Context(), "sbx-two"), req)
+	require.ErrorIs(t, err, sandbox.ErrConflict)
+	require.Equal(t, 1, v.starts)
+	row, err := c.repo.PublicView().NamedOwner(kind, req.Name)
+	require.NoError(t, err)
+	require.Equal(t, "sbx-one", row.ID)
+	require.Equal(t, req.Tags, row.Tags)
+	require.NoError(t, c.Remove(t.Context(), created.ID))
+}
+
 func TestPersistentLifecycleAndRouting(t *testing.T) {
 	c, v := testClient(t)
 	ctx := sandbox.WithCreationID(t.Context(), "sbx-demo")

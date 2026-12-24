@@ -111,7 +111,8 @@ func serveCLIResponse(w http.ResponseWriter, r *http.Request) {
 	case r.URL.Path == "/v1/sandboxes" && r.Method == http.MethodGet:
 		_, _ = io.WriteString(w, `{"sandboxes":[{"id":"sbx-123","name":"demo","image":"node:22","status":"running"}]}`)
 	case r.URL.Path == "/v1/sandboxes" && r.Method == http.MethodPost:
-		_, _ = io.WriteString(w, `{"id":"sbx-123","name":"demo"}`)
+		w.WriteHeader(http.StatusCreated)
+		_, _ = io.WriteString(w, `{"action":"created","sandbox":{"id":"sbx-123","name":"demo","image":"node:22","state":"running","ports":[],"url":"","tags":{}}}`)
 	case r.URL.Path == "/v1/sandboxes/sbx-123" && r.Method == http.MethodDelete:
 		w.WriteHeader(http.StatusNoContent)
 	case r.URL.Path == "/v1/sandboxes/sbx-123" && r.Method == http.MethodGet:
@@ -164,12 +165,13 @@ func TestCreatePayloadIncludesRepeatedOptionsAndValidatedLimits(t *testing.T) {
 	})
 	defer server.Close()
 	var out, stderr bytes.Buffer
-	args := []string{"create", "--addr", addr, "--port", "3000", "node:22", "-p", "8080/udp", "--ttl", "90s", "--memory", "1GiB", "--cpus", "1.5", "-e", "A=first,second", "--env", "A=last,comma", "-e", "B="}
+	args := []string{"create", "--addr", addr, "--port", "3000", "node:22", "-p", "8080/udp", "--ttl", "90s", "--memory", "1GiB", "--cpus", "1.5", "-e", "A=first,second", "--env", "A=last,comma", "-e", "B=", "--name", "demo", "--tag", "project=web", "--tag", "note=a,b=c"}
 	err := Run(context.Background(), args, strings.NewReader(""), &out, &stderr)
 	if err != nil {
 		t.Fatalf("Run args=%q: %v; stderr=%s", args, err, stderr.String())
 	}
-	if got["image"] != "node:22" || got["timeout"] != float64(90) {
+	if got["image"] != "node:22" || got["timeout"] != float64(90) || got["name"] != "demo" ||
+		!equalJSON(t, got["tags"], map[string]string{"project": "web", "note": "a,b=c"}) {
 		t.Fatalf("create body = %#v", got)
 	}
 	ports, _ := got["ports"].([]any)

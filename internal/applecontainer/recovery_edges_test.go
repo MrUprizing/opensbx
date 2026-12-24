@@ -149,7 +149,7 @@ func TestFailedCreationWaitsForExplicitRecovery(t *testing.T) {
 	c, repo, _ := lifecycleFixture(t, expectCLI(t,
 		inventoryStep(listJSON(fixtureID, "running", "[]")), cliStep{argv: "delete --force " + fixtureID}))
 	row := fixtureOwner()
-	op := database.Operation{ID: "container:" + fixtureID, Kind: "create", PublicID: row.ID,
+	op := database.Operation{ID: "container:" + fixtureID, Kind: "create", PublicID: row.ID, PublicName: row.Name,
 		NativeID: fixtureID, Token: fixtureID, RuntimeKind: "container"}
 	require.NoError(t, repo.BeginCreate(op))
 	require.NoError(t, repo.CommitCreation(op, row, true))

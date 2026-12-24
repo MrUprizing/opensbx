@@ -32,17 +32,18 @@ func (s commandSpec) acceptsImage() bool {
 }
 
 func (s commandSpec) createsSandbox() bool {
-	return s.acceptsImage() || s.name == "clone"
+	return s.acceptsImage() || s.name == "clone" || s.name == "ensure"
 }
 
 func (s commandSpec) supportsQuiet() bool {
-	return s.name == "create" || s.name == "clone" || s.name == "exec" ||
+	return s.name == "create" || s.name == "clone" || s.name == "ensure" || s.name == "exec" ||
 		s.group == "sandbox" && s.name == "list" || s.group == "snapshot" && s.name == "ls"
 }
 
 var commands = []commandSpec{
 	{"sandbox", "run", "run", "IMAGE [options] -- PROGRAM ARGS...", "Run once in an ephemeral sandbox and remove it on exit.", 1, 1},
 	{"sandbox", "create", "create", "IMAGE | --snapshot NAME | --template PATH", "Create a sandbox from a local image or snapshot.", 0, 1},
+	{"sandbox", "ensure", "", "NAME --image IMAGE [--start]", "Create a named sandbox or reuse a matching one.", 1, 1},
 	{"sandbox", "clone", "clone", "TARGET", "Create a sandbox from a stopped sandbox.", 1, 1},
 	{"snapshot", "create", "", "TARGET [--name NAME]", "Save a stopped sandbox's filesystem as a snapshot.", 1, 1},
 	{"snapshot", "ls", "", "", "List snapshots.", 0, 0},
@@ -50,6 +51,7 @@ var commands = []commandSpec{
 	{"snapshot", "rm", "", "SNAPSHOT", "Remove a snapshot by exact name or ID.", 1, 1},
 	{"sandbox", "list", "ls", "", "List owned sandboxes.", 0, 0},
 	{"sandbox", "inspect", "inspect", "TARGET", "Inspect by exact name, full ID or unique ID prefix.", 1, 1},
+	{"sandbox", "tags", "", "TARGET [--set KEY=VALUE ... | --clear]", "View, replace or clear all tags on a sandbox.", 1, 1},
 	{"command", "exec", "exec", "TARGET [options] -- PROGRAM ARGS...", "Run in the foreground, or return immediately with --detach.", 1, 1},
 	{"command", "logs", "logs", "TARGET COMMAND_ID [--follow]", "Read retained command logs; snapshot by default.", 2, 2},
 	{"sandbox", "remove", "rm", "TARGET", "Remove an owned sandbox regardless of state.", 1, 1},
@@ -83,7 +85,7 @@ func (e *ExitError) Error() string { return fmt.Sprintf("exit status %d", e.Code
 // shortcuts and grouped Cobra leaves call this same operation.
 func runOperation(ctx context.Context, spec commandSpec, pos, program []string, o *options, in io.Reader, out, stderr io.Writer) error {
 	if o.quiet && !spec.supportsQuiet() {
-		return errors.New("--quiet is supported only for create, clone, sandbox list, snapshot create/ls and detached exec")
+		return errors.New("--quiet is supported only for create, clone, sandbox ensure/list, snapshot create/ls and detached exec")
 	}
 	if o.json && o.quiet {
 		return errors.New("--json and --quiet are incompatible")
@@ -130,6 +132,13 @@ func runOperation(ctx context.Context, spec commandSpec, pos, program []string, 
 	env, err := environment(o.env)
 	if err != nil {
 		return err
+	}
+	tags, err := sandbox.ParseTags(o.tags)
+	if err != nil {
+		return err
+	}
+	if o.clearTags {
+		tags = map[string]string{}
 	}
 	for _, port := range o.ports {
 		number, proto, hasProtocol := strings.Cut(port, "/")
@@ -182,7 +191,7 @@ func runOperation(ctx context.Context, spec commandSpec, pos, program []string, 
 			security = &o.security
 		}
 		if spec.name == "clone" || o.snapshot != "" {
-			req := models.RestoreRequest{Ports: o.ports, Timeout: ttl, Resources: resources, Env: o.env, Security: security}
+			req := models.RestoreRequest{Name: o.name, Tags: tags, Ports: o.ports, Timeout: ttl, Resources: resources, Env: o.env, Security: security}
 			var value models.CreateSandboxResponse
 			if o.snapshot != "" {
 				value, err = c.RestoreSnapshot(ctx, o.snapshot, req)
@@ -198,37 +207,29 @@ func runOperation(ctx context.Context, spec commandSpec, pos, program []string, 
 			}
 			return created(out, value.ID, value, o)
 		}
-		req := models.CreateSandboxRequest{Image: pos[0], Ports: o.ports, Timeout: ttl, Resources: resources, Env: o.env, Security: security}
-		if spec.name == "run" {
+		req := models.SandboxOptions{Image: o.image, Ports: o.ports, Timeout: ttl, Resources: resources, Env: o.env, Security: security}
+		var value models.CreateSandboxResponse
+		switch spec.name {
+		case "run":
 			exec := models.ExecCommandRequest{Command: program[0], Args: program[1:], Cwd: o.cwd}
 			if o.interactive || o.tty {
 				return terminal(ctx, c, "", &req, exec, o, in, out, stderr)
 			}
 			return runOnce(ctx, c, models.RunRequest{Sandbox: req, Exec: exec}, o.json, out, stderr)
+		case "ensure":
+			value, err = c.EnsureSandbox(ctx, models.EnsureSandboxRequest{SandboxOptions: req, Name: o.name, Tags: tags, Start: o.start})
+		default:
+			value, err = c.CreateSandbox(ctx, models.CreateSandboxRequest{SandboxOptions: req, Name: o.name, Tags: tags})
 		}
-		path := client.Path("sandboxes")
-		if req.HasSecurityOptions() {
-			path += "/secure"
-		}
-		var value models.CreateSandboxResponse
-		if err := c.Request(ctx, "POST", path, req, &value); err != nil {
+		if err != nil {
 			return err
-		}
-		if value.ID == "" {
-			return errors.New("create response is missing sandbox ID")
 		}
 		return created(out, value.ID, value, o)
 	}
 	if spec.group == "sandbox" && spec.name == "list" {
-		var value struct {
-			Sandboxes []models.SandboxSummary `json:"sandboxes"`
-		}
-		path := client.Path("sandboxes")
 		display := !o.json && !o.quiet && terminaltext.IsTTY(out)
-		if display {
-			path += "?display=true"
-		}
-		if err := c.Request(ctx, "GET", path, nil, &value); err != nil {
+		value, err := c.ListSandboxes(ctx, o.tags, display)
+		if err != nil {
 			return err
 		}
 		if display {
@@ -253,6 +254,22 @@ func runOperation(ctx context.Context, spec commandSpec, pos, program []string, 
 	id, err := c.Resolve(ctx, pos[0])
 	if err != nil {
 		return err
+	}
+	if spec.name == "tags" {
+		var result models.SandboxTags
+		if tags == nil {
+			result, err = c.SandboxTags(ctx, id)
+		} else {
+			result, err = c.ReplaceSandboxTags(ctx, id, tags)
+		}
+		if err != nil {
+			return err
+		}
+		if len(result.Tags) == 0 && !o.json {
+			_, err = fmt.Fprintln(out, "tags: {}")
+			return err
+		}
+		return output(out, result, o.json)
 	}
 	base := client.Path("sandboxes", id)
 	if o.interactive || o.tty {

@@ -188,13 +188,17 @@ func (p *warmManager) take(ctx context.Context, key sandbox.WarmImage, opts sand
 	g.lastUsed = time.Now().UTC()
 	p.mu.Unlock()
 
-	err := p.runtime.ClaimWarm(ctx, item.ID, key, opts.Resources.WithDefaults(), ephemeral, opts.Timeout)
+	err := p.runtime.ClaimWarm(ctx, item.ID, key, opts, ephemeral)
 	g.signal()
 	if err != nil {
 		p.discard(item.ID)
 		return sandbox.Created{}, false
 	}
 	p.remember(key)
+	if opts.Name != "" {
+		item.Name = opts.Name
+	}
+	item.Tags = opts.Tags
 	return item, true
 }
 

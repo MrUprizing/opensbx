@@ -184,7 +184,10 @@ func TestIntegration_FullLifecycle(t *testing.T) {
 	ensureTestImage(t, r, testImage)
 
 	// 1. Create a sandbox using a lightweight image.
+	tags := map[string]string{"stage": "integration", "owner": "tests"}
 	w := do(r, "POST", "/v1/sandboxes", map[string]any{
+		"name":    "lifecycle",
+		"tags":    tags,
 		"image":   testImage,
 		"timeout": integrationLifecycleTimeoutSeconds,
 	})
@@ -199,6 +202,9 @@ func TestIntegration_FullLifecycle(t *testing.T) {
 	defer func() {
 		do(r, "DELETE", "/v1/sandboxes/"+id, nil)
 	}()
+	require.Equal(t, "created", created.Action)
+	require.Equal(t, "lifecycle", created.Name)
+	require.Equal(t, tags, created.Tags)
 
 	// 2. List sandboxes — our container should be there.
 	w = do(r, "GET", "/v1/sandboxes", nil)
@@ -214,6 +220,8 @@ func TestIntegration_FullLifecycle(t *testing.T) {
 	assert.Equal(t, id, detail.ID)
 	assert.True(t, detail.Running)
 	assert.NotNil(t, detail.ExpiresAt, "sandbox should have an expiration time")
+	require.Equal(t, created.Name, detail.Name)
+	require.Equal(t, tags, detail.Tags)
 
 	// 4. Execute a command (async).
 	w = do(r, "POST", "/v1/sandboxes/"+id+"/cmd", map[string]any{
@@ -334,6 +342,24 @@ func TestIntegration_FullLifecycle(t *testing.T) {
 	w = do(r, "POST", "/v1/sandboxes/"+id+"/pause", nil)
 	assert.Equal(t, http.StatusOK, w.Code)
 	assert.Contains(t, w.Body.String(), "paused")
+
+	// An explicit start applies only to a stopped sandbox. A paused owner
+	// keeps the same deadline and tags, even if the caller supplies new ones.
+	w = do(r, "POST", "/v1/sandboxes/ensure", map[string]any{
+		"name": created.Name, "image": testImage, "start": true,
+		"timeout": 10, "tags": map[string]string{"stage": "changed"},
+	})
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	var paused models.CreateSandboxResponse
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &paused))
+	require.Equal(t, id, paused.ID)
+	require.Equal(t, "paused", paused.State)
+	require.Equal(t, "reused", paused.Action)
+	require.Equal(t, tags, paused.Tags)
+	w = do(r, "GET", "/v1/sandboxes/"+id, nil)
+	var after models.SandboxDetail
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &after))
+	require.Equal(t, detail.ExpiresAt, after.ExpiresAt)
 
 	// 14. Resume the sandbox.
 	w = do(r, "POST", "/v1/sandboxes/"+id+"/resume", nil)

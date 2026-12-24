@@ -12,13 +12,13 @@ import (
 	"opensbx/models"
 )
 
-func TestConstrainedCreateNeverFallsBackToLegacyRoute(t *testing.T) {
+func TestConstrainedCreateSendsSecurityOnce(t *testing.T) {
 	var requests atomic.Int32
 	var got models.CreateSandboxRequest
 	srv, addr := cliFixture(t, func(w http.ResponseWriter, r *http.Request) {
 		requests.Add(1)
-		if r.URL.Path != "/v1/sandboxes/secure" {
-			t.Errorf("unsafe create path %s", r.URL.Path)
+		if r.Method != http.MethodPost || r.RequestURI != "/v1/sandboxes" {
+			t.Errorf("unexpected create request %s %s", r.Method, r.RequestURI)
 		}
 		if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
 			t.Error(err)

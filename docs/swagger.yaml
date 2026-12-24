@@ -9,6 +9,15 @@ definitions:
         example: image is required
         type: string
     type: object
+  internal_api.sandboxList:
+    properties:
+      message:
+        type: string
+      sandboxes:
+        items:
+          $ref: '#/definitions/models.SandboxSummary'
+        type: array
+    type: object
   models.CapabilitiesResponse:
     properties:
       availability:
@@ -129,6 +138,10 @@ definitions:
       image:
         example: node:24
         type: string
+      name:
+        description: Optional lowercase DNS label outside the sbx- namespace.
+        example: dev-box
+        type: string
       ports:
         description: container ports to expose, e.g. ["3000", "8080/tcp"]. First port
           is the default for proxy routing.
@@ -144,6 +157,11 @@ definitions:
         description: 'Defaults: 1 GiB RAM, 1 vCPU and profile-specific limits.'
       security:
         $ref: '#/definitions/models.SecurityOptions'
+      tags:
+        additionalProperties:
+          type: string
+        description: Up to 32 key/value pairs.
+        type: object
       timeout:
         description: seconds until auto-stop, 0 = default (900s)
         example: 900
@@ -153,24 +171,87 @@ definitions:
     type: object
   models.CreateSandboxResponse:
     properties:
+      action:
+        enum:
+        - created
+        - reused
+        - started
+        type: string
+      sandbox:
+        $ref: '#/definitions/models.CreatedSandbox'
+    type: object
+  models.CreateSnapshotRequest:
+    properties:
+      name:
+        type: string
+    type: object
+  models.CreatedSandbox:
+    properties:
       id:
         type: string
+      image:
+        type: string
       name:
-        description: auto-generated name (e.g. "eager-turing")
         type: string
       ports:
         description: exposed container ports, e.g. ["3000/tcp", "8080/tcp"]
         items:
           type: string
         type: array
+      state:
+        type: string
+      tags:
+        additionalProperties:
+          type: string
+        type: object
       url:
         description: proxy URL, e.g. "http://eager-turing.localhost"
         type: string
     type: object
-  models.CreateSnapshotRequest:
+  models.EnsureSandboxRequest:
     properties:
-      name:
+      env:
+        description: extra environment variables (e.g. ["KEY=VALUE"])
+        items:
+          type: string
+        type: array
+      image:
+        example: node:24
         type: string
+      name:
+        description: Lowercase DNS label outside the sbx- namespace.
+        example: dev-box
+        type: string
+      ports:
+        description: container ports to expose, e.g. ["3000", "8080/tcp"]. First port
+          is the default for proxy routing.
+        example:
+        - "3000"
+        - "8080"
+        items:
+          type: string
+        type: array
+      resources:
+        allOf:
+        - $ref: '#/definitions/models.ResourceLimits'
+        description: 'Defaults: 1 GiB RAM, 1 vCPU and profile-specific limits.'
+      security:
+        $ref: '#/definitions/models.SecurityOptions'
+      start:
+        description: Start a matching stopped sandbox.
+        type: boolean
+      tags:
+        additionalProperties:
+          type: string
+        description: Up to 32 key/value pairs, applied only on creation.
+        type: object
+      timeout:
+        description: seconds until auto-stop, 0 = default (900s)
+        example: 900
+        type: integer
+    required:
+    - image
+    - name
     type: object
   models.ExecCommandRequest:
     properties:
@@ -336,6 +417,9 @@ definitions:
         items:
           type: string
         type: array
+      name:
+        description: Optional name for the new sandbox.
+        type: string
       ports:
         items:
           type: string
@@ -344,6 +428,11 @@ definitions:
         $ref: '#/definitions/models.ResourceLimits'
       security:
         $ref: '#/definitions/models.SecurityOptions'
+      tags:
+        additionalProperties:
+          type: string
+        description: Tags for the new sandbox.
+        type: object
       timeout:
         type: integer
     type: object
@@ -365,7 +454,7 @@ definitions:
       exec:
         $ref: '#/definitions/models.ExecCommandRequest'
       sandbox:
-        $ref: '#/definitions/models.CreateSandboxRequest'
+        $ref: '#/definitions/models.SandboxOptions'
     type: object
   models.SandboxDetail:
     properties:
@@ -393,6 +482,10 @@ definitions:
         type: string
       status:
         type: string
+      tags:
+        additionalProperties:
+          type: string
+        type: object
       url:
         type: string
     type: object
@@ -407,6 +500,38 @@ definitions:
         description: map of guest port -> loopback host port
         type: object
     type: object
+  models.SandboxOptions:
+    properties:
+      env:
+        description: extra environment variables (e.g. ["KEY=VALUE"])
+        items:
+          type: string
+        type: array
+      image:
+        example: node:24
+        type: string
+      ports:
+        description: container ports to expose, e.g. ["3000", "8080/tcp"]. First port
+          is the default for proxy routing.
+        example:
+        - "3000"
+        - "8080"
+        items:
+          type: string
+        type: array
+      resources:
+        allOf:
+        - $ref: '#/definitions/models.ResourceLimits'
+        description: 'Defaults: 1 GiB RAM, 1 vCPU and profile-specific limits.'
+      security:
+        $ref: '#/definitions/models.SecurityOptions'
+      timeout:
+        description: seconds until auto-stop, 0 = default (900s)
+        example: 900
+        type: integer
+    required:
+    - image
+    type: object
   models.SandboxStats:
     properties:
       cpu_percent:
@@ -419,6 +544,42 @@ definitions:
       pids:
         description: number of running processes
         type: integer
+    type: object
+  models.SandboxSummary:
+    properties:
+      expires_at:
+        type: string
+      id:
+        type: string
+      image:
+        type: string
+      image_ref:
+        type: string
+      name:
+        type: string
+      ports:
+        items:
+          type: string
+        type: array
+      state:
+        type: string
+      status:
+        type: string
+      tags:
+        additionalProperties:
+          type: string
+        type: object
+      url:
+        type: string
+    type: object
+  models.SandboxTags:
+    properties:
+      tags:
+        additionalProperties:
+          type: string
+        type: object
+    required:
+    - tags
     type: object
   models.SecurityOptions:
     properties:
@@ -688,7 +849,7 @@ paths:
       consumes:
       - application/json
       description: Streams NDJSON stdout/stderr (base64 data), followed by exit after
-        cleanup or error.
+        cleanup or error. Ephemeral sandboxes reject name and tags.
       parameters:
       - description: Sandbox creation options and guest command
         in: body
@@ -726,8 +887,8 @@ paths:
       - commands
   /runs/terminal:
     get:
-      description: Same terminal protocol, with a sandbox creation object in the first
-        text message. Cleanup precedes exit.
+      description: Same terminal protocol, with sandbox creation options excluding
+        name and tags in the first text message. Cleanup precedes exit.
       responses:
         "101":
           description: Switching Protocols
@@ -746,14 +907,24 @@ paths:
         in: query
         name: display
         type: boolean
+      - collectionFormat: multi
+        description: KEY=VALUE filter. Repeat to match all tags; keys must be unique.
+        in: query
+        items:
+          type: string
+        name: tag
+        type: array
       produces:
       - application/json
       responses:
         "200":
           description: List of sandboxes
           schema:
-            additionalProperties: true
-            type: object
+            $ref: '#/definitions/internal_api.sandboxList'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/internal_api.ErrorResponse'
         "500":
           description: Internal Server Error
           schema:
@@ -766,8 +937,8 @@ paths:
     post:
       consumes:
       - application/json
-      description: Create from a prepared local OCI image. Use /sandboxes/secure with
-        an explicit policy to reject older servers without security support.
+      description: Create from a prepared local OCI image, with optional name, tags
+        and isolation controls.
       parameters:
       - description: Sandbox configuration
         in: body
@@ -788,6 +959,10 @@ paths:
             $ref: '#/definitions/internal_api.ErrorResponse'
         "408":
           description: Request Timeout
+          schema:
+            $ref: '#/definitions/internal_api.ErrorResponse'
+        "409":
+          description: Conflict
           schema:
             $ref: '#/definitions/internal_api.ErrorResponse'
         "413":
@@ -829,8 +1004,8 @@ paths:
       tags:
       - sandboxes
     get:
-      description: Returns detailed info about the sandbox including ports, resources,
-        and expiration.
+      description: Returns detailed info about the sandbox including tags, ports,
+        resources, and expiration.
       parameters:
       - description: Sandbox ID
         in: path
@@ -1721,6 +1896,59 @@ paths:
       summary: Stop a sandbox
       tags:
       - sandboxes
+  /sandboxes/{id}/tags:
+    put:
+      consumes:
+      - application/json
+      description: Send {"tags":{}} to clear the tag set.
+      parameters:
+      - description: Sandbox ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: Complete tag set
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/models.SandboxTags'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/models.SandboxTags'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/internal_api.ErrorResponse'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/internal_api.ErrorResponse'
+        "408":
+          description: Request Timeout
+          schema:
+            $ref: '#/definitions/internal_api.ErrorResponse'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/internal_api.ErrorResponse'
+        "413":
+          description: Request Entity Too Large
+          schema:
+            $ref: '#/definitions/internal_api.ErrorResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/internal_api.ErrorResponse'
+      security:
+      - ApiKeyAuth: []
+      summary: Replace all sandbox tags
+      tags:
+      - sandboxes
   /sandboxes/{id}/terminal:
     get:
       description: 'First text message: TerminalRequest. Binary stdin; binary output
@@ -1742,22 +1970,27 @@ paths:
       summary: Open a foreground session over WebSocket
       tags:
       - commands
-  /sandboxes/secure:
+  /sandboxes/ensure:
     post:
       consumes:
       - application/json
-      description: Create from a prepared local OCI image. Use /sandboxes/secure with
-        an explicit policy to reject older servers without security support.
+      description: Requires name and image. Creates a missing sandbox, reuses a match
+        or starts a stopped match when start is true. Existing tags are preserved.
+        Image or isolation mismatches return 409.
       parameters:
-      - description: Sandbox configuration
+      - description: Named sandbox configuration
         in: body
         name: body
         required: true
         schema:
-          $ref: '#/definitions/models.CreateSandboxRequest'
+          $ref: '#/definitions/models.EnsureSandboxRequest'
       produces:
       - application/json
       responses:
+        "200":
+          description: Reused or started
+          schema:
+            $ref: '#/definitions/models.CreateSandboxResponse'
         "201":
           description: Created
           schema:
@@ -1766,8 +1999,16 @@ paths:
           description: Bad Request
           schema:
             $ref: '#/definitions/internal_api.ErrorResponse'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/internal_api.ErrorResponse'
         "408":
           description: Request Timeout
+          schema:
+            $ref: '#/definitions/internal_api.ErrorResponse'
+        "409":
+          description: Conflict
           schema:
             $ref: '#/definitions/internal_api.ErrorResponse'
         "413":
@@ -1780,7 +2021,7 @@ paths:
             $ref: '#/definitions/internal_api.ErrorResponse'
       security:
       - ApiKeyAuth: []
-      summary: Create a sandbox
+      summary: Ensure a named sandbox exists
       tags:
       - sandboxes
   /snapshots:

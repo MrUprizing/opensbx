@@ -22,6 +22,10 @@ func TestRunValidationBeforeStreaming(t *testing.T) {
 		`{"sandbox":{"image":"local"},"exec":{"command":"demo","unknown":true}}`,
 		validRun + ` {}`,
 		`{"sandbox":{"image":"local","ports":["bad"]},"exec":{"command":"demo"}}`,
+		`{"sandbox":{"image":"local","name":"demo"},"exec":{"command":"demo"}}`,
+		`{"sandbox":{"image":"local","tags":{"key":"value"}},"exec":{"command":"demo"}}`,
+		`{"sandbox":{"image":"local","name":""},"exec":{"command":"demo"}}`,
+		`{"sandbox":{"image":"local","tags":null},"exec":{"command":"demo"}}`,
 	} {
 		w := r.request("POST", "/runs", body)
 		requireAPIError(t, w, 400, "BAD_REQUEST")
@@ -36,12 +40,12 @@ func TestSessionRequiresCommandAndExactlyOneTarget(t *testing.T) {
 	f := facade{app: directApp{}}
 	for _, tc := range []struct {
 		id, command string
-		create      *models.CreateSandboxRequest
+		create      *models.SandboxOptions
 	}{
 		{"sb", "", nil},
 		{"", "demo", nil},
-		{"sb", "demo", &models.CreateSandboxRequest{Image: "local"}},
-		{"", "demo", &models.CreateSandboxRequest{}},
+		{"sb", "demo", &models.SandboxOptions{Image: "local"}},
+		{"", "demo", &models.SandboxOptions{}},
 	} {
 		_, err := f.executeSession(t.Context(), tc.id, models.ExecCommandRequest{Command: tc.command}, tc.create, sandbox.Session{})
 		require.ErrorIs(t, err, sandbox.ErrInvalidInput)

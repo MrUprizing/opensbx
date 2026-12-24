@@ -243,10 +243,18 @@ All adapters use `runtimeio.Lifecycle`. A mutation takes shared admission and
 then a cancelable lock for its native ID. The key stays registered until its
 last owner or waiter leaves. Commands hold it through registration, not guest
 execution or log streaming. An accepted creation holds admission before the
-native ID is known and binds the key before publishing ownership. Docker also
-reserves generated names until the create returns. A pending creation remains
-protected by its durable intent between native creation and service adoption.
+native ID is known and binds the key before publishing ownership.
 Private image references have their own keyed locks.
+
+The service serializes explicit `create` and `ensure` requests by name before
+resolving each caller's local image. SQLite reserves the public name in the
+runtime-scoped create intent before any native creation. The intent survives
+until provenance adoption or confirmed cleanup. Docker's recovery name and
+ownership token remain independent of the public name. A unique index protects
+committed owner names. A warm claim publishes the requested name and tags in the
+same transaction as the new deadline. Tags belong to the public ID and are
+removed with ownership. Name reuse checks the current owner again after native
+inspection; the proxy also rechecks ownership after resolving the host port.
 
 Startup recovery and shutdown take exclusive admission. A background attempt
 uses its sandbox key, except for lost create responses that require exclusive

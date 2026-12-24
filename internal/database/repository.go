@@ -69,12 +69,30 @@ func (r *Repository) Save(s Sandbox) error {
 			}
 		}
 	}
-	return r.db.Save(&s).Error
+	// A row loaded without tags must not erase them on a metadata save.
+	if s.Tags == nil {
+		return r.db.Save(&s).Error
+	}
+	return r.db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Save(&s).Error; err != nil {
+			return err
+		}
+		return replaceTags(tx, s.ID, s.Tags)
+	})
 }
 
 // CreateOwnership is insert-only: a newly created native resource must never
 // overwrite an existing public identity or its historical metadata.
-func (r *Repository) CreateOwnership(s Sandbox) error { return r.db.Create(&s).Error }
+func (r *Repository) CreateOwnership(s Sandbox) error {
+	return r.db.Transaction(func(tx *gorm.DB) error { return insertOwner(tx, s) })
+}
+
+func insertOwner(tx *gorm.DB, s Sandbox) error {
+	if err := tx.Create(&s).Error; err != nil {
+		return err
+	}
+	return insertTags(tx, s.ID, s.Tags)
+}
 
 // FindByID looks up a public ID, or a native reference in an adapter-only view.
 func (r *Repository) FindByID(id string) (*Sandbox, error) {

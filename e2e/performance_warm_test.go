@@ -34,7 +34,7 @@ func TestPrewarmPerformance(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
 		defer cancel()
 		var stdout firstOutput
-		request := models.RunRequest{Sandbox: models.CreateSandboxRequest{Image: importedImage},
+		request := models.RunRequest{Sandbox: models.SandboxOptions{Image: importedImage},
 			Exec: models.ExecCommandRequest{Command: "echo", Args: []string{"ok"}}}
 		start := time.Now()
 		code, err := c.Run(ctx, request, &stdout, io.Discard)
@@ -85,7 +85,7 @@ func TestPrewarmPerformance(t *testing.T) {
 		for range 9 {
 			var created models.CreateSandboxResponse
 			start := time.Now()
-			h.api(t, "POST", "/v1/sandboxes", models.CreateSandboxRequest{Image: importedImage}, 201, &created)
+			h.api(t, "POST", "/v1/sandboxes", models.SandboxOptions{Image: importedImage}, 201, &created)
 			create = append(create, time.Since(start))
 			require.NoError(t, h.captureOwnership())
 			require.Contains(t, h.owned, created.ID)

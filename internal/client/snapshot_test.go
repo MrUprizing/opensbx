@@ -50,7 +50,7 @@ func TestSnapshotRequests(t *testing.T) {
 		case "GET /v1/snapshots/base":
 			_, _ = io.WriteString(w, snapshot)
 		case "POST /v1/sandboxes/sb-1/clone":
-			_, _ = io.WriteString(w, `{"id":"sb-2"}`)
+			_, _ = io.WriteString(w, `{"action":"created","sandbox":{"id":"sb-2"}}`)
 		case "DELETE /v1/snapshots/snap-1":
 			_, _ = io.WriteString(w, `{}`)
 		default:
@@ -103,8 +103,8 @@ func TestRestoreNeverRetriesOrFallsBack(t *testing.T) {
 		want   string
 	}{
 		{http.StatusNotFound, `{"message":"not found"}`, "404"},
-		{http.StatusCreated, `{"id":".."}`, "outcome is uncertain"},
-		{http.StatusCreated, `{"id":`, "outcome is uncertain"},
+		{http.StatusCreated, `{"action":"created","sandbox":{"id":".."}}`, "outcome is uncertain"},
+		{http.StatusCreated, `{"action":`, "outcome is uncertain"},
 	} {
 		var calls atomic.Int32
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {

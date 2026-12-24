@@ -20,7 +20,7 @@ func (s *Service) Session(ctx context.Context, id sandbox.SandboxID, req sandbox
 // Run owns the sandbox, unlike an exec observer. Persisting that distinction
 // at creation covers even a crash between adoption and the first exec.
 func (s *Service) Run(ctx context.Context, opts sandbox.CreateOptions, req sandbox.ProcessRequest, streams sandbox.Session) (code int, result error) {
-	created, err := s.create(ctx, opts, true)
+	created, err := s.provision(ctx, opts, provisionRequest{ephemeral: true})
 	if err != nil {
 		return 0, err
 	}

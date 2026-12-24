@@ -21,7 +21,7 @@ func (h *harness) snapshots(t *testing.T) {
 	h.api(t, "GET", "/v1/capabilities", nil, 200, &caps)
 	require.True(t, caps.Availability.Snapshots)
 	var source models.CreateSandboxResponse
-	h.api(t, "POST", "/v1/sandboxes", models.CreateSandboxRequest{
+	h.api(t, "POST", "/v1/sandboxes", models.SandboxOptions{
 		Image: importedImage, Security: &models.SecurityOptions{Network: "none"},
 		Env: []string{"SNAP_SECRET=should-not-survive"}, Resources: &models.ResourceLimits{Memory: 512},
 	}, 201, &source)

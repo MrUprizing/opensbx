@@ -56,6 +56,7 @@ type Sandbox struct {
 	AttemptToken  string                  // Native ownership label for newly managed resources.
 	ExpiresAt     *time.Time              // Absolute deadline, not the next transient retry time.
 	Name          string                  `gorm:"index"`
+	Tags          map[string]string       `gorm:"-"`
 	Image         string
 	Ports         JSONMap `gorm:"type:json"` // e.g. {"3000/tcp": "32768"}
 	Port          string  // container port exposed, e.g. "3000/tcp"
@@ -67,6 +68,7 @@ type Operation struct {
 	ID          string `gorm:"primaryKey"`
 	RuntimeKind string `gorm:"index"`
 	PublicID    string `gorm:"index"`
+	PublicName  string // Reserved public name, independent of the native recovery reference.
 	NativeID    string `gorm:"index"`
 	NativeName  string
 	Token       string

@@ -43,7 +43,7 @@ func mcpError(err error) ErrorResponse {
 		return ErrorResponse{"REQUEST_TOO_LARGE", sandbox.ErrSnapshotTooLarge.Error()}
 	case errors.Is(err, sandbox.ErrSnapshotConflict):
 		return ErrorResponse{"CONFLICT", "check snapshot names and confirm the source sandbox is stopped"}
-	case errors.Is(err, sandbox.ErrAlreadyRunning), errors.Is(err, sandbox.ErrAlreadyStopped),
+	case errors.Is(err, sandbox.ErrConflict), errors.Is(err, sandbox.ErrAlreadyRunning), errors.Is(err, sandbox.ErrAlreadyStopped),
 		errors.Is(err, sandbox.ErrAlreadyPaused), errors.Is(err, sandbox.ErrNotPaused),
 		errors.Is(err, sandbox.ErrNotRunning), errors.Is(err, sandbox.ErrCommandFinished):
 		return ErrorResponse{"CONFLICT", "operation conflicts with the current resource state"}
@@ -74,6 +74,12 @@ func mcpToolMiddleware(next mcp.MethodHandler) mcp.MethodHandler {
 		}
 		if call.Params == nil {
 			return nil, &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: "missing tool parameters"}
+		}
+		switch call.Params.Name {
+		case "sandbox_create", "sandbox_ensure", "sandbox_list", "sandbox_set_tags", "snapshot_restore", "sandbox_clone":
+			if args := call.Params.Arguments; len(args) != 0 && !uniqueFields(args, validSandboxField) {
+				return mcpFailure(sandbox.ErrInvalidInput), nil
+			}
 		}
 		token := call.Params.GetProgressToken()
 		switch token.(type) {

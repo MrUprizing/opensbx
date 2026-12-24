@@ -54,7 +54,7 @@ func internalError(c *gin.Context, err error) {
 	case errors.Is(err, sandbox.ErrSnapshotNotFound):
 		notFound(c, "snapshot")
 		return
-	case errors.Is(err, sandbox.ErrSnapshotConflict):
+	case errors.Is(err, sandbox.ErrSnapshotConflict), errors.Is(err, sandbox.ErrConflict):
 		conflict(c, err.Error())
 		return
 	case errors.Is(err, sandbox.ErrSnapshotBusy):

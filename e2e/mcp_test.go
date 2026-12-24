@@ -60,6 +60,18 @@ func (h *harness) mcpWorkflow(t *testing.T) {
 		var fromCLI models.SandboxDetail
 		call("sandbox_get", map[string]any{"id": h.cliSandboxID}, &fromCLI)
 		require.Equal(t, h.cliSandboxID, fromCLI.ID, "MCP must inspect the resource created and used by CLI")
+		var ensured models.CreateSandboxResponse
+		call("sandbox_ensure", map[string]any{"name": "cli-app", "image": importedImage}, &ensured)
+		require.Equal(t, h.cliSandboxID, ensured.ID)
+		require.Equal(t, "reused", ensured.Action)
+		require.Equal(t, "cli", ensured.Tags["owner"])
+		tags := map[string]string{"owner": "mcp", "project": "app"}
+		call("sandbox_set_tags", map[string]any{"id": ensured.ID, "tags": tags}, nil)
+		require.Equal(t, tags, h.inspect(t, ensured.ID).Tags)
+		var matches struct{ Sandboxes []models.SandboxSummary }
+		call("sandbox_list", map[string]any{"tags": tags}, &matches)
+		require.Len(t, matches.Sandboxes, 1)
+		require.Equal(t, ensured.ID, matches.Sandboxes[0].ID)
 		call("sandbox_delete", map[string]any{"id": h.cliSandboxID}, nil)
 		h.api(t, "GET", "/v1/sandboxes/"+h.cliSandboxID, nil, 404, nil)
 		states, err := h.inventory()

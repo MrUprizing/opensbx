@@ -12,6 +12,7 @@ import (
 	"net"
 	"opensbx/internal/database"
 	"opensbx/internal/images"
+	"opensbx/internal/runtimeio"
 	"opensbx/internal/sandbox"
 	"opensbx/internal/snapshots"
 	"strconv"
@@ -29,6 +30,7 @@ type Service struct {
 	minimum string
 	port    string
 	routes  singleflight.Group
+	names   runtimeio.KeyLocks
 	warm    *warmManager
 }
 
@@ -46,17 +48,27 @@ func (s *Service) platform() v1.Platform {
 	return v1.Platform{OS: s.caps.Platform.OS, Architecture: s.caps.Platform.Architecture, Variant: s.caps.Platform.Variant}
 }
 func (s *Service) Create(ctx context.Context, opts sandbox.CreateOptions) (sandbox.Created, error) {
-	return s.create(ctx, opts, false)
+	return s.provision(ctx, opts, provisionRequest{})
 }
 
-func (s *Service) create(ctx context.Context, opts sandbox.CreateOptions, ephemeral bool) (sandbox.Created, error) {
-	return s.provision(ctx, opts, ephemeral, nil, "", false)
+type provisionRequest struct {
+	pinned             *sandbox.Image
+	base               string
+	ephemeral, reserve bool
+	ensure, start      bool
 }
 
-func (s *Service) provision(ctx context.Context, opts sandbox.CreateOptions, ephemeral bool, pinned *sandbox.Image, base string, reserve bool) (result sandbox.Created, err error) {
-	if !reserve && s.warm != nil {
-		s.warm.beginRequest()
-		defer s.warm.endRequest()
+func (s *Service) provision(ctx context.Context, opts sandbox.CreateOptions, req provisionRequest) (result sandbox.Created, err error) {
+	if req.ephemeral && (opts.Name != "" || opts.Tags != nil) {
+		return sandbox.Created{}, fmt.Errorf("%w: ephemeral runs cannot have a name or tags", sandbox.ErrInvalidInput)
+	}
+	if opts.Name != "" || req.ensure {
+		if err := sandbox.ValidateName(opts.Name); err != nil {
+			return sandbox.Created{}, err
+		}
+	}
+	if err := sandbox.ValidateTags(opts.Tags); err != nil {
+		return sandbox.Created{}, err
 	}
 	policy, err := resolveSecurity(opts.Security, s.minimum, len(opts.Ports), s.caps.Security)
 	if err != nil {
@@ -84,22 +96,58 @@ func (s *Service) provision(ctx context.Context, opts sandbox.CreateOptions, eph
 	if s.caps.Runtime == "firecracker" && opts.Resources.WithDefaults().MemoryMB < 128 {
 		return sandbox.Created{}, fmt.Errorf("%w: Firecracker requires at least 128 MiB of memory", sandbox.ErrInvalidInput)
 	}
+	if opts.Name != "" {
+		// One service owns one runtime. Resolve the caller's OCI reference
+		// after waiting: the tag may have changed while a creator was busy.
+		unlock, err := s.names.Acquire(ctx, opts.Name)
+		if err != nil {
+			return sandbox.Created{}, err
+		}
+		defer unlock()
+	}
 	var image sandbox.Image
-	if pinned != nil {
-		image = *pinned
+	if req.pinned != nil {
+		image = *req.pinned
 	} else {
 		image, err = s.images.ResolveImage(ctx, opts.Image, s.caps.Platform)
 		if err != nil {
 			return sandbox.Created{}, err
 		}
 	}
+	if opts.Name != "" {
+		owner, err := s.repo.WithContext(ctx).NamedOwner(s.caps.Runtime, opts.Name)
+		if err != nil {
+			return sandbox.Created{}, err
+		}
+		if owner != nil {
+			if !req.ensure {
+				return sandbox.Created{}, fmt.Errorf("%w: name already in use", sandbox.ErrConflict)
+			}
+			return s.reuse(ctx, owner, image, policy, req.start)
+		}
+	}
+	if !req.reserve && s.warm != nil {
+		s.warm.beginRequest()
+		defer s.warm.endRequest()
+	}
+	result, err = s.launch(ctx, opts, req, image, policy)
+	if err == nil {
+		result.Action = "created"
+		result.State = "running"
+		result.Image = image.RootDigest
+		result.Tags = opts.Tags
+	}
+	return result, err
+}
+
+func (s *Service) launch(ctx context.Context, opts sandbox.CreateOptions, req provisionRequest, image sandbox.Image, policy sandbox.SecurityPolicy) (result sandbox.Created, err error) {
 	// Only ordinary creations participate. A fill uses the same verified
 	// provisioning path, but cannot recursively consume or train the reserve.
-	eligible := pinned == nil && s.warm != nil && s.warm.eligible(opts, policy)
+	eligible := req.pinned == nil && s.warm != nil && s.warm.eligible(opts, policy)
 	checkFilesystem := policy.ReadOnly || policy.StorageMiB > 0
 	// Docker creates anonymous volumes at startup. Never allocate those for
 	// speculative work: removing the container alone can leave volumes behind.
-	if checkFilesystem || s.caps.Runtime == "docker" && (reserve || eligible && s.warm.auto) {
+	if checkFilesystem || s.caps.Runtime == "docker" && (req.reserve || eligible && s.warm.auto) {
 		cfg, err := image.Content.ConfigFile()
 		if err != nil {
 			return sandbox.Created{}, err
@@ -108,7 +156,7 @@ func (s *Service) provision(ctx context.Context, opts sandbox.CreateOptions, eph
 			if checkFilesystem {
 				return sandbox.Created{}, fmt.Errorf("%w: image volumes conflict with root filesystem policy", sandbox.ErrInvalidInput)
 			}
-			if reserve {
+			if req.reserve {
 				return sandbox.Created{}, fmt.Errorf("%w: cannot prewarm Docker images declaring volumes", sandbox.ErrInvalidInput)
 			}
 			eligible = false
@@ -121,7 +169,7 @@ func (s *Service) provision(ctx context.Context, opts sandbox.CreateOptions, eph
 			s.warm.beginDemand(key)
 			defer func() { s.warm.endDemand(key, err == nil) }()
 		}
-		if result, ok := s.warm.take(ctx, key, opts, ephemeral); ok {
+		if result, ok := s.warm.take(ctx, key, opts, req.ephemeral); ok {
 			return result, nil
 		}
 		if err := ctx.Err(); err != nil {
@@ -135,7 +183,7 @@ func (s *Service) provision(ctx context.Context, opts sandbox.CreateOptions, eph
 	if prepared == nil {
 		return sandbox.Created{}, errors.New("runtime returned no prepared image")
 	}
-	identity := sandbox.Provenance{Root: image.RootDigest, Manifest: image.ManifestDigest, BaseManifest: base, CacheVersion: s.caps.Runtime + ":" + s.caps.Version}
+	identity := sandbox.Provenance{Root: image.RootDigest, Manifest: image.ManifestDigest, BaseManifest: req.base, CacheVersion: s.caps.Runtime + ":" + s.caps.Version}
 	if prepared.Identity().Root != identity.Root || prepared.Identity().Manifest != identity.Manifest {
 		return sandbox.Created{}, errors.New("prepared image identity mismatch")
 	}
@@ -144,7 +192,8 @@ func (s *Service) provision(ctx context.Context, opts sandbox.CreateOptions, eph
 		return sandbox.Created{}, err
 	}
 	created, err := s.Runtime.Create(ctx, sandbox.RunOptions{
-		Warm: reserve, Ephemeral: ephemeral, ImageRef: opts.Image,
+		Warm: req.reserve, Ephemeral: req.ephemeral, ImageRef: opts.Image,
+		Name: opts.Name, Tags: opts.Tags,
 		Security: policy, ID: id, Image: prepared, Ports: opts.Ports,
 		Timeout: opts.Timeout, Resources: opts.Resources, Env: opts.Env,
 	})
@@ -262,9 +311,18 @@ func (s *Service) url(row database.Sandbox) string {
 	return "http://" + row.Name + ".localhost:" + s.port
 }
 func (s *Service) List(ctx context.Context) ([]sandbox.Summary, error) {
-	ctx, rows, err := s.repo.ListInventory(ctx)
+	return s.ListFiltered(ctx, nil)
+}
+func (s *Service) ListFiltered(ctx context.Context, filters map[string]string) ([]sandbox.Summary, error) {
+	if err := sandbox.ValidateTags(filters); err != nil {
+		return nil, err
+	}
+	ctx, rows, err := s.repo.ListTagged(ctx, s.caps.Runtime, filters)
 	if err != nil {
 		return nil, err
+	}
+	if len(filters) != 0 && len(rows) == 0 {
+		return []sandbox.Summary{}, nil
 	}
 	items, err := s.Runtime.List(ctx)
 	if err != nil {
@@ -281,6 +339,7 @@ func (s *Service) List(ctx context.Context) ([]sandbox.Summary, error) {
 		}
 		items[i].URL = s.url(row)
 		items[i].ImageRef = row.ImageRef
+		items[i].Tags = row.Tags
 	}
 	return items, nil
 }
@@ -298,6 +357,10 @@ func (s *Service) Inspect(ctx context.Context, id sandbox.SandboxID) (sandbox.De
 	}
 	item.URL = s.url(*row)
 	item.Security = row.Security
+	item.Tags, err = s.repo.WithContext(ctx).Tags(row.ID)
+	if err != nil {
+		return sandbox.Detail{}, err
+	}
 	return item, nil
 }
 func (s *Service) Pause(ctx context.Context, id sandbox.SandboxID) error {

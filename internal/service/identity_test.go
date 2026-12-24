@@ -250,7 +250,7 @@ func (r *runtimeEngineFake) ListDir(_ context.Context, id, path string) (string,
 	return path, nil
 }
 
-func openPreparedService(t *testing.T, caps sandbox.Capabilities) (*Service, *runtimeEngineFake, *cacheFake, *database.Repository, *images.Store, v1.Platform, string) {
+func openPreparedService(t testing.TB, caps sandbox.Capabilities) (*Service, *runtimeEngineFake, *cacheFake, *database.Repository, *images.Store, v1.Platform, string) {
 	t.Helper()
 	return openPreparedServiceAt(t, caps, ":memory:")
 }
@@ -261,7 +261,7 @@ func openPersistentService(t *testing.T, caps sandbox.Capabilities) (*Service, *
 	return openPreparedServiceAt(t, caps, filepath.Join(t.TempDir(), "execution.db"))
 }
 
-func openPreparedServiceAt(t *testing.T, caps sandbox.Capabilities, dbPath string) (*Service, *runtimeEngineFake, *cacheFake, *database.Repository, *images.Store, v1.Platform, string) {
+func openPreparedServiceAt(t testing.TB, caps sandbox.Capabilities, dbPath string) (*Service, *runtimeEngineFake, *cacheFake, *database.Repository, *images.Store, v1.Platform, string) {
 	t.Helper()
 	archive, platform := testsupport.OCIArchive(t)
 	caps.Platform = sandbox.Platform{OS: platform.OS, Architecture: platform.Architecture, Variant: platform.Variant}

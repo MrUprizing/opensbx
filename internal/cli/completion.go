@@ -10,7 +10,6 @@ import (
 
 	"opensbx/internal/client"
 	"opensbx/internal/client/resourceid"
-	"opensbx/models"
 
 	"github.com/spf13/cobra"
 )
@@ -72,7 +71,7 @@ func resourceCompletions(spec commandSpec, afterSeparator bool) func(*cobra.Comm
 		if !afterSeparator && (spec.name == "push" && len(args) == 1 || spec.name == "pull" && len(args) == 2) {
 			return nil, cobra.ShellCompDirectiveDefault
 		}
-		if afterSeparator || len(args) != 0 || spec.min == 0 || spec.acceptsImage() {
+		if afterSeparator || len(args) != 0 || spec.min == 0 || spec.acceptsImage() || spec.name == "ensure" {
 			return nil, directive
 		}
 		return targetCompletions(cmd, prefix, spec.group == "snapshot" && spec.name != "create")
@@ -112,10 +111,8 @@ func targetCompletions(cmd *cobra.Command, prefix string, snapshots bool) ([]str
 			}
 		}
 	} else {
-		var response struct {
-			Sandboxes []models.SandboxSummary `json:"sandboxes"`
-		}
-		if c.Request(ctx, "GET", client.Path("sandboxes"), nil, &response) != nil {
+		response, err := c.ListSandboxes(ctx, nil, false)
+		if err != nil {
 			return nil, directive
 		}
 		for _, item := range response.Sandboxes {

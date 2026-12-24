@@ -62,21 +62,12 @@ func (c *Client) RestoreSnapshot(ctx context.Context, ref string, req models.Res
 	if err := resourceid.ValidateSnapshot(ref); err != nil {
 		return models.CreateSandboxResponse{}, err
 	}
-	return c.restore(ctx, Path("snapshots", ref, "restore"), req)
+	return c.postSandbox(ctx, Path("snapshots", ref, "restore"), req)
 }
 
 func (c *Client) CloneSandbox(ctx context.Context, sandboxID string, req models.RestoreRequest) (models.CreateSandboxResponse, error) {
 	if !resourceid.Valid(sandboxID) {
 		return models.CreateSandboxResponse{}, errors.New("invalid sandbox ID")
 	}
-	return c.restore(ctx, Path("sandboxes", sandboxID, "clone"), req)
-}
-
-func (c *Client) restore(ctx context.Context, path string, req models.RestoreRequest) (models.CreateSandboxResponse, error) {
-	var result models.CreateSandboxResponse
-	err := c.Request(ctx, http.MethodPost, path, req, &result)
-	if err == nil && !resourceid.Valid(result.ID) {
-		err = c.failure(errors.New("invalid sandbox ID in create response"), http.MethodPost, true)
-	}
-	return result, err
+	return c.postSandbox(ctx, Path("sandboxes", sandboxID, "clone"), req)
 }

@@ -155,7 +155,7 @@ upgrade old sandboxes in place or stop unrelated native containers.
 ## Create and inspect
 
 After `opensbx image pull node:22`, use `opensbx create node:22 --profile restricted`,
-or send the following body to `POST /v1/sandboxes/secure` or as
+or send the following body to `POST /v1/sandboxes` or as
 the arguments of MCP `sandbox_create`:
 
 ```json
@@ -166,11 +166,11 @@ the arguments of MCP `sandbox_create`:
 }
 ```
 
-`/v1/sandboxes/secure` requires an explicit security option, task limit or
-quota. The CLI uses this path for such requests so an older daemon cannot
-silently ignore new fields on `POST /v1/sandboxes`. A 404 is not a reason to
-retry on that older route. For MCP, check that `tools/list` advertises the
-requested fields before using a server of unknown version.
+Use matching CLI and daemon builds. The same policy validation applies to
+`POST /v1/sandboxes/ensure` and MCP `sandbox_ensure`. Reuse requires the
+effective policy to match the stored policy, including limits. Repeat the
+original security settings when requesting a named sandbox. Names and tags
+are visible to management clients and must not contain secrets.
 
 Use `opensbx inspect ID --json`, `GET /v1/sandboxes/{id}` or `sandbox_get`.
 `security` shows the versioned policy, including `tmp_mib` when applicable;

@@ -296,8 +296,8 @@ func verifyCreated(t *testing.T, h *harness, id string) {
 }
 
 func performanceRequest(ports []string) models.CreateSandboxRequest {
-	return models.CreateSandboxRequest{Image: importedImage, Ports: ports, Timeout: 1800,
-		Resources: &models.ResourceLimits{Memory: 1024, CPUs: 1}}
+	return models.CreateSandboxRequest{SandboxOptions: models.SandboxOptions{Image: importedImage, Ports: ports, Timeout: 1800,
+		Resources: &models.ResourceLimits{Memory: 1024, CPUs: 1}}}
 }
 
 type lifecycleFailure struct {

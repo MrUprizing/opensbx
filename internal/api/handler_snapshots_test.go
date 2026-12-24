@@ -41,13 +41,16 @@ func (a snapshotApp) DeleteSnapshot(ctx context.Context, ref string) error {
 }
 
 func (a snapshotApp) RestoreSnapshot(_ context.Context, ref string, opts sandbox.CreateOptions) (sandbox.Created, error) {
+	if ref == "taken" {
+		return sandbox.Created{}, errors.Join(sandbox.ErrConflict, errors.New("secret storage path"))
+	}
 	a.calls <- opts
-	return sandbox.Created{ID: sandbox.SandboxID("restored-" + ref)}, nil
+	return sandbox.Created{Action: "created", ID: sandbox.SandboxID("restored-" + ref), Name: opts.Name, Tags: opts.Tags, Image: "sha256:1", State: "running"}, nil
 }
 
 func (a snapshotApp) Clone(_ context.Context, id sandbox.SandboxID, opts sandbox.CreateOptions) (sandbox.Created, error) {
 	a.calls <- opts
-	return sandbox.Created{ID: "clone-" + id}, nil
+	return sandbox.Created{Action: "created", ID: "clone-" + id, Name: opts.Name, Tags: opts.Tags, Image: "sha256:1", State: "running"}, nil
 }
 
 func (snapshotApp) CreateSnapshot(_ context.Context, _ sandbox.SandboxID, name string) (sandbox.Snapshot, error) {
@@ -68,11 +71,16 @@ func TestSnapshotContracts(t *testing.T) {
 		return res
 	}
 	session := newMCPTestSession(t, app)
-	for _, bad := range []string{`null`, `{} {}`, `{"image":"unexpected"}`, `{"resources":{"memory":8193}}`, `{"ports":["bad"]}`} {
+	for _, bad := range []string{`null`, `{} {}`, `{"image":"unexpected"}`, `{"resources":{"memory":8193}}`, `{"ports":["bad"]}`,
+		`{"name":"sbx-reserved"}`, `{"tags":{"k":"1","k":"2"}}`, `{"tags":{"bad key":"value"}}`} {
 		require.Equal(t, 400, post("snapshots/source/restore", bad).Code)
+		require.Equal(t, 400, post("sandboxes/source/clone", bad).Code)
 	}
 	require.Empty(t, app.calls)
-	const overrides = `{"timeout":45,"resources":{"cpus":2,"memory":256},"security":{"network":"none"},"env":["A=1"]}`
+	conflict := post("snapshots/taken/restore", `{"name":"taken"}`)
+	requireAPIError(t, conflict, 409, "CONFLICT")
+	require.NotContains(t, conflict.Body.String(), "secret")
+	const overrides = `{"name":"copy","tags":{"project":"app"},"timeout":45,"resources":{"cpus":2,"memory":256},"security":{"network":"none"},"env":["A=1"]}`
 	for _, tc := range []struct{ path, tool, want string }{
 		{"sandboxes/source/clone", "sandbox_clone", "clone-source"},
 		{"snapshots/source/restore", "snapshot_restore", "restored-source"},
@@ -87,9 +95,14 @@ func TestSnapshotContracts(t *testing.T) {
 		var created models.CreateSandboxResponse
 		require.NoError(t, json.Unmarshal(res.Body.Bytes(), &created))
 		require.Equal(t, tc.want, created.ID)
+		require.Equal(t, "created", created.Action)
+		require.Equal(t, "copy", created.Name)
+		require.Equal(t, map[string]string{"project": "app"}, created.Tags)
 		require.Len(t, app.calls, 2)
 		opts := <-app.calls
 		require.Equal(t, opts, <-app.calls)
+		require.Equal(t, created.Name, opts.Name)
+		require.Equal(t, created.Tags, opts.Tags)
 		require.Equal(t, 45*time.Second, opts.Timeout)
 		require.Equal(t, "none", opts.Security.Network)
 		require.Equal(t, sandbox.ResourceLimits{CPUs: 2, MemoryMB: 256}, opts.Resources)

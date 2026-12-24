@@ -107,10 +107,9 @@ The shortcuts share handlers with their grouped forms:
 | `logs TARGET COMMAND_ID` | `command logs TARGET COMMAND_ID` |
 | `rm TARGET` | `sandbox remove TARGET` |
 
-`TARGET` is an exact generated name, full ID or unique ID prefix, resolved once
+`TARGET` is an exact name, full ID or unique ID prefix, resolved once
 per operation to a stable ID. Ambiguity fails with matching choices; the CLI never
-selects the first or most recent resource. Command IDs must be complete. There is
-no custom-name persistence option.
+selects the first or most recent resource. Command IDs must be complete.
 
 Use `opensbx --help`, `opensbx sandbox --help`, `opensbx exec --help` or
 `opensbx help command wait`. Help and completion script generation work offline.
@@ -126,6 +125,57 @@ leading dashes and empty arguments. Shell quoting remains your responsibility.
 Value-taking flags must have a value before the separator; a missing value is
 rejected before any HTTP request. Use `--option=--` for a literal separator value
 (for example, `--cwd=--`), or an explicitly quoted empty value when appropriate.
+
+### Names, tags and ensure
+
+With the daemon running and the image already pulled:
+
+```sh
+opensbx create node:24 --name frontend --tag project=opensbx --tag env=dev --port 3000
+opensbx ls --tag project=opensbx --tag env=dev
+opensbx sandbox ensure frontend --image node:24 --json
+opensbx exec frontend -- node --version
+opensbx sandbox tags frontend
+opensbx sandbox tags frontend --set project=opensbx --set env=staging
+opensbx sandbox tags frontend --clear
+opensbx sandbox stop frontend
+opensbx sandbox ensure frontend --image node:24 --start
+```
+
+`create`, `clone` and `create --snapshot` accept `--name` and repeated `--tag`.
+Omit the name to generate one. A custom name is a single lowercase DNS label
+(1–63 ASCII letters, digits or interior hyphens); `sbx-` is reserved for IDs.
+Names are unique per runtime and remain assigned through stops and restarts.
+A published primary TCP port uses `http://NAME.localhost:PORT`. Deleting the
+sandbox frees the name. A later sandbox can use the same URL with a different
+ID; keep the ID when a script must target one specific instance.
+
+`sandbox ensure NAME --image IMAGE` creates a missing sandbox or returns the
+existing one. Concurrent compatible requests share one sandbox. Each request
+resolves the local OCI image and compares its root and platform manifest,
+the effective security policy (including PID and storage limits) and runtime
+isolation. A changed image tag or different policy produces a conflict.
+Repeat any custom security flags on every call. The environment, ports, CPU,
+memory, TTL and tags apply only at creation. Reuse leaves the deadline alone.
+`--start` explicitly starts a stopped sandbox with the usual fresh deadline.
+Paused sandboxes stay paused. Use `sandbox resume` to resume them.
+
+Tags are public management metadata. Keep credentials out of them. Supply up
+to 32 distinct, case-sensitive keys of 1–63 ASCII letters, digits, `.`, `_`
+or `-`, starting with a letter or digit. Values allow up to 256 UTF-8 bytes
+without control characters. Empty values, commas and additional `=` are valid.
+All list filters must match exactly. `--set` replaces the **entire** set;
+`--clear` removes all tags. Copies have independent names and tags. Ephemeral
+`run` invocations do not accept either option.
+
+REST uses `POST /v1/sandboxes` and `POST /v1/sandboxes/ensure` with `image`,
+`name` and an optional `tags` object. Only ensure accepts `start: true`.
+Creation returns HTTP 201; reuse or start returns 200. Both return
+`{"action":"created|reused|started","sandbox":{...}}` with the stable ID in
+`sandbox.id`. Conflicts return 409. Query `GET /v1/sandboxes?tag=project%3Dopensbx&tag=env%3Ddev`
+or inspect `GET /v1/sandboxes/{id}`. Replace tags with
+`PUT /v1/sandboxes/{id}/tags` and `{"tags":{"env":"test"}}`; use `{"tags":{}}`
+to clear them.
 
 ### Diagnostics and terminal output
 
@@ -419,7 +469,7 @@ helper response cannot undo a signal that was already delivered.
 New management commands default to readable output. `--json` returns structured
 API-shaped output; foreground exec returns **one** final `{command,stdout,stderr}`
 object even for nonzero guest exits, without raw log chunks. `--quiet/-q` prints
-only IDs for create, sandbox list and detached exec. `--json` and `--quiet` are
+only IDs for create, clone, sandbox ensure/list, snapshot create/ls and detached exec. `--json` and `--quiet` are
 incompatible; foreground exec cannot be quiet. Diagnostics go to stderr.
 
 Ctrl+C on an owned foreground exec cancels observation and makes a bounded,

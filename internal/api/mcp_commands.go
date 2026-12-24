@@ -133,7 +133,7 @@ func addMCPCommandTools(server *mcp.Server, d *facade) {
 
 const maxMCPRunBytes = 8 << 20
 
-func runMCPCommand(ctx context.Context, d *facade, id string, req models.ExecCommandRequest, create *models.CreateSandboxRequest) (models.RunResult, error) {
+func runMCPCommand(ctx context.Context, d *facade, id string, req models.ExecCommandRequest, create *models.SandboxOptions) (models.RunResult, error) {
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	var stdout, stderr bytes.Buffer

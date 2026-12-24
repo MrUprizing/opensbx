@@ -20,20 +20,23 @@ func TestRunPreservesGuestArgumentsAndRequiresFinalStatus(t *testing.T) {
 				t.Errorf("unexpected request %s %s", r.Method, r.URL)
 			}
 			var req models.RunRequest
-			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			decoder := json.NewDecoder(r.Body)
+			decoder.DisallowUnknownFields()
+			if err := decoder.Decode(&req); err != nil {
 				t.Error(err)
 			}
 			request <- req
 			w.Header().Set("Content-Type", "application/x-ndjson")
 			_, _ = io.WriteString(w, "{\"type\":\"stdout\",\"data\":\"AP8=\"}\n")
 		})
-		args := append(prefix, "local", "--addr", addr, "--network", "none", "--", "sh", "--json", "", "--", "-h")
+		args := append(prefix, "local", "--addr", addr, "--network", "none", "--", "sh", "--name", "dev", "--tag", "a=b", "--json", "", "--", "-h")
 		var out bytes.Buffer
 		err := Run(t.Context(), args, strings.NewReader(""), &out, io.Discard)
 		require.ErrorContains(t, err, "before confirmed exit")
 		require.Equal(t, []byte{0, 255}, out.Bytes())
 		req := <-request
-		require.Equal(t, []string{"--json", "", "--", "-h"}, req.Exec.Args)
+		require.Equal(t, []string{"--name", "dev", "--tag", "a=b", "--json", "", "--", "-h"}, req.Exec.Args)
+		require.Equal(t, "local", req.Sandbox.Image)
 		require.Equal(t, "none", req.Sandbox.Security.Network)
 	}
 }
@@ -55,6 +58,8 @@ func TestInvalidRunAndInteractiveFlagsFailBeforeDispatch(t *testing.T) {
 		{"run", "--template", path, "--storage", "1GiB", "--", "cmd"},
 		{"exec", "-itd", "id", "--", "sh"}, {"run", "-it", "local", "--json", "--", "sh"},
 		{"run", "--quiet", "local", "--", "sh"},
+		{"run", "--name", "dev", "local", "--", "sh"},
+		{"sandbox", "run", "--tag", "a=b", "--template", path, "--", "sh"},
 	} {
 		t.Setenv("ADDR", "not-a-loopback-endpoint")
 		err := Run(t.Context(), args, strings.NewReader(""), io.Discard, io.Discard)

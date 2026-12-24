@@ -6,7 +6,7 @@ import (
 	"gorm.io/gorm"
 )
 
-func cleanupServiceTestDB(t *testing.T, db *gorm.DB) {
+func cleanupServiceTestDB(t testing.TB, db *gorm.DB) {
 	t.Helper()
 	sqlDB, err := db.DB()
 	if err != nil {

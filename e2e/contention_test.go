@@ -62,7 +62,7 @@ func TestParallelLifecycle(t *testing.T) {
 			}
 			t.Logf("%s workers=%d elapsed=%s ops/s=%.2f", operation, n, elapsed, float64(n)/elapsed.Seconds())
 		}
-		batch("create", models.CreateSandboxRequest{Image: importedImage, Timeout: 300}, 201)
+		batch("create", models.SandboxOptions{Image: importedImage, Timeout: 300}, 201)
 		require.NoError(t, h.captureOwnership())
 		for _, id := range ids {
 			require.Contains(t, h.owned, id)

@@ -9,6 +9,8 @@ import (
 type CommandID string
 type ImageID string
 type CreateOptions struct {
+	Name      string
+	Tags      map[string]string
 	Security  SecurityOptions
 	Image     string
 	Ports     []Port
@@ -17,6 +19,8 @@ type CreateOptions struct {
 	Env       []string
 }
 type RunOptions struct {
+	Name      string
+	Tags      map[string]string
 	Warm      bool
 	Ephemeral bool
 	ImageRef  string
@@ -29,12 +33,17 @@ type RunOptions struct {
 	Env       []string
 }
 type Created struct {
-	ID    SandboxID
-	Name  string
-	Ports []Port
-	URL   string
+	Action string
+	Image  string
+	State  string
+	Tags   map[string]string
+	ID     SandboxID
+	Name   string
+	Ports  []Port
+	URL    string
 }
 type Summary struct {
+	Tags          map[string]string
 	ImageRef      string
 	ID            SandboxID
 	Name          string
@@ -43,6 +52,13 @@ type Summary struct {
 	Ports         []Port
 	ExpiresAt     *time.Time
 	URL           string
+}
+
+// IdentityService manages persistent public identities independently of native IDs.
+type IdentityService interface {
+	Ensure(context.Context, CreateOptions, bool) (Created, error)
+	ListFiltered(context.Context, map[string]string) ([]Summary, error)
+	SetTags(context.Context, SandboxID, map[string]string) error
 }
 type Detail struct {
 	Summary

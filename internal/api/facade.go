@@ -48,16 +48,79 @@ func duration(seconds int) (time.Duration, error) {
 	}
 	return time.Duration(seconds) * time.Second, nil
 }
+func imageOptions(req models.CreateSandboxRequest) (sandbox.CreateOptions, error) {
+	if strings.TrimSpace(req.Image) == "" {
+		return sandbox.CreateOptions{}, fmt.Errorf("%w: image is required", sandbox.ErrInvalidInput)
+	}
+	if violation := checkCreateLimits(req.Timeout, req.Resources); violation != nil {
+		return sandbox.CreateOptions{}, fmt.Errorf("%w: %s", sandbox.ErrInvalidInput, violation.rest)
+	}
+	return creationOptions(req)
+}
+
 func (f *facade) Create(ctx context.Context, req models.CreateSandboxRequest) (models.CreateSandboxResponse, error) {
-	opts, err := creationOptions(req)
+	opts, err := imageOptions(req)
 	if err != nil {
 		return models.CreateSandboxResponse{}, err
 	}
-	x, err := f.app.Create(ctx, opts)
-	return models.CreateSandboxResponse{ID: string(x.ID), Name: x.Name, Ports: sandbox.PortStrings(x.Ports), URL: x.URL}, err
+	return createdDTO(f.app.Create(ctx, opts))
+}
+
+func (f *facade) Ensure(ctx context.Context, req models.EnsureSandboxRequest) (models.CreateSandboxResponse, error) {
+	if req.Name == "" {
+		return models.CreateSandboxResponse{}, fmt.Errorf("%w: name is required", sandbox.ErrInvalidInput)
+	}
+	opts, err := imageOptions(models.CreateSandboxRequest{SandboxOptions: req.SandboxOptions, Name: req.Name, Tags: req.Tags})
+	if err != nil {
+		return models.CreateSandboxResponse{}, err
+	}
+	app, ok := f.app.(sandbox.IdentityService)
+	if !ok {
+		return models.CreateSandboxResponse{}, sandbox.ErrUnsupported
+	}
+	return createdDTO(app.Ensure(ctx, opts, req.Start))
+}
+
+func createdDTO(x sandbox.Created, err error) (models.CreateSandboxResponse, error) {
+	return models.CreateSandboxResponse{
+		Action: x.Action,
+		CreatedSandbox: models.CreatedSandbox{
+			ID: string(x.ID), Name: x.Name, Image: x.Image, State: x.State,
+			Ports: sandbox.PortStrings(x.Ports), URL: x.URL, Tags: tagsDTO(x.Tags),
+		},
+	}, err
+}
+
+func tagsDTO(tags map[string]string) map[string]string {
+	if tags == nil {
+		return map[string]string{}
+	}
+	return tags
+}
+
+func (f *facade) SetTags(ctx context.Context, id string, req models.SandboxTags) (models.SandboxTags, error) {
+	if id == "" || req.Tags == nil {
+		return models.SandboxTags{}, fmt.Errorf("%w: id and tags are required", sandbox.ErrInvalidInput)
+	}
+	if err := sandbox.ValidateTags(req.Tags); err != nil {
+		return models.SandboxTags{}, err
+	}
+	app, ok := f.app.(sandbox.IdentityService)
+	if !ok {
+		return models.SandboxTags{}, sandbox.ErrUnsupported
+	}
+	return req, app.SetTags(ctx, sandbox.SandboxID(id), req.Tags)
 }
 
 func creationOptions(req models.CreateSandboxRequest) (sandbox.CreateOptions, error) {
+	if req.Name != "" {
+		if err := sandbox.ValidateName(req.Name); err != nil {
+			return sandbox.CreateOptions{}, err
+		}
+	}
+	if err := sandbox.ValidateTags(req.Tags); err != nil {
+		return sandbox.CreateOptions{}, err
+	}
 	ports, err := sandbox.ParsePorts(req.Ports)
 	if err != nil {
 		return sandbox.CreateOptions{}, fmt.Errorf("%w: %v", sandbox.ErrInvalidInput, err)
@@ -75,16 +138,26 @@ func creationOptions(req models.CreateSandboxRequest) (sandbox.CreateOptions, er
 		resources = sandbox.ResourceLimits{MemoryMB: req.Resources.Memory, CPUs: req.Resources.CPUs}
 		security.PIDs, security.StorageMiB = req.Resources.PIDs, req.Resources.StorageMiB
 	}
-	return sandbox.CreateOptions{Security: security, Image: req.Image, Ports: ports, Timeout: timeout, Resources: resources, Env: req.Env}, nil
+	return sandbox.CreateOptions{Name: req.Name, Tags: req.Tags, Security: security, Image: req.Image, Ports: ports, Timeout: timeout, Resources: resources, Env: req.Env}, nil
 }
 func summary(x sandbox.Summary) models.SandboxSummary {
-	return models.SandboxSummary{ID: string(x.ID), Name: x.Name, Image: string(x.Image), Status: x.Status, State: x.State, Ports: sandbox.PortStrings(x.Ports), ExpiresAt: x.ExpiresAt, URL: x.URL}
+	return models.SandboxSummary{ID: string(x.ID), Name: x.Name, Image: string(x.Image), Status: x.Status, State: x.State, Ports: sandbox.PortStrings(x.Ports), ExpiresAt: x.ExpiresAt, URL: x.URL, Tags: tagsDTO(x.Tags)}
 }
-func (f *facade) List(ctx context.Context) ([]models.SandboxSummary, error) {
-	return f.list(ctx, false)
-}
-func (f *facade) list(ctx context.Context, display bool) ([]models.SandboxSummary, error) {
-	items, err := f.app.List(ctx)
+func (f *facade) list(ctx context.Context, display bool, filters map[string]string) ([]models.SandboxSummary, error) {
+	var items []sandbox.Summary
+	var err error
+	if filters == nil {
+		items, err = f.app.List(ctx)
+	} else {
+		if err := sandbox.ValidateTags(filters); err != nil {
+			return nil, err
+		}
+		app, ok := f.app.(sandbox.IdentityService)
+		if !ok {
+			return nil, sandbox.ErrUnsupported
+		}
+		items, err = app.ListFiltered(ctx, filters)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -100,7 +173,7 @@ func (f *facade) list(ctx context.Context, display bool) ([]models.SandboxSummar
 }
 func (f *facade) Inspect(ctx context.Context, id string) (models.SandboxDetail, error) {
 	x, err := f.app.Inspect(ctx, sandbox.SandboxID(id))
-	detail := models.SandboxDetail{ID: string(x.ID), Name: x.Name, Image: string(x.Image), Status: x.Status, Running: x.Running, Ports: sandbox.PortStrings(x.Ports), Resources: models.ResourceLimits{Memory: x.Resources.MemoryMB, CPUs: x.Resources.CPUs}, StartedAt: x.StartedAt, FinishedAt: x.FinishedAt, ExpiresAt: x.ExpiresAt, URL: x.URL}
+	detail := models.SandboxDetail{ID: string(x.ID), Name: x.Name, Image: string(x.Image), Status: x.Status, Running: x.Running, Ports: sandbox.PortStrings(x.Ports), Resources: models.ResourceLimits{Memory: x.Resources.MemoryMB, CPUs: x.Resources.CPUs}, StartedAt: x.StartedAt, FinishedAt: x.FinishedAt, ExpiresAt: x.ExpiresAt, URL: x.URL, Tags: tagsDTO(x.Tags)}
 	if x.Security != nil {
 		policy := securityDTO(*x.Security, &detail.Resources)
 		detail.Security = &policy

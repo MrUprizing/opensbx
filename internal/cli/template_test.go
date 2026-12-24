@@ -76,19 +76,19 @@ security: {profile: compatible, network: default, read_only: false, drop_all_cap
 env: {B: original, A: keep}
 `)
 	useCLI(t, func(w http.ResponseWriter, r *http.Request) {
-		assert.Equal(t, "POST /v1/sandboxes/secure", r.Method+" "+r.RequestURI)
+		assert.Equal(t, "POST /v1/sandboxes", r.Method+" "+r.RequestURI)
 		body, err := io.ReadAll(r.Body)
 		assert.NoError(t, err)
 		assert.JSONEq(t, `{
-			"image":"node:22","timeout":180,"ports":["8080/tcp","53/udp"],"env":["A=keep","B=new"],
+			"image":"node:22","name":"demo","tags":{"team":"api","env":"dev"},"timeout":180,"ports":["8080/tcp","53/udp"],"env":["A=keep","B=new"],
 			"resources":{"cpus":1.25,"memory":1024,"pids":32,"storage_mib":2048},
 			"security":{"profile":"compatible","network":"default","read_only":false,"drop_all_capabilities":true,"no_new_privileges":true}
 		}`, string(body))
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, `{"id":"sbx-new"}`)
+		_, _ = io.WriteString(w, `{"action":"created","sandbox":{"id":"sbx-new"}}`)
 	})
 	var out bytes.Buffer
-	require.NoError(t, Run(t.Context(), []string{"create", "--template", path, "-e", "B=new", "-q"}, nil, &out, io.Discard))
+	require.NoError(t, Run(t.Context(), []string{"create", "--template", path, "-e", "B=new", "--name", "demo", "--tag", "team=api", "--tag", "env=dev", "-q"}, nil, &out, io.Discard))
 	require.Equal(t, "sbx-new\n", out.String())
 }
 

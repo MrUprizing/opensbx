@@ -91,7 +91,7 @@ func measureDirectCommands(t *testing.T, h *harness, id string, settings perform
 	defer c.Close()
 	for range settings.iterations {
 		var stdout firstOutput
-		req := models.RunRequest{Sandbox: performanceRequest(nil), Exec: models.ExecCommandRequest{Command: "echo", Args: []string{"ok"}}}
+		req := models.RunRequest{Sandbox: performanceRequest(nil).SandboxOptions, Exec: models.ExecCommandRequest{Command: "echo", Args: []string{"ok"}}}
 		ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
 		start := time.Now()
 		code, err := c.Run(ctx, req, &stdout, io.Discard)

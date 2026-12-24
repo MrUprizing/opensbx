@@ -41,8 +41,8 @@ func TestWarmAdapterForwardsOnlyPrivateReserves(t *testing.T) {
 	require.ErrorIs(t, a.CheckWarm(canceled, "reserve", image), context.Canceled)
 	require.Empty(t, engine.calls)
 	require.NoError(t, a.CheckWarm(ctx, "reserve", image))
-	require.NoError(t, a.ClaimWarm(ctx, "reserve", image, resources, true, 0))
-	require.NoError(t, a.ClaimWarm(ctx, "reserve", image, resources, false, time.Minute))
+	require.NoError(t, a.ClaimWarm(ctx, "reserve", image, sandbox.CreateOptions{Resources: resources}, true))
+	require.NoError(t, a.ClaimWarm(ctx, "reserve", image, sandbox.CreateOptions{Resources: resources, Timeout: time.Minute}, false))
 	require.NoError(t, a.DiscardWarm(ctx, "reserve"))
 	require.Equal(t, []WarmAction{
 		{ID: "reserve", Image: image},

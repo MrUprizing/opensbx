@@ -136,7 +136,7 @@ type cancelClaimRuntime struct {
 	cancel context.CancelFunc
 }
 
-func (r cancelClaimRuntime) ClaimWarm(ctx context.Context, _ sandbox.SandboxID, _ sandbox.WarmImage, _ sandbox.ResourceLimits, _ bool, _ time.Duration) error {
+func (r cancelClaimRuntime) ClaimWarm(ctx context.Context, _ sandbox.SandboxID, _ sandbox.WarmImage, _ sandbox.CreateOptions, _ bool) error {
 	r.cancel()
 	return ctx.Err()
 }

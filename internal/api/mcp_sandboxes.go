@@ -2,20 +2,60 @@ package api
 
 import (
 	"context"
+	"strings"
 
 	"opensbx/models"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
+// The SDK flattens anonymous fields even when they carry a JSON name.
+// Use an explicit field so its inferred output schema matches the REST body.
+type mcpCreated struct {
+	Action  string                `json:"action"`
+	Sandbox models.CreatedSandbox `json:"sandbox"`
+}
+
+func mcpCreation(result models.CreateSandboxResponse, err error) (mcpCreated, error) {
+	return mcpCreated{Action: result.Action, Sandbox: result.CreatedSandbox}, err
+}
+
+type sandboxOptions struct {
+	Tags      map[string]string       `json:"tags,omitempty" jsonschema:"Up to 32 tags with string values"`
+	Security  *models.SecurityOptions `json:"security,omitempty" jsonschema:"Isolation profile and controls. Network none forbids published ports."`
+	Image     string                  `json:"image" jsonschema:"managed OCI image (required), e.g. node:24"`
+	Ports     []string                `json:"ports,omitempty" jsonschema:"container ports, e.g. [3000,8080/tcp]"`
+	Timeout   int                     `json:"timeout,omitempty" jsonschema:"auto stop timeout in seconds (0 uses default)"`
+	Resources *models.ResourceLimits  `json:"resources,omitempty" jsonschema:"resource limits"`
+	Env       []string                `json:"env,omitempty" jsonschema:"environment vars as KEY=VALUE"`
+}
+
+func (args sandboxOptions) request() (models.SandboxOptions, error) {
+	if strings.TrimSpace(args.Image) == "" {
+		return models.SandboxOptions{}, mcpInvalid("image is required")
+	}
+	if violation := checkCreateLimits(args.Timeout, args.Resources); violation != nil {
+		return models.SandboxOptions{}, mcpInvalid(violation.mcp)
+	}
+	return models.SandboxOptions{
+		Security: args.Security, Image: args.Image,
+		Ports: args.Ports, Timeout: args.Timeout, Resources: args.Resources, Env: args.Env,
+	}, nil
+}
+
 func addMCPSandboxTools(server *mcp.Server, d *facade) {
 	type sandboxCreateArgs struct {
-		Security  *models.SecurityOptions `json:"security,omitempty" jsonschema:"Isolation profile and controls. Network none forbids published ports."`
-		Image     string                  `json:"image" jsonschema:"managed OCI image (required), e.g. node:24"`
-		Ports     []string                `json:"ports,omitempty" jsonschema:"container ports, e.g. [3000,8080/tcp]"`
-		Timeout   int                     `json:"timeout,omitempty" jsonschema:"auto stop timeout in seconds (0 uses default)"`
-		Resources *models.ResourceLimits  `json:"resources,omitempty" jsonschema:"resource limits"`
-		Env       []string                `json:"env,omitempty" jsonschema:"environment vars as KEY=VALUE"`
+		sandboxOptions
+		Name string `json:"name,omitempty" jsonschema:"Optional unique lowercase DNS label outside the sbx- namespace"`
+	}
+	type sandboxEnsureArgs struct {
+		sandboxOptions
+		Name  string `json:"name" jsonschema:"Unique lowercase DNS label outside the sbx- namespace"`
+		Start bool   `json:"start,omitempty" jsonschema:"Start a matching stopped sandbox"`
+	}
+	type sandboxTagsArgs struct {
+		ID string `json:"id" jsonschema:"sandbox id"`
+		models.SandboxTags
 	}
 
 	type sandboxRenewArgs struct {
@@ -23,35 +63,39 @@ func addMCPSandboxTools(server *mcp.Server, d *facade) {
 		Timeout int    `json:"timeout" jsonschema:"new timeout in seconds (>0)"`
 	}
 
-	type sandboxList struct {
-		Sandboxes []models.SandboxSummary `json:"sandboxes"`
+	type sandboxListArgs struct {
+		Tags map[string]string `json:"tags,omitempty" jsonschema:"Return only sandboxes matching all supplied tags"`
 	}
-	addMCPTool(server, "sandbox_list", "List all sandboxes", mcpRead,
-		func(ctx context.Context, _ noArgs) (sandboxList, error) {
-			items, err := d.List(ctx)
-			return sandboxList{items}, err
+	addMCPTool(server, "sandbox_list", "List sandboxes, optionally filtered by tags", mcpRead,
+		func(ctx context.Context, args sandboxListArgs) (sandboxList, error) {
+			items, err := d.list(ctx, false, args.Tags)
+			return sandboxList{Sandboxes: items}, err
 		})
 
 	addMCPTool(server, "sandbox_create", "Create a sandbox with optional compatible or restricted isolation, pids and storage_mib limits. Unsupported restrictions fail.", mcpAdd,
-		func(ctx context.Context, args sandboxCreateArgs) (models.CreateSandboxResponse, error) {
-			if args.Image == "" {
-				return models.CreateSandboxResponse{}, mcpInvalid("image is required")
+		func(ctx context.Context, args sandboxCreateArgs) (mcpCreated, error) {
+			opts, err := args.request()
+			if err != nil {
+				return mcpCreated{}, err
 			}
-			if violation := checkCreateLimits(args.Timeout, args.Resources); violation != nil {
-				return models.CreateSandboxResponse{}, mcpInvalid(violation.mcp)
-			}
-
-			return d.Create(ctx, models.CreateSandboxRequest{
-				Security:  args.Security,
-				Image:     args.Image,
-				Ports:     args.Ports,
-				Timeout:   args.Timeout,
-				Resources: args.Resources,
-				Env:       args.Env,
-			})
+			return mcpCreation(d.Create(ctx, models.CreateSandboxRequest{SandboxOptions: opts, Name: args.Name, Tags: args.Tags}))
 		})
 
-	addMCPTool(server, "sandbox_get", "Get sandbox details", mcpRead, withSandboxID(d.Inspect))
+	addMCPTool(server, "sandbox_ensure", "Create a named sandbox or reuse one with matching image and isolation. Creation options such as tags apply only on creation. Set start to start a stopped match.", mcpChange,
+		func(ctx context.Context, args sandboxEnsureArgs) (mcpCreated, error) {
+			opts, err := args.request()
+			if err != nil {
+				return mcpCreated{}, err
+			}
+			return mcpCreation(d.Ensure(ctx, models.EnsureSandboxRequest{SandboxOptions: opts, Name: args.Name, Tags: args.Tags, Start: args.Start}))
+		})
+
+	addMCPTool(server, "sandbox_set_tags", "Replace all sandbox tags. Pass an empty tags object to clear them.", mcpChange,
+		func(ctx context.Context, args sandboxTagsArgs) (models.SandboxTags, error) {
+			return d.SetTags(ctx, args.ID, args.SandboxTags)
+		})
+
+	addMCPTool(server, "sandbox_get", "Get sandbox details and tags", mcpRead, withSandboxID(d.Inspect))
 	addMCPTool(server, "sandbox_stats", "Get sandbox resource stats", mcpRead, withSandboxID(d.Stats))
 	addMCPTool(server, "sandbox_network_get", "Get sandbox proxy routing network", mcpRead, withSandboxID(d.GetNetwork))
 	addMCPTool(server, "sandbox_start", "Start a sandbox", mcpChange, withSandboxID(d.Start))

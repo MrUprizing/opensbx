@@ -42,7 +42,7 @@ func (s *mcpDockerStub) List(context.Context) ([]sandbox.Summary, error) {
 }
 func (s *mcpDockerStub) Create(_ context.Context, req sandbox.CreateOptions) (sandbox.Created, error) {
 	s.createRequest = req
-	return sandbox.Created{ID: "sb-1", Name: "demo", URL: "http://demo.localhost:3000"}, s.maybeFail()
+	return sandbox.Created{Action: "created", ID: "sb-1", Name: "demo", Image: req.Image, State: "running", Tags: req.Tags, URL: "http://demo.localhost:3000"}, s.maybeFail()
 }
 func (s *mcpDockerStub) Inspect(context.Context, sandbox.SandboxID) (sandbox.Detail, error) {
 	return sandbox.Detail{Summary: sandbox.Summary{ID: "sb-1", Name: "demo"}}, s.maybeFail()

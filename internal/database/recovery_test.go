@@ -208,10 +208,11 @@ func TestCommandHistoryDoesNotHideOwnershipAndDeleteFailures(t *testing.T) {
 func TestCreationRecoveryPreservesPolicyAndRoutingAdmission(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "execution.db")
 	r := executionRepo(t, path)
-	op := Operation{ID: "attempt", Kind: "create", Token: "token", PublicID: "public", RuntimeKind: "docker"}
+	op := Operation{ID: "attempt", Kind: "create", Token: "token", PublicID: "public", PublicName: "demo", RuntimeKind: "docker"}
 	require.NoError(t, r.BeginCreate(op))
 	other := op
 	other.ID = "other"
+	other.PublicName = "other"
 	require.Error(t, r.BeginCreate(other))
 	require.NoError(t, r.BindCreation(&op, "native"))
 	require.Error(t, r.BindCreation(&op, "different"))

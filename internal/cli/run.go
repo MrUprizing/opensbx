@@ -35,7 +35,7 @@ func runOnce(ctx context.Context, c *client.Client, req models.RunRequest, asJSO
 	return guestExit(models.CommandDetail{ExitCode: &code})
 }
 
-func terminal(ctx context.Context, c *client.Client, id string, create *models.CreateSandboxRequest, exec models.ExecCommandRequest, o *options, in io.Reader, out, stderr io.Writer) error {
+func terminal(ctx context.Context, c *client.Client, id string, create *models.SandboxOptions, exec models.ExecCommandRequest, o *options, in io.Reader, out, stderr io.Writer) error {
 	req := models.TerminalRequest{Exec: exec, Sandbox: create, Interactive: o.interactive}
 	req.Type = "start"
 	var size func() (uint16, uint16)

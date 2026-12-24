@@ -30,9 +30,12 @@ func TestLookupIndexesMigrateExistingHistory(t *testing.T) {
 		t.Run(phase, func(t *testing.T) {
 			r := executionRepo(t, path)
 			for index, columns := range map[string][]string{
-				"idx_sandboxes_native_id": {"native_id"},
-				"idx_sandboxes_name":      {"name"},
-				"idx_commands_history":    {"sandbox_id", "started_at", "id"},
+				"idx_sandboxes_native_id":     {"native_id"},
+				"idx_sandboxes_name":          {"name"},
+				"idx_sandboxes_runtime_name":  {"runtime_kind", "name"},
+				"idx_operations_runtime_name": {"runtime_kind", "public_name"},
+				"idx_sandbox_tags_lookup":     {"key", "value", "sandbox_id"},
+				"idx_commands_history":        {"sandbox_id", "started_at", "id"},
 			} {
 				var got []string
 				require.NoError(t, r.db.Raw("SELECT name FROM pragma_index_info(?) ORDER BY seqno", index).Scan(&got).Error)

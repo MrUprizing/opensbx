@@ -16,6 +16,9 @@ import (
 type options struct {
 	dataDir                                     string
 	template, snapshot, snapshotName            string
+	name, image                                 string
+	tags                                        []string
+	start, clearTags                            bool
 	limit, cursor                               string
 	interactive, tty                            bool
 	addr, ttl, memory, cpus, cwd, input, signal string
@@ -36,6 +39,22 @@ func bindOptions(cmd *cobra.Command, spec commandSpec) *options {
 	if spec.group == "snapshot" && spec.name == "create" {
 		fs.StringVar(&o.snapshotName, "name", "", "Snapshot name (1-64 characters; start with a letter or digit, then letters, digits, ., _ or -)")
 	}
+	if spec.group == "sandbox" {
+		switch spec.name {
+		case "create", "clone":
+			fs.StringVar(&o.name, "name", "", "Lowercase DNS label outside the sbx- namespace (generated if omitted)")
+		case "ensure":
+			fs.StringVar(&o.image, "image", "", "Required local image")
+			_ = cmd.MarkFlagRequired("image")
+			fs.BoolVar(&o.start, "start", false, "Start a stopped sandbox when reusing it")
+		case "list":
+			fs.StringArrayVar(&o.tags, "tag", nil, "Filter by KEY=VALUE, repeatable (all must match)")
+		case "tags":
+			fs.StringArrayVar(&o.tags, "set", nil, "Replace all tags with these KEY=VALUE pairs, repeatable")
+			fs.BoolVar(&o.clearTags, "clear", false, "Remove all tags")
+			cmd.MarkFlagsMutuallyExclusive("set", "clear")
+		}
+	}
 	if spec.acceptsImage() {
 		fs.StringVar(&o.template, "template", "", "Create from a local version 1 YAML or JSON template instead of IMAGE")
 		_ = cmd.MarkFlagFilename("template", "yaml", "yml", "json")
@@ -46,6 +65,9 @@ func bindOptions(cmd *cobra.Command, spec commandSpec) *options {
 		}
 	}
 	if spec.createsSandbox() {
+		if spec.name != "run" {
+			fs.StringArrayVar(&o.tags, "tag", nil, "Sandbox tag KEY=VALUE, repeatable (creation only)")
+		}
 		fs.StringVar(&o.security.Profile, "profile", "", "Isolation: compatible or restricted")
 		fs.StringVar(&o.security.Network, "network", "", "Networking: default or none (no published ports)")
 		fs.Bool("read-only", false, "Mount the root filesystem read-only")

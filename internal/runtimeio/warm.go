@@ -11,6 +11,8 @@ import (
 // WarmAction is private to the native boundary. Check, claim and discard all
 // re-read ownership under the same lock as expiration and verified deletion.
 type WarmAction struct {
+	Name                      string
+	Tags                      map[string]string
 	ID                        sandbox.SandboxID
 	Image                     sandbox.WarmImage
 	Resources                 sandbox.ResourceLimits
@@ -39,11 +41,12 @@ func (a *Adapter) CheckWarm(ctx context.Context, id sandbox.SandboxID, image san
 	return a.warm(ctx, WarmAction{ID: id, Image: image})
 }
 
-func (a *Adapter) ClaimWarm(ctx context.Context, id sandbox.SandboxID, image sandbox.WarmImage, resources sandbox.ResourceLimits, ephemeral bool, ttl time.Duration) error {
+func (a *Adapter) ClaimWarm(ctx context.Context, id sandbox.SandboxID, image sandbox.WarmImage, opts sandbox.CreateOptions, ephemeral bool) error {
+	ttl := opts.Timeout
 	if ttl == 0 {
 		ttl = DefaultTTL
 	}
-	return a.warm(ctx, WarmAction{ID: id, Image: image, Resources: resources, Claim: true, Ephemeral: ephemeral, TTL: ttl})
+	return a.warm(ctx, WarmAction{ID: id, Image: image, Resources: opts.Resources.WithDefaults(), Claim: true, Ephemeral: ephemeral, TTL: ttl, Name: opts.Name, Tags: opts.Tags})
 }
 
 func (a *Adapter) DiscardWarm(ctx context.Context, id sandbox.SandboxID) error {
@@ -67,6 +70,12 @@ func (action WarmAction) Owner(repo *database.Repository, runtime, id string, no
 		row.ImageManifest != action.Image.Manifest || row.ImageRef != action.Image.Ref || len(row.Ports) != 0 ||
 		row.ExpiresAt == nil || !row.ExpiresAt.After(now) || row.RecoveryError != "" {
 		return nil, sandbox.ErrNotRunning
+	}
+	if action.Claim {
+		if action.Name != "" {
+			row.Name = action.Name
+		}
+		row.Tags = action.Tags
 	}
 	return row, repo.RequireIdle(runtime, id)
 }

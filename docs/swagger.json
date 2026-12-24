@@ -255,7 +255,7 @@
                         "ApiKeyAuth": []
                     }
                 ],
-                "description": "Streams NDJSON stdout/stderr (base64 data), followed by exit after cleanup or error.",
+                "description": "Streams NDJSON stdout/stderr (base64 data), followed by exit after cleanup or error. Ephemeral sandboxes reject name and tags.",
                 "consumes": [
                     "application/json"
                 ],
@@ -318,7 +318,7 @@
                         "ApiKeyAuth": []
                     }
                 ],
-                "description": "Same terminal protocol, with a sandbox creation object in the first text message. Cleanup precedes exit.",
+                "description": "Same terminal protocol, with sandbox creation options excluding name and tags in the first text message. Cleanup precedes exit.",
                 "tags": [
                     "commands"
                 ],
@@ -354,14 +354,29 @@
                         "description": "Include original image references",
                         "name": "display",
                         "in": "query"
+                    },
+                    {
+                        "type": "array",
+                        "items": {
+                            "type": "string"
+                        },
+                        "collectionFormat": "multi",
+                        "description": "KEY=VALUE filter. Repeat to match all tags; keys must be unique.",
+                        "name": "tag",
+                        "in": "query"
                     }
                 ],
                 "responses": {
                     "200": {
                         "description": "List of sandboxes",
                         "schema": {
-                            "type": "object",
-                            "additionalProperties": true
+                            "$ref": "#/definitions/internal_api.sandboxList"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.ErrorResponse"
                         }
                     },
                     "500": {
@@ -378,7 +393,7 @@
                         "ApiKeyAuth": []
                     }
                 ],
-                "description": "Create from a prepared local OCI image. Use /sandboxes/secure with an explicit policy to reject older servers without security support.",
+                "description": "Create from a prepared local OCI image, with optional name, tags and isolation controls.",
                 "consumes": [
                     "application/json"
                 ],
@@ -415,6 +430,12 @@
                     },
                     "408": {
                         "description": "Request Timeout",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.ErrorResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
                         "schema": {
                             "$ref": "#/definitions/internal_api.ErrorResponse"
                         }
@@ -434,14 +455,14 @@
                 }
             }
         },
-        "/sandboxes/secure": {
+        "/sandboxes/ensure": {
             "post": {
                 "security": [
                     {
                         "ApiKeyAuth": []
                     }
                 ],
-                "description": "Create from a prepared local OCI image. Use /sandboxes/secure with an explicit policy to reject older servers without security support.",
+                "description": "Requires name and image. Creates a missing sandbox, reuses a match or starts a stopped match when start is true. Existing tags are preserved. Image or isolation mismatches return 409.",
                 "consumes": [
                     "application/json"
                 ],
@@ -451,19 +472,25 @@
                 "tags": [
                     "sandboxes"
                 ],
-                "summary": "Create a sandbox",
+                "summary": "Ensure a named sandbox exists",
                 "parameters": [
                     {
-                        "description": "Sandbox configuration",
+                        "description": "Named sandbox configuration",
                         "name": "body",
                         "in": "body",
                         "required": true,
                         "schema": {
-                            "$ref": "#/definitions/models.CreateSandboxRequest"
+                            "$ref": "#/definitions/models.EnsureSandboxRequest"
                         }
                     }
                 ],
                 "responses": {
+                    "200": {
+                        "description": "Reused or started",
+                        "schema": {
+                            "$ref": "#/definitions/models.CreateSandboxResponse"
+                        }
+                    },
                     "201": {
                         "description": "Created",
                         "schema": {
@@ -476,8 +503,20 @@
                             "$ref": "#/definitions/internal_api.ErrorResponse"
                         }
                     },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.ErrorResponse"
+                        }
+                    },
                     "408": {
                         "description": "Request Timeout",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.ErrorResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
                         "schema": {
                             "$ref": "#/definitions/internal_api.ErrorResponse"
                         }
@@ -504,7 +543,7 @@
                         "ApiKeyAuth": []
                     }
                 ],
-                "description": "Returns detailed info about the sandbox including ports, resources, and expiration.",
+                "description": "Returns detailed info about the sandbox including tags, ports, resources, and expiration.",
                 "produces": [
                     "application/json"
                 ],
@@ -1906,6 +1945,88 @@
                 }
             }
         },
+        "/sandboxes/{id}/tags": {
+            "put": {
+                "security": [
+                    {
+                        "ApiKeyAuth": []
+                    }
+                ],
+                "description": "Send {\"tags\":{}} to clear the tag set.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "sandboxes"
+                ],
+                "summary": "Replace all sandbox tags",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Sandbox ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "Complete tag set",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/models.SandboxTags"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/models.SandboxTags"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.ErrorResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.ErrorResponse"
+                        }
+                    },
+                    "408": {
+                        "description": "Request Timeout",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.ErrorResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.ErrorResponse"
+                        }
+                    },
+                    "413": {
+                        "description": "Request Entity Too Large",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.ErrorResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.ErrorResponse"
+                        }
+                    }
+                }
+            }
+        },
         "/sandboxes/{id}/terminal": {
             "get": {
                 "security": [
@@ -2320,6 +2441,20 @@
                 }
             }
         },
+        "internal_api.sandboxList": {
+            "type": "object",
+            "properties": {
+                "message": {
+                    "type": "string"
+                },
+                "sandboxes": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/models.SandboxSummary"
+                    }
+                }
+            }
+        },
         "models.CapabilitiesResponse": {
             "type": "object",
             "properties": {
@@ -2500,6 +2635,11 @@
                     "type": "string",
                     "example": "node:24"
                 },
+                "name": {
+                    "description": "Optional lowercase DNS label outside the sbx- namespace.",
+                    "type": "string",
+                    "example": "dev-box"
+                },
                 "ports": {
                     "description": "container ports to expose, e.g. [\"3000\", \"8080/tcp\"]. First port is the default for proxy routing.",
                     "type": "array",
@@ -2522,6 +2662,13 @@
                 "security": {
                     "$ref": "#/definitions/models.SecurityOptions"
                 },
+                "tags": {
+                    "description": "Up to 32 key/value pairs.",
+                    "type": "object",
+                    "additionalProperties": {
+                        "type": "string"
+                    }
+                },
                 "timeout": {
                     "description": "seconds until auto-stop, 0 = default (900s)",
                     "type": "integer",
@@ -2532,11 +2679,37 @@
         "models.CreateSandboxResponse": {
             "type": "object",
             "properties": {
+                "action": {
+                    "type": "string",
+                    "enum": [
+                        "created",
+                        "reused",
+                        "started"
+                    ]
+                },
+                "sandbox": {
+                    "$ref": "#/definitions/models.CreatedSandbox"
+                }
+            }
+        },
+        "models.CreateSnapshotRequest": {
+            "type": "object",
+            "properties": {
+                "name": {
+                    "type": "string"
+                }
+            }
+        },
+        "models.CreatedSandbox": {
+            "type": "object",
+            "properties": {
                 "id": {
                     "type": "string"
                 },
+                "image": {
+                    "type": "string"
+                },
                 "name": {
-                    "description": "auto-generated name (e.g. \"eager-turing\")",
                     "type": "string"
                 },
                 "ports": {
@@ -2546,17 +2719,81 @@
                         "type": "string"
                     }
                 },
+                "state": {
+                    "type": "string"
+                },
+                "tags": {
+                    "type": "object",
+                    "additionalProperties": {
+                        "type": "string"
+                    }
+                },
                 "url": {
                     "description": "proxy URL, e.g. \"http://eager-turing.localhost\"",
                     "type": "string"
                 }
             }
         },
-        "models.CreateSnapshotRequest": {
+        "models.EnsureSandboxRequest": {
             "type": "object",
+            "required": [
+                "image",
+                "name"
+            ],
             "properties": {
+                "env": {
+                    "description": "extra environment variables (e.g. [\"KEY=VALUE\"])",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "image": {
+                    "type": "string",
+                    "example": "node:24"
+                },
                 "name": {
-                    "type": "string"
+                    "description": "Lowercase DNS label outside the sbx- namespace.",
+                    "type": "string",
+                    "example": "dev-box"
+                },
+                "ports": {
+                    "description": "container ports to expose, e.g. [\"3000\", \"8080/tcp\"]. First port is the default for proxy routing.",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    },
+                    "example": [
+                        "3000",
+                        "8080"
+                    ]
+                },
+                "resources": {
+                    "description": "Defaults: 1 GiB RAM, 1 vCPU and profile-specific limits.",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/models.ResourceLimits"
+                        }
+                    ]
+                },
+                "security": {
+                    "$ref": "#/definitions/models.SecurityOptions"
+                },
+                "start": {
+                    "description": "Start a matching stopped sandbox.",
+                    "type": "boolean"
+                },
+                "tags": {
+                    "description": "Up to 32 key/value pairs, applied only on creation.",
+                    "type": "object",
+                    "additionalProperties": {
+                        "type": "string"
+                    }
+                },
+                "timeout": {
+                    "description": "seconds until auto-stop, 0 = default (900s)",
+                    "type": "integer",
+                    "example": 900
                 }
             }
         },
@@ -2799,6 +3036,10 @@
                         "type": "string"
                     }
                 },
+                "name": {
+                    "description": "Optional name for the new sandbox.",
+                    "type": "string"
+                },
                 "ports": {
                     "type": "array",
                     "items": {
@@ -2810,6 +3051,13 @@
                 },
                 "security": {
                     "$ref": "#/definitions/models.SecurityOptions"
+                },
+                "tags": {
+                    "description": "Tags for the new sandbox.",
+                    "type": "object",
+                    "additionalProperties": {
+                        "type": "string"
+                    }
                 },
                 "timeout": {
                     "type": "integer"
@@ -2843,7 +3091,7 @@
                     "$ref": "#/definitions/models.ExecCommandRequest"
                 },
                 "sandbox": {
-                    "$ref": "#/definitions/models.CreateSandboxRequest"
+                    "$ref": "#/definitions/models.SandboxOptions"
                 }
             }
         },
@@ -2886,6 +3134,12 @@
                 "status": {
                     "type": "string"
                 },
+                "tags": {
+                    "type": "object",
+                    "additionalProperties": {
+                        "type": "string"
+                    }
+                },
                 "url": {
                     "type": "string"
                 }
@@ -2907,6 +3161,52 @@
                 }
             }
         },
+        "models.SandboxOptions": {
+            "type": "object",
+            "required": [
+                "image"
+            ],
+            "properties": {
+                "env": {
+                    "description": "extra environment variables (e.g. [\"KEY=VALUE\"])",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "image": {
+                    "type": "string",
+                    "example": "node:24"
+                },
+                "ports": {
+                    "description": "container ports to expose, e.g. [\"3000\", \"8080/tcp\"]. First port is the default for proxy routing.",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    },
+                    "example": [
+                        "3000",
+                        "8080"
+                    ]
+                },
+                "resources": {
+                    "description": "Defaults: 1 GiB RAM, 1 vCPU and profile-specific limits.",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/models.ResourceLimits"
+                        }
+                    ]
+                },
+                "security": {
+                    "$ref": "#/definitions/models.SecurityOptions"
+                },
+                "timeout": {
+                    "description": "seconds until auto-stop, 0 = default (900s)",
+                    "type": "integer",
+                    "example": 900
+                }
+            }
+        },
         "models.SandboxStats": {
             "type": "object",
             "properties": {
@@ -2925,6 +3225,61 @@
                 "pids": {
                     "description": "number of running processes",
                     "type": "integer"
+                }
+            }
+        },
+        "models.SandboxSummary": {
+            "type": "object",
+            "properties": {
+                "expires_at": {
+                    "type": "string"
+                },
+                "id": {
+                    "type": "string"
+                },
+                "image": {
+                    "type": "string"
+                },
+                "image_ref": {
+                    "type": "string"
+                },
+                "name": {
+                    "type": "string"
+                },
+                "ports": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "state": {
+                    "type": "string"
+                },
+                "status": {
+                    "type": "string"
+                },
+                "tags": {
+                    "type": "object",
+                    "additionalProperties": {
+                        "type": "string"
+                    }
+                },
+                "url": {
+                    "type": "string"
+                }
+            }
+        },
+        "models.SandboxTags": {
+            "type": "object",
+            "required": [
+                "tags"
+            ],
+            "properties": {
+                "tags": {
+                    "type": "object",
+                    "additionalProperties": {
+                        "type": "string"
+                    }
                 }
             }
         },

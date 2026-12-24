@@ -154,6 +154,42 @@ func BenchmarkSQLiteRepositoryFindAll(b *testing.B) {
 	})
 }
 
+func BenchmarkSQLiteListTagged(b *testing.B) {
+	for _, size := range []int{100, 1000, 10000} {
+		b.Run(fmt.Sprintf("records=%d", size), func(b *testing.B) {
+			benchmarkListTagged(b, size)
+		})
+	}
+}
+
+func benchmarkListTagged(b *testing.B, size int) {
+	repo := newPerformanceRepository(b, "memory", size)
+	if err := repo.db.Exec(`INSERT INTO sandbox_tags(sandbox_id, key, value)
+		SELECT id, 'team', substr(id, -2) FROM sandboxes
+		UNION ALL SELECT id, 'env', 'test' FROM sandboxes`).Error; err != nil {
+		b.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name    string
+		filters map[string]string
+		want    int
+	}{
+		{"all", nil, size},
+		{"selective", map[string]string{"env": "test", "team": "42"}, size / 100},
+		{"miss", map[string]string{"env": "prod"}, 0},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				_, rows, err := repo.ListTagged(b.Context(), "benchmark", tc.filters)
+				if err != nil || len(rows) != tc.want {
+					b.Fatalf("rows=%d err=%v", len(rows), err)
+				}
+			}
+		})
+	}
+}
+
 func BenchmarkSQLiteRepositoryLookup(b *testing.B) {
 	benchmarkSQLiteRepository(b, func(repo *Repository) error {
 		id := "public-000000"

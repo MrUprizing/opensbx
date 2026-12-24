@@ -14,7 +14,7 @@ import (
 
 func TestSnapshotAndCloneOperations(t *testing.T) {
 	const item = `{"id":"snap-1","name":"Base_1.0","sandbox_id":"sbx-123","runtime":"docker","size":234,"created_at":"2026-02-01T12:00:00Z"}`
-	const created = `{"id":"sbx-new","name":"new","ports":[]}`
+	const created = `{"action":"created","sandbox":{"id":"sbx-new","name":"new","image":"local","state":"running","ports":[],"url":"","tags":{"team":"api","env":"dev"}}}`
 	path := writeTemplate(t, `version: 1
 snapshot: Base_1.0
 resources: {memory: 1GiB}
@@ -45,14 +45,14 @@ security: {read_only: true}
 			"DELETE /v1/snapshots/snap-1", "", "", `{"id":"snap-1","status":"removed"}` + "\n"},
 		{[]string{"clone", "demo", "-q"}, true,
 			"POST /v1/sandboxes/sbx-123/clone", `{}`, created, "sbx-new\n"},
-		{[]string{"sandbox", "clone", "sbx-123", "--ttl", "30m", "--cpus", "1.5", "--pids-limit", "64", "--network", "none", "--no-new-privileges", "--env", "K=v", "--json"}, true,
-			"POST /v1/sandboxes/sbx-123/clone", `{"timeout":1800,"resources":{"cpus":1.5,"pids":64},"security":{"network":"none","no_new_privileges":true},"env":["K=v"]}`, created, created + "\n"},
+		{[]string{"sandbox", "clone", "sbx-123", "--name", "new", "--tag", "team=api", "--tag", "env=dev", "--ttl", "30m", "--cpus", "1.5", "--pids-limit", "64", "--network", "none", "--no-new-privileges", "--env", "K=v", "--json"}, true,
+			"POST /v1/sandboxes/sbx-123/clone", `{"name":"new","tags":{"team":"api","env":"dev"},"timeout":1800,"resources":{"cpus":1.5,"pids":64},"security":{"network":"none","no_new_privileges":true},"env":["K=v"]}`, created, created + "\n"},
 		{[]string{"create", "--snapshot", "Base_1.0", "--quiet"}, false,
 			"POST /v1/snapshots/Base_1.0/restore", `{}`, created, "sbx-new\n"},
-		{[]string{"sandbox", "create", "--snapshot", "snap-1", "--storage", "2GiB", "--read-only=false", "-p", "8080/udp", "-e", "A=1,2"}, false,
-			"POST /v1/snapshots/snap-1/restore", `{"resources":{"storage_mib":2048},"security":{"read_only":false},"ports":["8080/udp"],"env":["A=1,2"]}`, created, "id: sbx-new\n"},
-		{[]string{"create", "--template", path, "--read-only=false", "-p", "8080", "--ttl", "1m", "-e", "BASE=flag", "-q"}, false,
-			"POST /v1/snapshots/Base_1.0/restore", `{"resources":{"memory":1024},"security":{"read_only":false},"ports":["8080"],"timeout":60,"env":["BASE=flag","OTHER=keep"]}`, created, "sbx-new\n"},
+		{[]string{"sandbox", "create", "--snapshot", "snap-1", "--name", "new", "--tag", "team=api", "--storage", "2GiB", "--read-only=false", "-p", "8080/udp", "-e", "A=1,2"}, false,
+			"POST /v1/snapshots/snap-1/restore", `{"name":"new","tags":{"team":"api"},"resources":{"storage_mib":2048},"security":{"read_only":false},"ports":["8080/udp"],"env":["A=1,2"]}`, created, "id: sbx-new\n"},
+		{[]string{"create", "--template", path, "--name", "new", "--tag", "team=api", "--read-only=false", "-p", "8080", "--ttl", "1m", "-e", "BASE=flag", "-q"}, false,
+			"POST /v1/snapshots/Base_1.0/restore", `{"name":"new","tags":{"team":"api"},"resources":{"memory":1024},"security":{"read_only":false},"ports":["8080"],"timeout":60,"env":["BASE=flag","OTHER=keep"]}`, created, "sbx-new\n"},
 	} {
 		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
 			var calls atomic.Int32
@@ -90,6 +90,8 @@ security: {read_only: true}
 			}
 			if strings.HasPrefix(tc.want, "id: ") || strings.HasPrefix(tc.want, `"id":`) {
 				require.Contains(t, out.String(), tc.want)
+			} else if strings.HasPrefix(tc.want, "{") {
+				require.JSONEq(t, tc.want, out.String())
 			} else {
 				require.Equal(t, tc.want, out.String())
 			}

@@ -49,6 +49,9 @@ opensbx stop
 
 Image pulls are explicit; images already cached by the runtime are not imported
 automatically. Use `opensbx doctor` to check local prerequisites and server access.
+For a [named sandbox](docs/usage.md#names-tags-and-ensure), run
+`opensbx sandbox ensure frontend --image node:22-alpine --tag project=demo`.
+Repeat the command to reuse the same ID. Add `--start` to start a stopped sandbox.
 For a one-off command, `opensbx run node:22 -- node --version` removes its sandbox
 after execution. Use `opensbx run -it node:22 -- sh` for an interactive shell.
 See [templates and one-off runs](docs/usage.md#templates-and-one-off-runs) and

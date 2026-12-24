@@ -223,7 +223,7 @@ func (h *harness) emptyDB() error {
 		return err
 	}
 	defer closeDB()
-	for _, model := range []any{&database.Sandbox{}, &database.Command{}, &database.Snapshot{}} {
+	for _, model := range []any{&database.Sandbox{}, &database.Command{}, &database.Snapshot{}, &database.Operation{}} {
 		var n int64
 		if err := db.Model(model).Count(&n).Error; err != nil {
 			return err
@@ -231,6 +231,13 @@ func (h *harness) emptyDB() error {
 		if n != 0 {
 			return fmt.Errorf("%T retains %d test records", model, n)
 		}
+	}
+	var tags int64
+	if err := db.Table("sandbox_tags").Count(&tags).Error; err != nil {
+		return err
+	}
+	if tags != 0 {
+		return fmt.Errorf("sandbox_tags retains %d test records", tags)
 	}
 	entries, err := os.ReadDir(filepath.Join(h.data, "runtimes", h.runtime, "sandbox.db.snapshots"))
 	if err != nil && !os.IsNotExist(err) {

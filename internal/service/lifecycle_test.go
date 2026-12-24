@@ -89,7 +89,7 @@ func TestProvisionRejectsUnreadablePinnedConfigBeforeMaterialization(t *testing.
 	readErr := errors.New("missing image config")
 	image := sandbox.Image{Content: unreadableConfig{err: readErr}}
 	opts := sandbox.CreateOptions{Security: sandbox.SecurityOptions{Profile: "restricted"}}
-	_, err := s.provision(t.Context(), opts, false, &image, "", false)
+	_, err := s.provision(t.Context(), opts, provisionRequest{pinned: &image})
 	require.ErrorIs(t, err, readErr)
 	require.Zero(t, cache.materializations)
 	require.Empty(t, engine.calls)

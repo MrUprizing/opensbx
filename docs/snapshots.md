@@ -14,14 +14,18 @@ opensbx snapshot inspect node-ready --json
 # A direct clone does not leave a named snapshot.
 clone_id=$(opensbx clone "$source_id" --quiet)
 opensbx rm "$source_id"
-copy_id=$(opensbx create --snapshot node-ready --ttl 30m --cpus 2 --quiet)
+copy_id=$(opensbx create --snapshot node-ready --name frontend --tag env=dev --ttl 30m --cpus 2 --quiet)
 opensbx exec "$copy_id" -- cat /work/status
 opensbx snapshot rm node-ready
 opensbx rm "$clone_id"
 opensbx rm "$copy_id"
 ```
 
-Use a full snapshot ID or exact name. Names are 1–64 ASCII letters, digits,
+Cloning and restoring create a new sandbox with its own [name and tags](usage.md#names-tags-and-ensure).
+The source's name and tags are never inherited. The snapshot and sandbox
+names belong to separate namespaces.
+
+Use a full snapshot ID or exact name. Snapshot names are 1–64 ASCII letters, digits,
 periods, underscores or hyphens, starting with a letter or digit. The generated
 `snap-` plus 32 lowercase hex digits format is reserved. Omit `--name` to use
 the ID. The following version 1 template works with `opensbx create --template

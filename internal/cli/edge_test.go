@@ -52,6 +52,7 @@ func TestManagementFailuresDoNotPrintSuccess(t *testing.T) {
 	})
 	for _, args := range []string{
 		"health", "snapshot create demo", "snapshot ls", "create --snapshot snap",
+		"sandbox ensure demo --image node", "sandbox tags demo", "sandbox tags demo --clear",
 		"command list demo", "command wait demo cmd", "command inspect demo cmd",
 		"exec demo -- sh", "logs demo cmd", "file push demo INPUT /guest",
 		"warm node", "warm ls", "warm rm --all", "warm history clear",
@@ -76,6 +77,9 @@ func TestManagementFailuresDoNotPrintSuccess(t *testing.T) {
 func TestMalformedResponsesAreNotReportedAsSuccess(t *testing.T) {
 	for _, tc := range []struct{ args, reply, want string }{
 		{"create node -q", `{}`, "missing sandbox ID"},
+		{"sandbox ensure demo --image node -q", `{"id":"sbx-old"}`, "outcome is uncertain"},
+		{"sandbox tags demo", `{"id":"sbx-123"}`, "missing tags"},
+		{"sandbox tags demo --set env=test", `{"tags":null}`, "outcome is uncertain"},
 		{"exec demo -dq -- sh", `{"command":{"id":"cmd","sandbox_id":"other"}}`, "valid command identity"},
 		{"file read demo /file", `[]`, "invalid file response"},
 		{"file list demo", `{"output":123}`, "missing text"},

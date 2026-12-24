@@ -1,6 +1,7 @@
 package applecontainer
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -115,6 +116,7 @@ func (c *Client) Create(ctx context.Context, req runtimeio.CreateSandboxRequest)
 		release()
 		deadline := c.now().Add(req.TTL())
 		op := database.Operation{ID: "container:" + id, RuntimeKind: "container", PublicID: sandbox.CreationID(ctx, id), NativeID: id, NativeName: id, Token: id, Kind: "create", Deadline: &deadline}
+		op.PublicName = cmp.Or(req.Name, op.PublicID)
 		if err := c.repo.BeginCreate(op); err != nil {
 			return result, err
 		}
@@ -137,7 +139,7 @@ func (c *Client) Create(ctx context.Context, req runtimeio.CreateSandboxRequest)
 		if createErr != nil {
 			// Preserve a recovery record if rollback cannot complete. Only this
 			// random, app-labelled resource can be touched by cleanup.
-			row := database.Sandbox{ID: sandbox.CreationID(ctx, id), NativeID: id, Name: sandbox.CreationID(ctx, id), Image: sandbox.CreationImage(ctx, req.Image), Ports: database.JSONMap(mapped), RuntimeKind: "container", AttemptToken: id, ExpiresAt: &deadline}
+			row := database.Sandbox{ID: op.PublicID, NativeID: id, Name: op.PublicName, Image: sandbox.CreationImage(ctx, req.Image), Ports: database.JSONMap(mapped), RuntimeKind: "container", AttemptToken: id, ExpiresAt: &deadline}
 			if len(ports) > 0 {
 				row.Port = ports[0]
 			}
@@ -159,7 +161,7 @@ func (c *Client) Create(ctx context.Context, req runtimeio.CreateSandboxRequest)
 			}
 			continue
 		}
-		row := database.Sandbox{ID: sandbox.CreationID(ctx, id), NativeID: id, Name: sandbox.CreationID(ctx, id), Image: sandbox.CreationImage(ctx, req.Image), Ports: database.JSONMap(mapped), RuntimeKind: "container", AttemptToken: id, ExpiresAt: &deadline}
+		row := database.Sandbox{ID: op.PublicID, NativeID: id, Name: op.PublicName, Tags: req.Tags, Image: sandbox.CreationImage(ctx, req.Image), Ports: database.JSONMap(mapped), RuntimeKind: "container", AttemptToken: id, ExpiresAt: &deadline}
 		if len(ports) > 0 {
 			row.Port = ports[0]
 		}
@@ -186,7 +188,7 @@ func (c *Client) Create(ctx context.Context, req runtimeio.CreateSandboxRequest)
 		}
 		committed = true
 		c.scheduleDeadline(id, deadline, deadline.Sub(c.now()))
-		return runtimeio.CreateSandboxResponse{ID: id, Name: id, Ports: ports}, nil
+		return runtimeio.CreateSandboxResponse{ID: id, Name: row.Name, Ports: ports}, nil
 	}
 	return result, fmt.Errorf("runtime: Apple container create/start failed after 3 attempts: %w", lastErr)
 }

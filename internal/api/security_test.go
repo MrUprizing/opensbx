@@ -21,6 +21,10 @@ func TestRESTAndMCPPreserveExplicitControls(t *testing.T) {
 	body := `{"image":"alpine","security":{"profile":"compatible","network":"none","read_only":false,"drop_all_capabilities":true,"no_new_privileges":true},"resources":{"pids":64,"storage_mib":2048}}`
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, httptest.NewRequest("POST", "/v1/sandboxes/secure", strings.NewReader(body)))
+	require.Equal(t, http.StatusNotFound, w.Code)
+	require.Empty(t, app.createRequest.Image)
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest("POST", "/v1/sandboxes", strings.NewReader(body)))
 	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
 	want := app.createRequest.Security
 	require.Equal(t, "none", want.Network)
@@ -46,14 +50,14 @@ func TestRESTRejectsInvalidOrOversizedBodiesBeforeDispatch(t *testing.T) {
 		body   string
 		status int
 	}{
-		{`{"image":"alpine"}`, 400},
+		{`{"image":""}`, 400},
 		{`{"image":"alpine","security":{"read_ony":true}}`, 400},
 		{valid + `{}`, 400},
 		{atLimit + " ", 413},
 		{atLimit, 201},
 	} {
 		w := httptest.NewRecorder()
-		req := httptest.NewRequest("POST", "/v1/sandboxes/secure", bytes.NewBufferString(tc.body))
+		req := httptest.NewRequest("POST", "/v1/sandboxes", bytes.NewBufferString(tc.body))
 		req.ContentLength = -1
 		r.ServeHTTP(w, req)
 		require.Equal(t, tc.status, w.Code)

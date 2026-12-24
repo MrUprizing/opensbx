@@ -223,7 +223,7 @@ func (p *warmManager) prepare(ctx context.Context, key sandbox.WarmImage) (sandb
 	}
 	// The watchdog expires individual guests, not their targets.
 	opts := sandbox.CreateOptions{Image: key.Ref, Resources: key.Resources, Timeout: 24 * time.Hour}
-	item, err := p.app.provision(ctx, opts, true, &image, "", true)
+	item, err := p.app.provision(ctx, opts, provisionRequest{ephemeral: true, pinned: &image, reserve: true})
 	if err != nil {
 		return sandbox.Created{}, err
 	}

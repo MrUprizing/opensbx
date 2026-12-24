@@ -37,7 +37,17 @@ func Open(path string) (*gorm.DB, error) {
 		_ = pool.Close()
 		return nil, fmt.Errorf("database: set busy timeout: %w", err)
 	}
-	err = db.AutoMigrate(&Sandbox{}, &Command{}, &Operation{}, &Snapshot{}, &WarmHistory{})
+	err = db.AutoMigrate(&Sandbox{}, &sandboxTag{}, &Command{}, &Operation{}, &Snapshot{}, &WarmHistory{})
+	if err == nil {
+		// Preserve legacy NULL runtimes. A duplicate in a known runtime must
+		// fail migration without silently choosing or renaming an owner.
+		err = db.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_sandboxes_runtime_name
+				ON sandboxes(runtime_kind, name) WHERE name <> '';
+			CREATE UNIQUE INDEX IF NOT EXISTS idx_operations_runtime_name
+				ON operations(runtime_kind, public_name) WHERE public_name <> '';
+			CREATE TRIGGER IF NOT EXISTS delete_sandbox_tags AFTER DELETE ON sandboxes
+				BEGIN DELETE FROM sandbox_tags WHERE sandbox_id = OLD.id; END`).Error
+	}
 	if err == nil {
 		// The new history index also covers sandbox-only reads and deletes.
 		// Retire prefix indexes only after their replacement is in place.

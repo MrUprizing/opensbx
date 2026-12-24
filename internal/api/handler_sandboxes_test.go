@@ -24,21 +24,23 @@ func TestListSandboxes(t *testing.T) {
 func TestCreateSandbox(t *testing.T) {
 	r := newRouter(&stub{
 		create: func(req models.CreateSandboxRequest) (models.CreateSandboxResponse, error) {
-			return models.CreateSandboxResponse{
+			return models.CreateSandboxResponse{Action: "created", CreatedSandbox: models.CreatedSandbox{
 				ID:    "abc123",
 				Name:  "eager-turing",
+				Image: req.Image,
+				State: "running",
 				URL:   "http://eager-turing.localhost:9090",
 				Ports: []string{"3000/tcp"},
-			}, nil
+			}}, nil
 		},
 	})
 
 	w := do(r, "POST", "/v1/sandboxes", map[string]any{"image": "nextjs-docker:latest"})
 	assert.Equal(t, 201, w.Code)
-	body := w.Body.String()
-	assert.Contains(t, body, "abc123")
-	assert.Contains(t, body, "eager-turing")
-	assert.Contains(t, body, "http://eager-turing.localhost:9090")
+	assert.JSONEq(t, `{"action":"created","sandbox":{
+		"id":"abc123","name":"eager-turing","image":"nextjs-docker:latest","state":"running",
+		"url":"http://eager-turing.localhost:9090","ports":["3000/tcp"],"tags":{}
+	}}`, w.Body.String())
 }
 
 func TestCreateSandbox_MissingImage(t *testing.T) {
@@ -145,7 +147,7 @@ func TestCreateSandbox_WithResourcesAndTimeout(t *testing.T) {
 	r := newRouter(&stub{
 		create: func(req models.CreateSandboxRequest) (models.CreateSandboxResponse, error) {
 			captured = req
-			return models.CreateSandboxResponse{ID: "abc123", Ports: []string{"3000/tcp"}}, nil
+			return models.CreateSandboxResponse{Action: "created", CreatedSandbox: models.CreatedSandbox{ID: "abc123", Ports: []string{"3000/tcp"}}}, nil
 		},
 	})
 
@@ -226,7 +228,7 @@ func TestCreateSandbox_DefaultResources(t *testing.T) {
 	r := newRouter(&stub{
 		create: func(req models.CreateSandboxRequest) (models.CreateSandboxResponse, error) {
 			captured = req
-			return models.CreateSandboxResponse{ID: "test123"}, nil
+			return models.CreateSandboxResponse{Action: "created", CreatedSandbox: models.CreatedSandbox{ID: "test123"}}, nil
 		},
 	})
 

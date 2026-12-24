@@ -59,6 +59,20 @@ requested text contains invalid UTF-8. Use `file_pull` for binary files.
 
 ## Prepare and reuse a sandbox
 
+Use `sandbox_ensure` with `{"name":"frontend","image":"node:24","tags":{"project":"app"}}`
+to create a persistent sandbox or return a compatible owner. Add `start: true`
+to start a stopped sandbox. Supply the same effective security settings on
+each request; an image or policy mismatch returns `CONFLICT`. Creation options
+such as tags and environment apply only to a new sandbox. `sandbox_create`
+always requires a fresh name or generates one. Both tools, `sandbox_clone`
+and `snapshot_restore` return `action` and a `sandbox` object; use `sandbox.id`
+in later calls. Actions are `created`, `reused` and `started`.
+
+`sandbox_list` accepts an optional `tags` object and requires every pair to
+match. `sandbox_get` includes current tags. `sandbox_set_tags` takes `id` and
+`tags` and replaces all tags atomically; `{}` clears them. See the
+[name and tag limits](usage.md#names-tags-and-ensure).
+
 1. Select a managed image with `image_list` or `image_get`. `image_pull`
    explicitly contacts a registry. Use `sandbox_create` with the desired
    `image`, `security`, `resources`, `ports` and `timeout` in seconds.

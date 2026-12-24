@@ -26,7 +26,6 @@ type Client struct {
 	cli            *moby.Client
 	repo           *database.Repository
 	lifecycle      runtimeio.Lifecycle
-	names          sync.Map          // reserved until ownership is durable or rolled back
 	timersMu       sync.Mutex        // protects timer replacement and cancellation
 	timers         sync.Map          // map[containerID]*timerEntry
 	commands       sync.Map          // map[cmdID]*runningCommand

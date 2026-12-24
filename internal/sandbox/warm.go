@@ -35,6 +35,6 @@ type WarmService interface {
 // Only the daemon may inspect or consume a private reserve.
 type WarmRuntime interface {
 	CheckWarm(context.Context, SandboxID, WarmImage) error
-	ClaimWarm(context.Context, SandboxID, WarmImage, ResourceLimits, bool, time.Duration) error
+	ClaimWarm(context.Context, SandboxID, WarmImage, CreateOptions, bool) error
 	DiscardWarm(context.Context, SandboxID) error
 }

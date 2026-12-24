@@ -102,7 +102,7 @@ func TestShutdownDrainsSilentUpgradedRun(t *testing.T) {
 	}})
 	result := make(chan error, 1)
 	go func() {
-		req := models.TerminalRequest{Sandbox: &models.CreateSandboxRequest{Image: "local"}, Exec: models.ExecCommandRequest{Command: "sleep"}, TerminalControl: models.TerminalControl{Type: "start"}}
+		req := models.TerminalRequest{Sandbox: &models.SandboxOptions{Image: "local"}, Exec: models.ExecCommandRequest{Command: "sleep"}, TerminalControl: models.TerminalControl{Type: "start"}}
 		_, err := c.Terminal(ctx, "", req, nil, io.Discard, io.Discard, nil)
 		result <- err
 	}()
@@ -147,7 +147,7 @@ func TestRunErrorAfterBinaryOutputIsNotAnExit(t *testing.T) {
 		return 0, errors.New("cleanup pending")
 	}})
 	var out bytes.Buffer
-	_, err := c.Run(t.Context(), models.RunRequest{Sandbox: models.CreateSandboxRequest{Image: "local"}, Exec: models.ExecCommandRequest{Command: "demo"}}, io.Discard, &out)
+	_, err := c.Run(t.Context(), models.RunRequest{Sandbox: models.SandboxOptions{Image: "local"}, Exec: models.ExecCommandRequest{Command: "demo"}}, io.Discard, &out)
 	require.ErrorContains(t, err, "cleanup pending")
 	require.Equal(t, []byte{0xff, 0}, out.Bytes())
 }

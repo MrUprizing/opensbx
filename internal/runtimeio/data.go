@@ -13,6 +13,8 @@ type ResourceLimits struct {
 	CPUs   float64
 }
 type CreateSandboxRequest struct {
+	Name      string
+	Tags      map[string]string
 	Warm      bool
 	Ephemeral bool
 	ImageRef  string

@@ -1,10 +1,10 @@
 package api
 
 import (
-	"encoding/json"
-	"io"
 	"net/http"
+	"net/url"
 
+	"opensbx/internal/sandbox"
 	"opensbx/models"
 
 	"github.com/gin-gonic/gin"
@@ -13,31 +13,54 @@ import (
 // listSandboxes handles GET /v1/sandboxes.
 // @Summary      List sandboxes
 // @Param        display query bool false "Include original image references"
+// @Param        tag query []string false "KEY=VALUE filter. Repeat to match all tags; keys must be unique." collectionFormat(multi)
 // @Description  List all sandboxes (running and stopped).
 // @Tags         sandboxes
 // @Produce      json
-// @Success      200  {object}  map[string]interface{}  "List of sandboxes"
+// @Success      200  {object}  sandboxList  "List of sandboxes"
+// @Failure      400  {object}  ErrorResponse
 // @Failure      500  {object}  ErrorResponse
 // @Security     ApiKeyAuth
 // @Router       /sandboxes [get]
 func (h *Handler) listSandboxes(c *gin.Context) {
-	items, err := h.app.list(c.Request.Context(), c.Query("display") == "true")
+	query, err := url.ParseQuery(c.Request.URL.RawQuery)
+	display := query.Get("display")
+	if err != nil || len(query["display"]) > 1 || query.Has("display") && display != "true" && display != "false" {
+		badRequest(c, "invalid sandbox query")
+		return
+	}
+	for key := range query {
+		if key != "tag" && key != "display" {
+			badRequest(c, "expected only tag and display query parameters")
+			return
+		}
+	}
+	filters, err := sandbox.ParseTags(query["tag"])
+	if err != nil {
+		internalError(c, err)
+		return
+	}
+	items, err := h.app.list(c.Request.Context(), display == "true", filters)
 	if err != nil {
 		internalError(c, err)
 		return
 	}
 
+	result := sandboxList{Sandboxes: items}
 	if len(items) == 0 {
-		c.JSON(http.StatusOK, gin.H{"sandboxes": items, "message": "no sandboxes found"})
-		return
+		result.Message = "no sandboxes found"
 	}
+	c.JSON(http.StatusOK, result)
+}
 
-	c.JSON(http.StatusOK, gin.H{"sandboxes": items})
+type sandboxList struct {
+	Sandboxes []models.SandboxSummary `json:"sandboxes"`
+	Message   string                  `json:"message,omitempty"`
 }
 
 // createSandbox handles POST /v1/sandboxes.
 // @Summary      Create a sandbox
-// @Description  Create from a prepared local OCI image. Use /sandboxes/secure with an explicit policy to reject older servers without security support.
+// @Description  Create from a prepared local OCI image, with optional name, tags and isolation controls.
 // @Tags         sandboxes
 // @Accept       json
 // @Produce      json
@@ -45,41 +68,82 @@ func (h *Handler) listSandboxes(c *gin.Context) {
 // @Success      201   {object}  models.CreateSandboxResponse
 // @Failure      400   {object}  ErrorResponse
 // @Failure      408   {object}  ErrorResponse
+// @Failure      409   {object}  ErrorResponse
 // @Failure      413   {object}  ErrorResponse
 // @Failure      500   {object}  ErrorResponse
 // @Security     ApiKeyAuth
 // @Router       /sandboxes [post]
-// @Router       /sandboxes/secure [post]
 func (h *Handler) createSandbox(c *gin.Context) {
 	var req models.CreateSandboxRequest
-	decoder := json.NewDecoder(c.Request.Body)
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&req); err != nil || req.Image == "" || decoder.Decode(new(any)) != io.EOF {
-		badRequest(c, "expected one sandbox request with an image and recognized fields")
+	if decodeSandboxJSON(c.Request.Body, &req) != nil {
+		badRequest(c, "expected one sandbox request with recognized fields")
 		return
 	}
-	if c.FullPath() == "/v1/sandboxes/secure" && !req.HasSecurityOptions() {
-		badRequest(c, "explicit security options or resource limits required")
-		return
-	}
-
-	if violation := checkCreateLimits(req.Timeout, req.Resources); violation != nil {
-		badRequest(c, violation.rest)
-		return
-	}
-
 	result, err := h.app.Create(c.Request.Context(), req)
 	if err != nil {
 		internalError(c, err)
 		return
 	}
-
 	c.JSON(http.StatusCreated, result)
+}
+
+// @Summary      Ensure a named sandbox exists
+// @Description  Requires name and image. Creates a missing sandbox, reuses a match or starts a stopped match when start is true. Existing tags are preserved. Image or isolation mismatches return 409.
+// @Tags         sandboxes
+// @Accept       json
+// @Produce      json
+// @Param        body  body      models.EnsureSandboxRequest  true  "Named sandbox configuration"
+// @Success      201   {object}  models.CreateSandboxResponse "Created"
+// @Success      200   {object}  models.CreateSandboxResponse "Reused or started"
+// @Failure      400,404,408,409,413,500 {object} ErrorResponse
+// @Security     ApiKeyAuth
+// @Router       /sandboxes/ensure [post]
+func (h *Handler) ensureSandbox(c *gin.Context) {
+	var req models.EnsureSandboxRequest
+	if decodeSandboxJSON(c.Request.Body, &req) != nil {
+		badRequest(c, "expected one ensure request with recognized fields")
+		return
+	}
+	result, err := h.app.Ensure(c.Request.Context(), req)
+	if err != nil {
+		internalError(c, err)
+		return
+	}
+	status := http.StatusOK
+	if result.Action == "created" {
+		status = http.StatusCreated
+	}
+	c.JSON(status, result)
+}
+
+// @Summary      Replace all sandbox tags
+// @Description  Send {"tags":{}} to clear the tag set.
+// @Tags         sandboxes
+// @Accept       json
+// @Produce      json
+// @Param        id path string true "Sandbox ID"
+// @Param        body body models.SandboxTags true "Complete tag set"
+// @Success      200 {object} models.SandboxTags
+// @Failure      400,404,408,409,413,500 {object} ErrorResponse
+// @Security     ApiKeyAuth
+// @Router       /sandboxes/{id}/tags [put]
+func (h *Handler) setSandboxTags(c *gin.Context) {
+	var req models.SandboxTags
+	if decodeSandboxJSON(c.Request.Body, &req) != nil {
+		badRequest(c, "expected one tags object with unique keys and string values")
+		return
+	}
+	result, err := h.app.SetTags(c.Request.Context(), c.Param("id"), req)
+	if err != nil {
+		internalError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, result)
 }
 
 // getSandbox handles GET /v1/sandboxes/:id.
 // @Summary      Inspect a sandbox
-// @Description  Returns detailed info about the sandbox including ports, resources, and expiration.
+// @Description  Returns detailed info about the sandbox including tags, ports, resources, and expiration.
 // @Tags         sandboxes
 // @Produce      json
 // @Param        id   path      string  true  "Sandbox ID"

@@ -41,9 +41,8 @@ func (h *Handler) RegisterRoutes(v1 *gin.RouterGroup) {
 	sb.GET("/:id/terminal", h.terminal)
 	sb.GET("", h.listSandboxes)
 	sb.POST("", h.createSandbox)
-	// An old daemon ignores unknown JSON fields. A distinct route guarantees
-	// that constrained clients never create an unrestricted sandbox there.
-	sb.POST("/secure", h.createSandbox)
+	sb.POST("/ensure", h.ensureSandbox)
+	sb.PUT("/:id/tags", h.setSandboxTags)
 	sb.GET("/:id", h.getSandbox)
 	sb.DELETE("/:id", h.deleteSandbox)
 	sb.POST("/:id/start", h.startSandbox)

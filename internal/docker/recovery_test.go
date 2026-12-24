@@ -143,7 +143,7 @@ func TestCreatePersistsExactIntentBeforeNativeCreateAndClearsMissingResourceOnRe
 	fixture.mu.Lock()
 	fixture.fail["POST /containers/create"] = 500
 	fixture.mu.Unlock()
-	_, err := dc.Create(context.Background(), runtimeio.CreateSandboxRequest{Image: "alpine"})
+	_, err := dc.Create(context.Background(), runtimeio.CreateSandboxRequest{Image: "alpine", Name: "frontend"})
 	if err == nil || !strings.Contains(err.Error(), "create intent") {
 		t.Fatalf("Create() failed native request error=%v; want durable intent retained", err)
 	}
@@ -151,8 +151,8 @@ func TestCreatePersistsExactIntentBeforeNativeCreateAndClearsMissingResourceOnRe
 	if err != nil || len(ops) != 1 || ops[0].Kind != "create" || ops[0].NativeID != "" || ops[0].NativeName == "" || ops[0].Token == "" || ops[0].Deadline == nil {
 		t.Fatalf("pre-native create intent=%+v err=%v", ops, err)
 	}
-	if len(ops) != 1 {
-		t.Fatalf("missing-resource create intent disappeared before retry: %+v", ops)
+	if ops[0].PublicName != "frontend" || strings.Contains(ops[0].NativeName, "frontend") {
+		t.Fatalf("public name must be reserved separately from native recovery: %+v", ops[0])
 	}
 	if err := dc.recovery.Run(context.Background(), ops[0].ID); err != nil {
 		t.Fatalf("same-process recovery for exact absent create name: %v", err)

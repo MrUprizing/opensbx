@@ -35,8 +35,8 @@ type ResourceLimits struct {
 	CPUs       float64 `json:"cpus,omitempty" example:"1.0"`    // fractional CPU limit (e.g. 1.5). Default: 1.0, Max: 4.0
 }
 
-// CreateSandboxRequest is the body for POST /v1/sandboxes
-type CreateSandboxRequest struct {
+// SandboxOptions are shared by persistent creation and ephemeral runs.
+type SandboxOptions struct {
 	Security  *SecurityOptions `json:"security,omitempty"`
 	Image     string           `json:"image" binding:"required" example:"node:24"`
 	Ports     []string         `json:"ports" example:"3000,8080"` // container ports to expose, e.g. ["3000", "8080/tcp"]. First port is the default for proxy routing.
@@ -45,46 +45,71 @@ type CreateSandboxRequest struct {
 	Env       []string         `json:"env"`                       // extra environment variables (e.g. ["KEY=VALUE"])
 }
 
-func (r CreateSandboxRequest) HasSecurityOptions() bool {
-	return r.Security != nil && *r.Security != (SecurityOptions{}) ||
-		r.Resources != nil && (r.Resources.PIDs != nil || r.Resources.StorageMiB != nil)
+// CreateSandboxRequest is the body for POST /v1/sandboxes.
+type CreateSandboxRequest struct {
+	SandboxOptions
+	Name string            `json:"name,omitempty" example:"dev-box"` // Optional lowercase DNS label outside the sbx- namespace.
+	Tags map[string]string `json:"tags,omitempty"`                   // Up to 32 key/value pairs.
 }
 
-// CreateSandboxResponse is the response for POST /v1/sandboxes
+// EnsureSandboxRequest requires both a name and an image.
+type EnsureSandboxRequest struct {
+	SandboxOptions
+	Name  string            `json:"name" binding:"required" example:"dev-box"` // Lowercase DNS label outside the sbx- namespace.
+	Tags  map[string]string `json:"tags,omitempty"`                            // Up to 32 key/value pairs, applied only on creation.
+	Start bool              `json:"start,omitempty"`                           // Start a matching stopped sandbox.
+}
+
+// SandboxTags replaces the complete tag set. An empty object clears all tags.
+type SandboxTags struct {
+	Tags map[string]string `json:"tags" binding:"required"`
+}
+
+// CreateSandboxResponse is shared by create, ensure, clone and restore.
 type CreateSandboxResponse struct {
-	ID    string   `json:"id"`
-	Name  string   `json:"name"`          // auto-generated name (e.g. "eager-turing")
-	Ports []string `json:"ports"`         // exposed container ports, e.g. ["3000/tcp", "8080/tcp"]
-	URL   string   `json:"url,omitempty"` // proxy URL, e.g. "http://eager-turing.localhost"
+	Action         string `json:"action" enums:"created,reused,started"`
+	CreatedSandbox `json:"sandbox"`
+}
+
+type CreatedSandbox struct {
+	ID    string            `json:"id"`
+	Name  string            `json:"name"`
+	Image string            `json:"image"`
+	State string            `json:"state"`
+	Ports []string          `json:"ports"` // exposed container ports, e.g. ["3000/tcp", "8080/tcp"]
+	URL   string            `json:"url"`   // proxy URL, e.g. "http://eager-turing.localhost"
+	Tags  map[string]string `json:"tags"`
 }
 
 // SandboxSummary is a concise view of a sandbox for list endpoints.
 type SandboxSummary struct {
-	ImageRef  string     `json:"image_ref,omitempty"`
-	ID        string     `json:"id"`
-	Name      string     `json:"name"`
-	Image     string     `json:"image"`
-	Status    string     `json:"status"`
-	State     string     `json:"state"`
-	Ports     []string   `json:"ports"`
-	ExpiresAt *time.Time `json:"expires_at,omitempty"`
-	URL       string     `json:"url,omitempty"`
+	Tags      map[string]string `json:"tags"`
+	ImageRef  string            `json:"image_ref,omitempty"`
+	ID        string            `json:"id"`
+	Name      string            `json:"name"`
+	Image     string            `json:"image"`
+	Status    string            `json:"status"`
+	State     string            `json:"state"`
+	Ports     []string          `json:"ports"`
+	ExpiresAt *time.Time        `json:"expires_at,omitempty"`
+	URL       string            `json:"url,omitempty"`
 }
 
 // SandboxDetail is the full inspect response with only relevant fields.
 type SandboxDetail struct {
-	Security   *SecurityPolicy `json:"security,omitempty"`
-	ID         string          `json:"id"`
-	Name       string          `json:"name"`
-	Image      string          `json:"image"`
-	Status     string          `json:"status"`
-	Running    bool            `json:"running"`
-	Ports      []string        `json:"ports"`
-	Resources  ResourceLimits  `json:"resources"`
-	StartedAt  string          `json:"started_at"`
-	FinishedAt string          `json:"finished_at"`
-	ExpiresAt  *time.Time      `json:"expires_at,omitempty"`
-	URL        string          `json:"url,omitempty"`
+	Tags       map[string]string `json:"tags"`
+	Security   *SecurityPolicy   `json:"security,omitempty"`
+	ID         string            `json:"id"`
+	Name       string            `json:"name"`
+	Image      string            `json:"image"`
+	Status     string            `json:"status"`
+	Running    bool              `json:"running"`
+	Ports      []string          `json:"ports"`
+	Resources  ResourceLimits    `json:"resources"`
+	StartedAt  string            `json:"started_at"`
+	FinishedAt string            `json:"finished_at"`
+	ExpiresAt  *time.Time        `json:"expires_at,omitempty"`
+	URL        string            `json:"url,omitempty"`
 }
 
 // RestartResponse is the response for POST /v1/sandboxes/:id/restart

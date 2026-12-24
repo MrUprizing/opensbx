@@ -1,8 +1,8 @@
 package models
 
 type RunRequest struct {
-	Sandbox CreateSandboxRequest `json:"sandbox"`
-	Exec    ExecCommandRequest   `json:"exec"`
+	Sandbox SandboxOptions     `json:"sandbox"`
+	Exec    ExecCommandRequest `json:"exec"`
 }
 
 // RunEvent is one NDJSON record. Data is base64 to preserve arbitrary bytes.
@@ -22,9 +22,9 @@ type RunResult struct {
 // TerminalRequest is the first text message. Only /runs/terminal accepts
 // sandbox options; /sandboxes/{id}/terminal targets an existing sandbox.
 type TerminalRequest struct {
-	Sandbox     *CreateSandboxRequest `json:"sandbox,omitempty"`
-	Exec        ExecCommandRequest    `json:"exec"`
-	Interactive bool                  `json:"interactive"`
+	Sandbox     *SandboxOptions    `json:"sandbox,omitempty"`
+	Exec        ExecCommandRequest `json:"exec"`
+	Interactive bool               `json:"interactive"`
 	TerminalControl
 }
 

@@ -223,7 +223,7 @@ func TestCreatePersistsIntentBeforeNativeCallAndRecoversLostResponse(t *testing.
 			_, _ = io.WriteString(out, `[{"ID":"sha256:native","Configuration":{"Name":"`+imageRef+`","Descriptor":{"Digest":"sha256:native"}},"Variants":[{"Platform":{"Architecture":"arm64","OS":"linux"},"Size":1}]}]`)
 		case len(args) > 0 && args[0] == "create":
 			ops, err := repo.Operations("container")
-			if err != nil || len(ops) != 1 || ops[0].Kind != "create" || ops[0].Token != args[4] || ops[0].NativeID != args[4] {
+			if err != nil || len(ops) != 1 || ops[0].Kind != "create" || ops[0].Token != args[4] || ops[0].NativeID != args[4] || ops[0].PublicName != "frontend" {
 				return fmt.Errorf("native create reached before exact durable intent: ops=%+v err=%v args=%v", ops, err, args)
 			}
 			createObservedIntent = true
@@ -249,7 +249,7 @@ func TestCreatePersistsIntentBeforeNativeCallAndRecoversLostResponse(t *testing.
 	}
 	client = New(repo, runner, func() time.Time { return time.Date(2037, 1, 2, 3, 4, 5, 0, time.UTC) })
 	cleanupAppleTestClient(t, client, db)
-	_, err := client.Create(context.Background(), runtimeio.CreateSandboxRequest{Image: imageRef})
+	_, err := client.Create(context.Background(), runtimeio.CreateSandboxRequest{Image: imageRef, Name: "frontend"})
 	if err == nil || !strings.Contains(err.Error(), "Apple container create failed") || !strings.Contains(err.Error(), "Apple container delete failed") {
 		t.Fatalf("Create() lost-response compensation error=%v", err)
 	}
@@ -257,7 +257,7 @@ func TestCreatePersistsIntentBeforeNativeCallAndRecoversLostResponse(t *testing.
 		t.Fatal("create did not observe its durable token-bound intent before native call")
 	}
 	row, err := repo.FindByID(nativeID)
-	if err != nil || row == nil || row.NativeID != nativeID || row.AttemptToken != nativeID {
+	if err != nil || row == nil || row.NativeID != nativeID || row.AttemptToken != nativeID || row.Name != "frontend" {
 		t.Fatalf("failed rollback did not retain exact ownership: row=%+v err=%v", row, err)
 	}
 	ops, err := repo.Operations("container")

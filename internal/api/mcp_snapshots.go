@@ -44,13 +44,13 @@ func addMCPSnapshotTools(server *mcp.Server, d *facade) {
 		func(ctx context.Context, args snapshotRef) (mcpStatus, error) {
 			return mcpStatus{"deleted"}, d.deleteSnapshot(ctx, args.ID)
 		})
-	addMCPTool(server, "snapshot_restore", "Create a new sandbox from a snapshot id or name. Security is inherited; ports and injected env are not.", mcpAdd,
-		func(ctx context.Context, args restoreArgs) (models.CreateSandboxResponse, error) {
-			return d.restore(ctx, args.ID, args.RestoreRequest, false)
+	addMCPTool(server, "snapshot_restore", "Create a new sandbox from a snapshot id or name. Security is inherited; specify the new name, tags, ports and injected env as needed.", mcpAdd,
+		func(ctx context.Context, args restoreArgs) (mcpCreated, error) {
+			return mcpCreation(d.restore(ctx, args.ID, args.RestoreRequest, false))
 		})
-	addMCPTool(server, "sandbox_clone", "Create an independent copy of a stopped sandbox without retaining a snapshot", mcpAdd,
-		func(ctx context.Context, args restoreArgs) (models.CreateSandboxResponse, error) {
-			return d.restore(ctx, args.ID, args.RestoreRequest, true)
+	addMCPTool(server, "sandbox_clone", "Create an independent copy of a stopped sandbox with optional name and tags, without retaining a snapshot", mcpAdd,
+		func(ctx context.Context, args restoreArgs) (mcpCreated, error) {
+			return mcpCreation(d.restore(ctx, args.ID, args.RestoreRequest, true))
 		})
 	const prefix = "opensbx://snapshots/"
 	server.AddResourceTemplate(&mcp.ResourceTemplate{
