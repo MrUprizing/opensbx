@@ -7,7 +7,6 @@ import (
 	"io"
 	"strconv"
 	"sync"
-	"time"
 
 	"opensbx/internal/database"
 	"opensbx/internal/runtimeio"
@@ -185,11 +184,17 @@ func (r *logReader) Read(p []byte) (int, error) {
 			return 0, domain.ErrLogTruncated
 		}
 		n := copy(p, r.buffer.data[int(r.offset-first):])
-		r.offset += uint64(n)
-		r.buffer.mu.Unlock()
 		if n > 0 {
+			r.offset += uint64(n)
+			r.buffer.mu.Unlock()
 			return n, nil
 		}
+		// Subscribe under the same lock as the empty read to avoid lost writes.
+		if r.buffer.changed == nil {
+			r.buffer.changed = make(chan struct{})
+		}
+		changed := r.buffer.changed
+		r.buffer.mu.Unlock()
 		select {
 		case <-r.closed:
 			return 0, io.ErrClosedPipe
@@ -200,7 +205,7 @@ func (r *logReader) Read(p []byte) (int, error) {
 			if !remaining {
 				return 0, io.EOF
 			}
-		case <-time.After(25 * time.Millisecond):
+		case <-changed:
 		}
 	}
 }

@@ -169,6 +169,54 @@ func TestVMMPrepareAndAttachVerifiedDisk(t *testing.T) {
 	require.EqualValues(t, 3, phase.Load())
 }
 
+func TestVMMStopWaitHonorsExpiredGraceBeforeProbing(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	v := vmm{jailPath: func(string) string {
+		t.Fatal("queried the VMM after the grace period ended")
+		return ""
+	}}
+	v.waitForStop(ctx, randomID(), randomID())
+}
+
+func TestVMMShutdownRetriesOnlyTheStalledStateRead(t *testing.T) {
+	id, token := randomID(), randomID()
+	dir := t.TempDir()
+	jail := filepath.Join(dir, "root")
+	require.NoError(t, os.Mkdir(jail, 0700))
+	require.NoError(t, os.WriteFile(dir+"/owner", []byte(host.Marker(os.Geteuid(), id, token)), 0600))
+	var requests atomic.Int32
+	serveAPI(t, jail, func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "GET", r.Method)
+		switch requests.Add(1) {
+		case 1:
+			fmt.Fprintf(w, `{"id":%q,"state":"Running"}`, id)
+		case 2:
+			// The exiting VMM accepts the first read but never responds.
+			<-r.Context().Done()
+		case 3:
+			assert.NoError(t, os.Remove(jail+"/api.sock"))
+			fmt.Fprintf(w, `{"id":%q,"state":"Running"}`, id)
+		default:
+			t.Errorf("unexpected request %d", requests.Load())
+		}
+	})
+	serveGuest(t, jail, exchange{"shutdown", func(net.Conn, gp.Frame) error {
+		// The vsock stream closes before the guest can acknowledge shutdown.
+		return nil
+	}})
+	v := vmm{
+		jailPath: func(string) string { return jail },
+		run: func(ctx context.Context, action string, r host.Request, _ *os.File) (fcnet.Config, error) {
+			require.NoError(t, ctx.Err())
+			require.Equal(t, "remove", action)
+			require.EqualValues(t, 3, requests.Load())
+			return fcnet.Config{}, nil
+		},
+	}
+	require.NoError(t, v.remove(t.Context(), id, token))
+}
+
 func TestVMMStateAndGracefulCleanup(t *testing.T) {
 	ctx := t.Context()
 	id, token := randomID(), randomID()

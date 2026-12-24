@@ -134,14 +134,27 @@ func (v vmm) remove(ctx context.Context, id, token string) error {
 	}
 	if state == "running" {
 		_ = shutdownGuest(grace, v.jail(id)+"/guest.sock")
-		for grace.Err() == nil {
-			state, err := v.state(grace, id, token)
-			if state == "stopped" || err != nil {
-				break
-			}
-			time.Sleep(10 * time.Millisecond)
-		}
+		v.waitForStop(grace, id, token)
 	}
 	_, err := v.run(ctx, "remove", host.Request{ID: id, Token: token}, nil)
 	return err
+}
+
+func (v vmm) waitForStop(grace context.Context, id, token string) {
+	// The API socket can accept a connection during reboot and never reply.
+	// Give the VMM one poll interval to exit, then bound each read so a
+	// stalled connection cannot consume the entire shutdown grace period.
+	for {
+		select {
+		case <-grace.Done():
+			return
+		case <-time.After(10 * time.Millisecond):
+		}
+		probe, cancel := context.WithTimeout(grace, 50*time.Millisecond)
+		state, err := v.state(probe, id, token)
+		cancel()
+		if state == "stopped" || (err != nil && !errors.Is(err, context.DeadlineExceeded)) {
+			return
+		}
+	}
 }

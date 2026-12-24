@@ -185,6 +185,48 @@ func TestHandshakeFailsClosedOnReservedPIDOrBrokenInput(t *testing.T) {
 	}
 }
 
+func TestLogWriteWakesAllWaitingReadersEvenOnOverwrite(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := &boundedBuffer{limit: 4, tail: true}
+		done := make(chan struct{})
+		defer close(done)
+		type result struct {
+			data string
+			err  error
+		}
+		reads := make(chan result, 2)
+		readers := []*logReader{
+			{buffer: b, done: done, closed: make(chan struct{})},
+			{buffer: b, done: done, closed: make(chan struct{})},
+		}
+		for _, chunk := range []string{"a", "bcde", "fghij"} {
+			for _, r := range readers {
+				go func() {
+					buf := make([]byte, 8)
+					n, err := r.Read(buf)
+					reads <- result{string(buf[:n]), err}
+				}()
+			}
+			synctest.Wait()
+			require.Empty(t, reads)
+			_, err := io.WriteString(b, chunk)
+			require.NoError(t, err)
+			// Both reads must finish without advancing time or closing done.
+			synctest.Wait()
+			require.Len(t, reads, len(readers))
+			for range readers {
+				got := <-reads
+				if len(chunk) > b.limit {
+					require.ErrorIs(t, got.err, sandbox.ErrLogTruncated)
+				} else {
+					require.NoError(t, got.err)
+					require.Equal(t, chunk, got.data)
+				}
+			}
+		}
+	})
+}
+
 func TestLogReaderFollowsRollingTailAndCloseInterruptsBlockedRead(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		b := &boundedBuffer{limit: 5, tail: true}

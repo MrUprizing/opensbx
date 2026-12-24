@@ -80,6 +80,7 @@ type boundedBuffer struct {
 	overflow bool
 	tail     bool
 	total    uint64
+	changed  chan struct{} // Shared by readers waiting for the next write.
 }
 
 func (b *boundedBuffer) Write(p []byte) (int, error) {
@@ -87,6 +88,11 @@ func (b *boundedBuffer) Write(p []byte) (int, error) {
 	defer b.mu.Unlock()
 	n := len(p)
 	b.total += uint64(n)
+	// Wake readers even when this write replaces the entire retained tail.
+	if n > 0 && b.changed != nil {
+		close(b.changed)
+		b.changed = nil
+	}
 	if len(b.data)+n > b.limit {
 		b.overflow = true
 		if b.tail {

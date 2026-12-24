@@ -258,24 +258,9 @@ func (c *Client) startCommand(sandbox string, info containerInfo, req runtimeio.
 	ready, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	defer gate.Close()
-	for {
-		b, readErr := c.run(ready, nil, "exec", sandbox, "/bin/sh", "-c", `command -p cat "$1/identity"`, "opensbx-identity", dir)
-		if readErr == nil {
-			fields := strings.Fields(string(b))
-			if len(fields) != 3 || fields[0] != id {
-				return zero, errors.New("invalid guest command identity")
-			}
-			pid, e1 := strconv.ParseUint(fields[1], 10, 32)
-			start, e2 := strconv.ParseUint(fields[2], 10, 64)
-			if e1 != nil || e2 != nil || pid <= 1 || start == 0 {
-				return zero, errors.New("invalid guest PID identity")
-			}
-			r.pid, r.start = fields[1], fields[2]
-			if _, err := io.WriteString(gate, id+"\n"); err != nil {
-				return zero, errors.New("guest command handshake failed")
-			}
-			return r.snapshot()
-		}
+	// Give the interactive exec a head start. An immediate second CLI often
+	// reaches the guest before the wrapper publishes its identity.
+	for delay := 5 * time.Millisecond; ; delay = 25 * time.Millisecond {
 		select {
 		case <-r.done:
 			return r.snapshot()
@@ -283,7 +268,25 @@ func (c *Client) startCommand(sandbox string, info containerInfo, req runtimeio.
 			_ = gate.Close()
 			_ = p.Kill()
 			return zero, errors.New("guest command handshake timed out; payload was not released")
-		case <-time.After(25 * time.Millisecond):
+		case <-time.After(delay):
 		}
+		b, readErr := c.run(ready, nil, "exec", sandbox, "/bin/sh", "-c", `command -p cat "$1/identity"`, "opensbx-identity", dir)
+		if readErr != nil {
+			continue
+		}
+		fields := strings.Fields(string(b))
+		if len(fields) != 3 || fields[0] != id {
+			return zero, errors.New("invalid guest command identity")
+		}
+		pid, e1 := strconv.ParseUint(fields[1], 10, 32)
+		start, e2 := strconv.ParseUint(fields[2], 10, 64)
+		if e1 != nil || e2 != nil || pid <= 1 || start == 0 {
+			return zero, errors.New("invalid guest PID identity")
+		}
+		r.pid, r.start = fields[1], fields[2]
+		if _, err := io.WriteString(gate, id+"\n"); err != nil {
+			return zero, errors.New("guest command handshake failed")
+		}
+		return r.snapshot()
 	}
 }

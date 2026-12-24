@@ -133,6 +133,43 @@ func handshakeClient(t *testing.T, r Runner) *Client {
 	return New(repo, r, time.Now)
 }
 
+func TestExecCommandAllowsIdentityPublicationAndRetriesSlowGuests(t *testing.T) {
+	for _, tc := range []struct {
+		publishAfter time.Duration
+		wantProbes   int
+	}{
+		{2 * time.Millisecond, 1},
+		{20 * time.Millisecond, 2},
+	} {
+		t.Run(tc.publishAfter.String(), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r, process := commandHandshakeRunner(t, fixtureID, "success")
+				defer process.Kill()
+				c := handshakeClient(t, r)
+				run := r.run
+				start := time.Now()
+				probes := 0
+				r.run = func(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer) error {
+					if args[0] == "exec" {
+						probes++
+						if time.Since(start) < tc.publishAfter {
+							return errors.New("identity not yet published")
+						}
+					}
+					return run(ctx, args, in, out, stderr)
+				}
+				detail, err := c.ExecCommand(t.Context(), fixtureID, runtimeio.ExecCommandRequest{Command: "true"})
+				require.NoError(t, err)
+				require.Nil(t, detail.ExitCode)
+				require.Equal(t, tc.wantProbes, probes)
+				require.Less(t, time.Since(start), tc.publishAfter+25*time.Millisecond)
+				require.NoError(t, process.Kill())
+				synctest.Wait()
+			})
+		})
+	}
+}
+
 func TestExecCommandRejectsInvalidGuestIdentity(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r, process := commandHandshakeRunner(t, fixtureID, "invalid")
