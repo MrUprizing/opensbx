@@ -48,7 +48,11 @@ func TestRejectChangedSchemaWithValidMarkers(t *testing.T) {
 		"ALTER TABLE sandboxes DROP COLUMN generation",
 		"ALTER TABLE operations DROP COLUMN native_name",
 		"DROP TRIGGER delete_sandbox_tags",
+		`DROP TRIGGER delete_sandbox_tags; CREATE TRIGGER delete_sandbox_tags AFTER DELETE ON sandboxes
+			BEGIN DELETE FROM sandbox_tags WHERE sandbox_id <> OLD.id; END`,
 		"DROP INDEX idx_sandboxes_runtime_name; CREATE INDEX idx_sandboxes_runtime_name ON sandboxes(runtime_kind, name)",
+		`DROP INDEX idx_operations_runtime_name; CREATE UNIQUE INDEX idx_operations_runtime_name
+			ON operations(runtime_kind, public_name) WHERE public_name = ''`,
 	} {
 		t.Run(change, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "sandbox.db")
@@ -142,6 +146,41 @@ func TestAdoptionRequiresSuccessfulIntentRetirement(t *testing.T) {
 	require.Error(t, r.DeleteOperation(*stop))
 	require.NoError(t, r.ValidateOperation(*stop))
 	require.NoError(t, r.ClearOperation(*stop))
+}
+
+func TestAdoptionRollsBackWithReplacedOrDuplicateIntent(t *testing.T) {
+	for _, scenario := range []string{"replaced", "duplicate"} {
+		t.Run(scenario, func(t *testing.T) {
+			r := executionRepo(t, ":memory:")
+			// Unnamed attempts are outside the partial unique index.
+			op := namedAttempt("one", "")
+			op.NativeID = "native"
+			row := Sandbox{ID: op.PublicID, NativeID: op.NativeID, RuntimeKind: op.RuntimeKind,
+				AttemptToken: op.Token, Isolation: "default", Security: testsupport.CompatiblePolicy()}
+			require.NoError(t, r.BeginCreate(op))
+			require.NoError(t, r.CommitCreation(op, row))
+
+			other := op
+			other.ID = "two"
+			if scenario == "replaced" {
+				require.NoError(t, r.ClearOperation(op))
+				other.Token = "replacement"
+			}
+			require.NoError(t, r.db.Create(&other).Error)
+			before, err := r.Operations(op.RuntimeKind)
+			require.NoError(t, err)
+
+			candidate := row
+			candidate.ImageManifest = "verified"
+			require.Error(t, r.UpdateProvenance(candidate, true))
+			stored, err := r.FindByID(row.ID)
+			require.NoError(t, err)
+			require.Equal(t, &row, stored)
+			after, err := r.Operations(op.RuntimeKind)
+			require.NoError(t, err)
+			require.Equal(t, before, after)
+		})
+	}
 }
 
 func TestRetiredCreationCannotAdoptAgainOrEraseOwner(t *testing.T) {
