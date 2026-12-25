@@ -27,7 +27,9 @@ func TestRecoverRegistersRetryForEveryOverdueSandboxBeforeCallerBudgetExpires(t 
 	t.Cleanup(func() { _ = dbSQL.Close() })
 	repo := database.NewRepository(db)
 	for _, id := range []string{firstID, secondID} {
-		if err := repo.CreateOwnership(database.Sandbox{ID: id, NativeID: id, RuntimeKind: "container", AttemptToken: id, Name: id, ExpiresAt: &deadline}); err != nil {
+		owner := appleOwner(id)
+		owner.ExpiresAt = &deadline
+		if err := repo.CreateOwnership(owner); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -91,7 +93,9 @@ func TestRecoverInternalWarmupRegistersAllDeadlinesAndReturnsForListenerStartup(
 	t.Cleanup(func() { _ = dbSQL.Close() })
 	repo := database.NewRepository(db)
 	for _, id := range []string{firstID, secondID} {
-		if err := repo.CreateOwnership(database.Sandbox{ID: id, NativeID: id, RuntimeKind: "container", AttemptToken: id, Name: id, ExpiresAt: &deadline}); err != nil {
+		owner := appleOwner(id)
+		owner.ExpiresAt = &deadline
+		if err := repo.CreateOwnership(owner); err != nil {
 			t.Fatal(err)
 		}
 	}

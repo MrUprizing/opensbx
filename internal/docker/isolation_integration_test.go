@@ -9,8 +9,6 @@ import (
 	"time"
 
 	"opensbx/internal/database"
-	"opensbx/internal/runtimeio"
-	"opensbx/internal/sandbox"
 
 	moby "github.com/moby/moby/client"
 	"github.com/stretchr/testify/require"
@@ -46,13 +44,12 @@ func TestIntegrationGVisorLifecycle(t *testing.T) {
 		rows, err := c.repo.FindAll()
 		require.NoError(t, err)
 		for _, row := range rows {
-			require.NoError(t, c.Remove(cleanup, row.RuntimeID()))
+			require.NoError(t, c.Remove(cleanup, row.NativeID))
 		}
 	})
-	created, err := c.Create(ctx, runtimeio.CreateSandboxRequest{
-		Image: "alpine:latest", Security: sandbox.SecurityPolicy{Profile: "compatible"},
-	})
+	created, err := c.Create(ctx, fixtureCreateRequest(t, "alpine:latest"))
 	require.NoError(t, err, "prepare alpine:latest in local Docker before running this test")
+	adoptFixtureCreation(t, ctx, c, created.ID)
 	check := func() {
 		t.Helper()
 		inspect, err := cli.ContainerInspect(ctx, created.ID, moby.ContainerInspectOptions{})

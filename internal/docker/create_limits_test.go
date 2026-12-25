@@ -1,8 +1,8 @@
 package docker
 
 import (
-	"fmt"
 	"math"
+	"net/http"
 	"testing"
 
 	"opensbx/internal/runtimeio"
@@ -17,7 +17,9 @@ func TestCreateInvalidLimitsBeforeDockerOrIntent(t *testing.T) {
 		{CPUs: 1e-10}, {CPUs: 0.001}, {CPUs: 0.009}, {CPUs: math.Nextafter(0.01, 0)},
 		{Memory: 1}, {Memory: 5}, {CPUs: math.NaN()}, {CPUs: math.Inf(1)}, {Memory: math.MaxInt64},
 	} {
-		_, err := c.Create(t.Context(), runtimeio.CreateSandboxRequest{Image: "alpine", Resources: &limits})
+		req := fixtureCreateRequest(t, "alpine")
+		req.Resources = &limits
+		_, err := c.Create(t.Context(), req)
 		require.ErrorIs(t, err, sandbox.ErrInvalidInput, "limits: %+v", limits)
 	}
 	require.Empty(t, f.requests)
@@ -49,8 +51,11 @@ func TestCreateEffectiveLimits(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c, f := newDockerFixture(t)
-			_, err := c.Create(t.Context(), runtimeio.CreateSandboxRequest{Image: "alpine", Resources: tc.limits})
+			req := fixtureCreateRequest(t, "alpine")
+			req.Resources = tc.limits
+			created, err := c.Create(t.Context(), req)
 			require.NoError(t, err)
+			adoptFixtureCreation(t, t.Context(), c, created.ID)
 			require.Equal(t, tc.memory, f.createHost.Memory)
 			require.Equal(t, tc.nanoCPUs, f.createHost.NanoCPUs)
 		})
@@ -66,9 +71,10 @@ func TestCreateRollsBackUnconfirmedLimits(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c, f := newDockerFixture(t)
-			f.handlers["GET /containers/container-1/json"] = dockerJSON(fmt.Sprintf(
-				`{"Id":"container-1","HostConfig":%s,"NetworkSettings":{"Ports":{}}}`, tc.host))
-			created, err := c.Create(t.Context(), runtimeio.CreateSandboxRequest{Image: "alpine"})
+			f.handlers["GET /containers/container-1/json"] = func(w http.ResponseWriter, _ *http.Request) {
+				f.inspectWithHostConfig(w, tc.host)
+			}
+			created, err := c.Create(t.Context(), fixtureCreateRequest(t, "alpine"))
 			require.ErrorIs(t, err, sandbox.ErrUnsupported)
 			require.Empty(t, created.ID)
 			require.Contains(t, f.requests, "POST /containers/container-1/start")

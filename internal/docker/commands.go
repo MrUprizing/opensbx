@@ -5,7 +5,6 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -119,9 +118,6 @@ func (c *Client) ExecCommand(ctx context.Context, sandboxID string, req runtimei
 	sort.Strings(envKeys)
 	for _, key := range envKeys {
 		envSlice = append(envSlice, key+"="+req.Env[key])
-	}
-	if info.Container.Config == nil {
-		return runtimeio.CommandDetail{}, errors.New("runtime: Docker inspect did not return the original command environment")
 	}
 	restoreEnv, compatibleEnv := identityEnvironment(info.Container.Config.Env, req.Env)
 	wrapped := false

@@ -44,6 +44,9 @@ func envArgs(env []string) ([]string, error) {
 }
 
 func (c *Client) Create(ctx context.Context, req runtimeio.CreateSandboxRequest) (runtimeio.CreateSandboxResponse, error) {
+	if err := req.ValidateIdentity(); err != nil {
+		return runtimeio.CreateSandboxResponse{}, err
+	}
 	unlock, lockErr := c.lifecycle.BeginCreate(ctx)
 	if lockErr != nil {
 		return runtimeio.CreateSandboxResponse{}, lockErr
@@ -115,7 +118,7 @@ func (c *Client) Create(ctx context.Context, req runtimeio.CreateSandboxRequest)
 		args = append(args, "--tty", image.Configuration.Name, "-c", `trap 'exit 0' TERM INT; sleep infinity & wait "$!"`)
 		release()
 		deadline := c.now().Add(req.TTL())
-		op := database.Operation{ID: "container:" + id, RuntimeKind: "container", PublicID: sandbox.CreationID(ctx, id), NativeID: id, NativeName: id, Token: id, Kind: "create", Deadline: &deadline}
+		op := database.Operation{ID: "container:" + id, RuntimeKind: "container", PublicID: req.PublicID, NativeID: id, NativeName: id, Token: id, Kind: "create", Deadline: &deadline}
 		op.PublicName = cmp.Or(req.Name, op.PublicID)
 		if err := c.repo.BeginCreate(op); err != nil {
 			return result, err
@@ -139,7 +142,7 @@ func (c *Client) Create(ctx context.Context, req runtimeio.CreateSandboxRequest)
 		if createErr != nil {
 			// Preserve a recovery record if rollback cannot complete. Only this
 			// random, app-labelled resource can be touched by cleanup.
-			row := database.Sandbox{ID: op.PublicID, NativeID: id, Name: op.PublicName, Image: sandbox.CreationImage(ctx, req.Image), Ports: database.JSONMap(mapped), RuntimeKind: "container", AttemptToken: id, ExpiresAt: &deadline}
+			row := database.Sandbox{ID: op.PublicID, NativeID: id, Name: op.PublicName, ImageRoot: req.ImageRoot, Ports: database.JSONMap(mapped), RuntimeKind: "container", AttemptToken: id, ExpiresAt: &deadline}
 			if len(ports) > 0 {
 				row.Port = ports[0]
 			}
@@ -161,13 +164,13 @@ func (c *Client) Create(ctx context.Context, req runtimeio.CreateSandboxRequest)
 			}
 			continue
 		}
-		row := database.Sandbox{ID: op.PublicID, NativeID: id, Name: op.PublicName, Tags: req.Tags, Image: sandbox.CreationImage(ctx, req.Image), Ports: database.JSONMap(mapped), RuntimeKind: "container", AttemptToken: id, ExpiresAt: &deadline}
+		row := database.Sandbox{ID: op.PublicID, NativeID: id, Name: op.PublicName, Tags: req.Tags, ImageRoot: req.ImageRoot, Ports: database.JSONMap(mapped), RuntimeKind: "container", AttemptToken: id, ExpiresAt: &deadline}
 		if len(ports) > 0 {
 			row.Port = ports[0]
 		}
 		row.Security = &req.Security
 		row.Warm, row.Ephemeral, row.ImageRef = req.Warm, req.Ephemeral, req.ImageRef
-		if err := c.repo.CommitCreation(op, row, runtimeio.AwaitAdoption(ctx)); err != nil {
+		if err := c.repo.CommitCreation(op, row); err != nil {
 			rollbackErr := c.rollback(id)
 			if rollbackErr == nil {
 				return result, errors.Join(err, c.repo.DeleteOperation(op))
@@ -175,7 +178,6 @@ func (c *Client) Create(ctx context.Context, req runtimeio.CreateSandboxRequest)
 			// No Provisioned handle reaches the service on this path. Retain this
 			// exact creation's identity without overwriting a colliding owner row.
 			cause := errors.Join(err, rollbackErr)
-			row.ImageRoot = sandbox.CreationImage(ctx, "")
 			row.NativeImage = image.Configuration.Name
 			if ref, refErr := imageRef(image.Configuration.Name); refErr == nil {
 				_, row.ImageManifest, _ = strings.Cut(ref, "@")
@@ -183,9 +185,7 @@ func (c *Client) Create(ctx context.Context, req runtimeio.CreateSandboxRequest)
 			row.RecoveryError = cause.Error()
 			return result, errors.Join(cause, c.repo.CreateOwnership(row))
 		}
-		if runtimeio.AwaitAdoption(ctx) {
-			c.createAttempts.Store(id, op)
-		}
+		c.createAttempts.Store(id, op)
 		committed = true
 		c.scheduleDeadline(id, deadline, deadline.Sub(c.now()))
 		return runtimeio.CreateSandboxResponse{ID: id, Name: row.Name, Ports: ports}, nil

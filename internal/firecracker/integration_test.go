@@ -14,8 +14,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stretchr/testify/require"
-	"golang.org/x/sys/unix"
 	"opensbx/internal/database"
 	"opensbx/internal/firecracker/host"
 	"opensbx/internal/firecracker/rootfs"
@@ -23,6 +21,9 @@ import (
 	"opensbx/internal/runtimeio"
 	"opensbx/internal/sandbox"
 	"opensbx/internal/service"
+
+	"github.com/stretchr/testify/require"
+	"golang.org/x/sys/unix"
 )
 
 // A real KVM boot is mandatory when this tag is selected, including in CI.
@@ -217,6 +218,8 @@ func TestFirecrackerOfflineBoot(t *testing.T) {
 	defer func() { require.NoError(t, client.Remove(context.Background(), id)) }()
 	row, err := client.owned(id)
 	require.NoError(t, err)
+	row.ImageManifest = "manifest"
+	require.NoError(t, client.AdoptCreation(ctx, *row))
 	require.ErrorContains(t, client.backend.remove(ctx, id, randomID()), "unrelated jail")
 	// Even graceful shutdown via vsock must require a matching ownership proof.
 	state, err := client.backend.state(ctx, id, row.AttemptToken)

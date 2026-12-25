@@ -17,10 +17,9 @@ import (
 func TestPrewarmReachesBackgroundAndForeground(t *testing.T) {
 	for _, args := range [][]string{{"start", "--prewarm"}, {"--prewarm"}} {
 		var parsed *config.Config
-		hook := func(args []string, _ io.Writer) error {
-			var err error
-			parsed, err = config.Parse(args)
-			return err
+		hook := func(cfg *config.Config, _ io.Writer) error {
+			parsed = cfg
+			return nil
 		}
 		require.NoError(t, Execute(t.Context(), args, strings.NewReader(""), io.Discard, io.Discard, ServerHooks{Start: hook, Foreground: hook}))
 		require.True(t, parsed.Prewarm)

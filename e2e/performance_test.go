@@ -21,10 +21,11 @@ import (
 	"testing"
 	"time"
 
-	v1 "github.com/google/go-containerregistry/pkg/v1"
-	"github.com/stretchr/testify/require"
 	"opensbx/internal/images"
 	"opensbx/models"
+
+	v1 "github.com/google/go-containerregistry/pkg/v1"
+	"github.com/stretchr/testify/require"
 )
 
 const performanceProxyMarker = "opensbx-performance-ok"
@@ -134,7 +135,9 @@ func TestPerformance(t *testing.T) {
 		require.Zero(t, *finished.ExitCode, "history preload command must succeed")
 	}
 	var history models.CommandListResponse
-	h.api(t, http.MethodGet, "/v1/sandboxes/"+main.ID+"/cmd", nil, http.StatusOK, &history)
+	// The largest fixture contains 100 commands plus the proxy process.
+	historyPath := "/v1/sandboxes/" + main.ID + "/cmd?limit=200"
+	h.api(t, http.MethodGet, historyPath, nil, http.StatusOK, &history)
 	require.Len(t, history.Commands, settings.commandHistory+1, "preloaded command history plus proxy process must remain fixed during HTTP load")
 
 	var complete bool
@@ -151,7 +154,7 @@ func TestPerformance(t *testing.T) {
 		measureCommandAndLogs(t, h, main.ID, settings, report)
 	})
 	var fixedHistory models.CommandListResponse
-	h.api(t, http.MethodGet, "/v1/sandboxes/"+main.ID+"/cmd", nil, http.StatusOK, &fixedHistory)
+	h.api(t, http.MethodGet, historyPath, nil, http.StatusOK, &fixedHistory)
 	require.GreaterOrEqual(t, len(fixedHistory.Commands), settings.commandHistory+1, "measured workload and proxy server command history must remain observable")
 	report.Dataset.CommandHistory = len(fixedHistory.Commands)
 	processSampler := startProcessSampler(h.cmd.Process.Pid)

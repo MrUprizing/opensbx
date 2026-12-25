@@ -34,30 +34,18 @@ func TestLocalIsReadOnlyAndReportsMissingState(t *testing.T) {
 	}
 }
 
-func TestLegacyDatabaseAndStableJSON(t *testing.T) {
+func TestStableJSONIgnoresWorkingDirectoryDatabase(t *testing.T) {
 	work := t.TempDir()
-	legacy := filepath.Join(work, "sandbox.db")
-	if err := os.WriteFile(legacy, []byte("fixture"), 0600); err != nil {
+	t.Chdir(work)
+	if err := os.WriteFile("sandbox.db", []byte("fixture"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	oldDir, err := os.Getwd()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chdir(work); err != nil {
-		t.Fatal(err)
-	}
-	defer os.Chdir(oldDir)
 
 	report := Local(context.Background(), Options{Runtime: "invalid", DataDir: filepath.Join(work, "missing")})
-	var legacyCheck *Check
-	for i := range report.Checks {
-		if report.Checks[i].Name == "legacy-db" {
-			legacyCheck = &report.Checks[i]
+	for _, check := range report.Checks {
+		if check.Name == "legacy-db" {
+			t.Fatalf("unexpected working directory diagnostic: %+v", check)
 		}
-	}
-	if legacyCheck == nil || legacyCheck.Status != Warning {
-		t.Fatalf("legacy database diagnostic = %+v", legacyCheck)
 	}
 	var first, second bytes.Buffer
 	if err := report.WriteJSON(&first); err != nil {
@@ -99,24 +87,6 @@ func TestRunscRegistrationDoesNotImplySelection(t *testing.T) {
 			t.Fatalf("runscCheck(%v, %v): %+v", tc.registered, tc.isDefault, r.Checks)
 		}
 	}
-}
-
-func TestExplicitLegacyDatabaseMustMatchRuntime(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "sandbox-container.db")
-	if err := os.WriteFile(path, []byte("fixture"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	var report Report
-	legacyCheck(&report, "docker", path)
-	for _, check := range report.Checks {
-		if check.Name == "legacy-db" {
-			if check.Status != Fail {
-				t.Fatalf("legacy diagnostic = %+v", check)
-			}
-			return
-		}
-	}
-	t.Fatal("legacy database check missing")
 }
 
 func TestCatalogProbeUsesImagesStoreCatalogPath(t *testing.T) {

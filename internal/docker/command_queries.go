@@ -29,7 +29,7 @@ func (c *Client) GetCommand(ctx context.Context, sandboxID, cmdID string) (runti
 	return c.dbCommandToDetail(*dbCmd)
 }
 
-func (c *Client) ListCommands(ctx context.Context, sandboxID string, page *sandbox.CommandPage) ([]runtimeio.CommandDetail, *sandbox.CommandCursor, error) {
+func (c *Client) ListCommands(ctx context.Context, sandboxID string, page sandbox.CommandPage) ([]runtimeio.CommandDetail, *sandbox.CommandCursor, error) {
 	// Verify sandbox exists.
 	if _, err := c.cli.ContainerInspect(ctx, sandboxID, moby.ContainerInspectOptions{}); err != nil {
 		return nil, nil, wrapNotFound(err)

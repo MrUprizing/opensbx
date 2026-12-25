@@ -79,11 +79,7 @@ func verifyIsolation(info container.InspectResponse, isolation string) error {
 }
 
 func (c *Client) checkIsolation(row *database.Sandbox) error {
-	stored := row.Isolation
-	if stored == "" {
-		stored = "default"
-	}
-	if stored != c.isolation() {
+	if row.Isolation != c.isolation() {
 		return fmt.Errorf("%w: existing sandbox %s has incompatible isolation %q; use its original isolation or a separate data directory", sandbox.ErrUnsupported, row.ID, row.Isolation)
 	}
 	return nil
@@ -101,14 +97,15 @@ func (c *Client) verifyStoredSecurity(ctx context.Context, id string, info conta
 }
 
 func (c *Client) verifyOwnerSecurity(row *database.Sandbox, info container.InspectResponse) error {
+	if row.RuntimeKind != "docker" || row.NativeID != info.ID || row.AttemptToken == "" ||
+		info.Config == nil || info.Config.Labels[ownerLabel] != row.AttemptToken || row.Security == nil {
+		return sandbox.ErrNotFound
+	}
 	if err := c.checkIsolation(row); err != nil {
 		return err
 	}
 	if err := verifyIsolation(info, row.Isolation); err != nil {
 		return err
-	}
-	if row.Security == nil {
-		return nil
 	}
 	return verifySecurity(info, *row.Security)
 }

@@ -707,7 +707,7 @@ const docTemplate = `{
                         "ApiKeyAuth": []
                     }
                 ],
-                "description": "Returns commands in ascending start time and command ID order. Omit limit and cursor for the full history. Pass next_cursor as cursor to continue; its absence marks the last page.",
+                "description": "Returns one page of commands in ascending start time and command ID order. Pass next_cursor as cursor to continue; its absence marks the last page.",
                 "produces": [
                     "application/json"
                 ],
@@ -727,7 +727,8 @@ const docTemplate = `{
                         "maximum": 200,
                         "minimum": 1,
                         "type": "integer",
-                        "description": "Page size (50 when only cursor is supplied)",
+                        "default": 50,
+                        "description": "Page size (default 50)",
                         "name": "limit",
                         "in": "query"
                     },

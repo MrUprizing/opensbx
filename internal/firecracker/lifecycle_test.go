@@ -13,12 +13,13 @@ import (
 	"testing"
 	"time"
 
-	v1 "github.com/google/go-containerregistry/pkg/v1"
-	"github.com/stretchr/testify/require"
 	"opensbx/internal/database"
 	"opensbx/internal/firecracker/rootfs"
 	"opensbx/internal/runtimeio"
 	"opensbx/internal/sandbox"
+
+	v1 "github.com/google/go-containerregistry/pkg/v1"
+	"github.com/stretchr/testify/require"
 )
 
 // A separate inventory survives simulated daemon crashes. Recording the token
@@ -131,18 +132,44 @@ func testDisk(path string, prepare func(*os.File) error) (rootfs.Disk, error) {
 }
 
 func testRequest() runtimeio.CreateSandboxRequest {
-	return runtimeio.CreateSandboxRequest{Image: "image-ref", Security: sandbox.SecurityPolicy{Version: 1, Profile: "compatible", Network: "default"}, Ports: []string{"80/tcp"}}
+	return runtimeio.CreateSandboxRequest{
+		PublicID: "sbx-" + randomID(), Image: "image-ref", ImageRoot: "root",
+		Security: sandbox.SecurityPolicy{Version: 1, Profile: "compatible", Network: "default"},
+		Ports:    []string{"80/tcp"},
+	}
+}
+
+func createTestSandbox(t *testing.T, c *Client, req runtimeio.CreateSandboxRequest) runtimeio.CreateSandboxResponse {
+	t.Helper()
+	ctx := t.Context()
+	created, err := c.Create(ctx, req)
+	require.NoError(t, err)
+	row, err := c.owned(created.ID)
+	require.NoError(t, err)
+	require.Equal(t, req.PublicID, row.ID)
+	require.Equal(t, req.ImageRoot, row.ImageRoot)
+	row.ImageManifest = "manifest"
+	require.NoError(t, c.AdoptCreation(ctx, *row))
+	return created
+}
+
+func TestMachineRequiresImageRootBeforeBoot(t *testing.T) {
+	req := testRequest()
+	req.ImageRoot = ""
+	_, err := new(Client).Create(t.Context(), req)
+	require.ErrorIs(t, err, sandbox.ErrInvalidInput)
 }
 
 func TestNamedMachineReservesPublicIdentityBeforeBoot(t *testing.T) {
 	c, v := testClient(t)
 	req := testRequest()
 	req.Name, req.Tags = "frontend", map[string]string{"project": "demo"}
-	created, err := c.Create(sandbox.WithCreationID(t.Context(), "sbx-one"), req)
-	require.NoError(t, err)
+	req.PublicID = "sbx-one"
+	created := createTestSandbox(t, c, req)
 	require.NotEqual(t, req.Name, created.ID)
 	require.Equal(t, req.Name, created.Name)
-	_, err = c.Create(sandbox.WithCreationID(t.Context(), "sbx-two"), req)
+	req.PublicID = "sbx-two"
+	_, err := c.Create(t.Context(), req)
 	require.ErrorIs(t, err, sandbox.ErrConflict)
 	require.Equal(t, 1, v.starts)
 	row, err := c.repo.PublicView().NamedOwner(kind, req.Name)
@@ -154,12 +181,10 @@ func TestNamedMachineReservesPublicIdentityBeforeBoot(t *testing.T) {
 
 func TestPersistentLifecycleAndRouting(t *testing.T) {
 	c, v := testClient(t)
-	ctx := sandbox.WithCreationID(t.Context(), "sbx-demo")
-	var invalidations int
-	c.SetCacheInvalidator(func(string) { invalidations++ })
-	created, err := c.Create(ctx, testRequest())
-	require.NoError(t, err)
-	id := created.ID
+	ctx := t.Context()
+	req := testRequest()
+	req.PublicID = "sbx-demo"
+	id := createTestSandbox(t, c, req).ID
 	list, err := c.List(ctx)
 	require.NoError(t, err)
 	require.Len(t, list, 1)
@@ -202,7 +227,6 @@ func TestPersistentLifecycleAndRouting(t *testing.T) {
 	require.Equal(t, 3, v.starts)
 	require.NoError(t, c.Remove(ctx, id))
 	require.NoDirExists(t, c.path(id))
-	require.Positive(t, invalidations)
 	require.ErrorIs(t, c.Remove(ctx, id), sandbox.ErrNotFound)
 	ops, err := c.repo.Operations(kind)
 	require.NoError(t, err)
@@ -234,9 +258,7 @@ func TestFailedBootRetainsExactCompensation(t *testing.T) {
 func TestRecoveryDoesNotReplayInterruptedRestart(t *testing.T) {
 	c, v := testClient(t)
 	ctx := t.Context()
-	created, err := c.Create(ctx, testRequest())
-	require.NoError(t, err)
-	id := created.ID
+	id := createTestSandbox(t, c, testRequest()).ID
 	until := time.Now().Add(time.Hour)
 	op, err := c.repo.BeginOperation(kind, id, "restart", &until)
 	require.NoError(t, err)
@@ -263,9 +285,7 @@ func TestRecoveryDoesNotReplayInterruptedRestart(t *testing.T) {
 func TestRecoveryRevokesDiskAccessBeforeReleasingJail(t *testing.T) {
 	c, v := testClient(t)
 	ctx := t.Context()
-	created, err := c.Create(ctx, testRequest())
-	require.NoError(t, err)
-	id := created.ID
+	id := createTestSandbox(t, c, testRequest()).ID
 	disk := c.disk(id)
 	require.NoError(t, os.Chmod(disk, 0660))
 	op, err := c.repo.BeginOperation(kind, id, "stop", nil)
@@ -285,14 +305,12 @@ func TestRecoveryRevokesDiskAccessBeforeReleasingJail(t *testing.T) {
 func TestRecoveryExpiresPersistentAndDeletesEphemeral(t *testing.T) {
 	c, _ := testClient(t)
 	ctx := t.Context()
-	req := testRequest()
-	persistent, err := c.Create(ctx, req)
-	require.NoError(t, err)
+	persistent := createTestSandbox(t, c, testRequest())
 	expired := time.Now().Add(-time.Minute)
 	require.NoError(t, c.repo.SetDeadline(persistent.ID, kind, &expired))
+	req := testRequest()
 	req.Ephemeral = true
-	run, err := c.Create(ctx, req)
-	require.NoError(t, err)
+	run := createTestSandbox(t, c, req)
 	require.NoError(t, c.Recover(ctx))
 	require.NoDirExists(t, c.path(run.ID))
 	d, err := c.Inspect(ctx, persistent.ID)
@@ -303,19 +321,14 @@ func TestRecoveryExpiresPersistentAndDeletesEphemeral(t *testing.T) {
 
 func TestWarmClaimIsPrivateExactSizeAndSingleUse(t *testing.T) {
 	c, _ := testClient(t)
-	ctx := sandbox.WithCreationID(t.Context(), "public")
+	ctx := t.Context()
 	req := testRequest()
+	req.PublicID = "public"
 	req.Warm, req.Ephemeral, req.Ports = true, true, nil
-	created, err := c.Create(ctx, req)
-	require.NoError(t, err)
+	id := createTestSandbox(t, c, req).ID
 	items, err := c.List(ctx)
 	require.NoError(t, err)
 	require.Empty(t, items)
-	id := created.ID
-	row, err := c.owned(id)
-	require.NoError(t, err)
-	row.ImageRoot, row.ImageManifest = "root", "manifest"
-	require.NoError(t, c.AdoptCreation(ctx, *row))
 	action := runtimeio.WarmAction{ID: "public", Claim: true, TTL: time.Minute, Image: sandbox.WarmImage{
 		Root: "root", Manifest: "manifest", Policy: req.Security, Resources: sandbox.ResourceLimits{}.WithDefaults()}}
 	require.ErrorIs(t, c.HandleWarm(ctx, id, action), sandbox.ErrNotRunning)
@@ -333,14 +346,13 @@ func TestLiveExpirationAndRenewal(t *testing.T) {
 	ctx := t.Context()
 	req := testRequest()
 	req.Timeout = 1
-	renewed, err := c.Create(ctx, req)
-	require.NoError(t, err)
+	renewed := createTestSandbox(t, c, req)
 	require.NoError(t, c.RenewExpiration(ctx, renewed.ID, 300))
-	persistent, err := c.Create(ctx, req)
-	require.NoError(t, err)
+	req.PublicID = "sbx-persistent"
+	persistent := createTestSandbox(t, c, req)
+	req.PublicID = "sbx-run"
 	req.Ephemeral = true
-	run, err := c.Create(ctx, req)
-	require.NoError(t, err)
+	run := createTestSandbox(t, c, req)
 	require.Eventually(t, func() bool {
 		d, err := c.Inspect(ctx, persistent.ID)
 		_, runErr := c.Inspect(ctx, run.ID)

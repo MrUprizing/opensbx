@@ -45,7 +45,7 @@ func TestImageListAndHelpCommandsBypassRuntimeSelection(t *testing.T) {
 			cmd := exec.Command(os.Args[0], "-test.run=^TestMainImageCommandHelper$")
 			env := make([]string, 0, len(os.Environ())+3)
 			for _, item := range os.Environ() {
-				if strings.HasPrefix(item, "OPENSBX_IMAGE_COMMAND_HELPER=") || strings.HasPrefix(item, "OPENSBX_IMAGE_COMMAND=") || strings.HasPrefix(item, "OPENSBX_IMAGE_DATA_DIR=") || strings.HasPrefix(item, "DOCKER_HOST=") || strings.HasPrefix(item, "PROXY_ADDR=") || strings.HasPrefix(item, "BASE_DOMAIN=") {
+				if strings.HasPrefix(item, "OPENSBX_IMAGE_COMMAND_HELPER=") || strings.HasPrefix(item, "OPENSBX_IMAGE_COMMAND=") || strings.HasPrefix(item, "OPENSBX_IMAGE_DATA_DIR=") || strings.HasPrefix(item, "DOCKER_HOST=") {
 					continue
 				}
 				env = append(env, item)
@@ -94,7 +94,7 @@ func TestMainUsesOneLoopbackListenerForControlAndSandboxHosts(t *testing.T) {
 	workDir := t.TempDir()
 	apiAddr := reserveTCPAddress(t)
 	logPath := filepath.Join(workDir, "api.log")
-	cmd := mainCommand(t, workDir, engine, "-runtime", "docker", "-addr", apiAddr, "-log-file", logPath)
+	cmd := mainCommand(t, workDir, engine, "--runtime", "docker", "--addr", apiAddr, "--log-file", logPath)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	if err := cmd.Start(); err != nil {
@@ -123,7 +123,7 @@ func TestMainUsesOneLoopbackListenerForControlAndSandboxHosts(t *testing.T) {
 	}
 	endpoint := "http://" + apiAddr
 	secondAddr := reserveTCPAddress(t)
-	second := mainCommand(t, workDir, engine, "-runtime", "docker", "-addr", secondAddr, "-log-file", filepath.Join(workDir, "second-api.log"))
+	second := mainCommand(t, workDir, engine, "--runtime", "docker", "--addr", secondAddr, "--log-file", filepath.Join(workDir, "second-api.log"))
 	var secondStdout, secondStderr bytes.Buffer
 	second.Stdout, second.Stderr = &secondStdout, &secondStderr
 	if err := second.Run(); err == nil || !strings.Contains(secondStdout.String()+secondStderr.String(), "execution database already in use") {
@@ -301,7 +301,7 @@ func TestMainUsesOneLoopbackListenerForControlAndSandboxHosts(t *testing.T) {
 func TestExplicitApplePreflightFailureOccursBeforeOpeningListeners(t *testing.T) {
 	workDir := t.TempDir()
 	apiAddr := reserveTCPAddress(t)
-	cmd := mainCommand(t, workDir, dockerFixture(t, "linux"), "-runtime", "container", "-addr", apiAddr)
+	cmd := mainCommand(t, workDir, dockerFixture(t, "linux"), "--runtime", "container", "--addr", apiAddr)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	if err := cmd.Run(); err == nil {
@@ -322,7 +322,7 @@ func TestMainStartsAndGracefullyShutsDownOnTermination(t *testing.T) {
 	dataDir := filepath.Join(workDir, "data")
 	logPath := filepath.Join(workDir, "logs", "api.log")
 	apiAddr := reserveTCPAddress(t)
-	cmd := mainCommand(t, workDir, engine, "-runtime", "docker", "-addr", apiAddr, "-data-dir", dataDir, "-log-file", logPath)
+	cmd := mainCommand(t, workDir, engine, "--runtime", "docker", "--addr", apiAddr, "--data-dir", dataDir, "--log-file", logPath)
 	cmd.Env = append(cmd.Env, "API_KEY=test-key")
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
@@ -426,11 +426,11 @@ func TestStartAndStopCLIControlsBackgroundServer(t *testing.T) {
 	dataDir := filepath.Join(workDir, "data")
 	logPath := filepath.Join(workDir, "opensbx.log")
 	env := []string{"HOME=" + workDir, "USERPROFILE=" + workDir, "DOCKER_HOST=tcp://" + engine.Listener.Addr().String()}
-	startArgs := []string{"start", "-runtime", "docker", "-addr", "127.0.0.1:0", "-data-dir", dataDir, "-log-file", logPath}
+	startArgs := []string{"start", "--runtime", "docker", "--addr", "127.0.0.1:0", "--data-dir", dataDir, "--log-file", logPath}
 	started := false
 	stop := func() {
 		if started {
-			cmd := exec.Command(bin, "stop", "-data-dir", dataDir)
+			cmd := exec.Command(bin, "stop", "--data-dir", dataDir)
 			cmd.Env = env
 			_ = cmd.Run()
 		}
@@ -482,7 +482,7 @@ func TestStartAndStopCLIControlsBackgroundServer(t *testing.T) {
 		t.Fatalf("duplicate start: err=%v output=%s", err, secondOutput)
 	}
 
-	stopCmd := exec.Command(bin, "stop", "-data-dir", dataDir)
+	stopCmd := exec.Command(bin, "stop", "--data-dir", dataDir)
 	stopCmd.Env = env
 	stopOutput, err := stopCmd.CombinedOutput()
 	if err != nil {

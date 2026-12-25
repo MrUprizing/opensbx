@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"opensbx/internal/testsupport"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -38,10 +39,8 @@ func (e *engineFake) Create(ctx context.Context, req CreateSandboxRequest) (Crea
 	if e.createErr != nil {
 		return CreateSandboxResponse{}, e.createErr
 	}
-	publicID := sandbox.CreationID(ctx, e.nativeID)
 	if e.createRow {
-		root := sandbox.CreationImage(ctx, req.Image)
-		row := database.Sandbox{ID: publicID, NativeID: e.nativeID, Name: "fixture", Image: root, NativeImage: req.Image, Ports: database.JSONMap{"3000/tcp": "39001"}, Port: "3000/tcp"}
+		row := database.Sandbox{RuntimeKind: "fake", AttemptToken: e.nativeID, ID: req.PublicID, NativeID: e.nativeID, Name: "fixture", ImageRoot: req.ImageRoot, NativeImage: req.Image, Ports: database.JSONMap{"3000/tcp": "39001"}, Port: "3000/tcp", Security: &req.Security}
 		if err := e.repo.Save(row); err != nil {
 			return CreateSandboxResponse{}, err
 		}
@@ -55,6 +54,10 @@ func (e *engineFake) Create(ctx context.Context, req CreateSandboxRequest) (Crea
 		ports = e.createPorts
 	}
 	return CreateSandboxResponse{ID: e.nativeID, Name: name, Ports: ports}, nil
+}
+func (e *engineFake) CreationFailed(string) {}
+func (e *engineFake) AdoptCreation(ctx context.Context, row database.Sandbox) error {
+	return e.repo.WithContext(ctx).UpdateProvenance(row, true)
 }
 func (e *engineFake) DiscardCreated(_ context.Context, id string) error {
 	e.call("discard", id)
@@ -122,7 +125,7 @@ func (e *engineFake) GetCommand(_ context.Context, id, cmd string) (CommandDetai
 	e.call("get-command:"+cmd, id)
 	return CommandDetail{ID: cmd, SandboxID: id}, nil
 }
-func (e *engineFake) ListCommands(_ context.Context, id string, _ *sandbox.CommandPage) ([]CommandDetail, *sandbox.CommandCursor, error) {
+func (e *engineFake) ListCommands(_ context.Context, id string, _ sandbox.CommandPage) ([]CommandDetail, *sandbox.CommandCursor, error) {
 	e.call("list-commands", id)
 	return []CommandDetail{{ID: "cmd-1", SandboxID: id}}, nil, nil
 }
@@ -202,7 +205,7 @@ func createAdopted(t *testing.T, adapter *Adapter, id sandbox.SandboxID) sandbox
 	if err != nil {
 		t.Fatal(err)
 	}
-	transaction, err := adapter.Create(ctx, sandbox.RunOptions{ID: id, Image: prepared, Ports: []sandbox.Port{{Number: 3000, Protocol: "tcp"}}, Timeout: time.Minute, Resources: sandbox.ResourceLimits{MemoryMB: 256, CPUs: 2}})
+	transaction, err := adapter.Create(ctx, sandbox.RunOptions{Security: *testsupport.CompatiblePolicy(), ID: id, Image: prepared, Ports: []sandbox.Port{{Number: 3000, Protocol: "tcp"}}, Timeout: time.Minute, Resources: sandbox.ResourceLimits{MemoryMB: 256, CPUs: 2}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -221,7 +224,7 @@ func TestAdapterProvisionAdoptionAndRollbackKeepPublicIdentityAndNativeHandleSep
 	if err != nil {
 		t.Fatal(err)
 	}
-	created, err := adapter.Create(ctx, sandbox.RunOptions{ID: id, Image: prepared, Ports: []sandbox.Port{{Number: 3000, Protocol: "tcp"}}, Timeout: time.Minute, Resources: sandbox.ResourceLimits{MemoryMB: 256, CPUs: 2}})
+	created, err := adapter.Create(ctx, sandbox.RunOptions{Security: *testsupport.CompatiblePolicy(), ID: id, Image: prepared, Ports: []sandbox.Port{{Number: 3000, Protocol: "tcp"}}, Timeout: time.Minute, Resources: sandbox.ResourceLimits{MemoryMB: 256, CPUs: 2}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -251,7 +254,7 @@ func TestAdapterProvisionAdoptionAndRollbackKeepPublicIdentityAndNativeHandleSep
 	if row, err := repo.FindByID(string(id)); err != nil || row != nil {
 		t.Fatalf("rollback left ownership row=%+v err=%v", row, err)
 	}
-	cmds, err := repo.FindCommandsBySandbox(string(id))
+	cmds, _, err := repo.FindCommandPage(string(id), sandbox.CommandPage{Limit: sandbox.DefaultCommandPageSize})
 	if err != nil || len(cmds) != 0 {
 		t.Fatalf("rollback left public command rows=%+v err=%v", cmds, err)
 	}
@@ -266,7 +269,7 @@ func TestAdapterRecoveryPersistsProvisionedOwnershipWhenDiscardFails(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	provision, err := adapter.Create(ctx, sandbox.RunOptions{ID: id, Image: prepared})
+	provision, err := adapter.Create(ctx, sandbox.RunOptions{Security: *testsupport.CompatiblePolicy(), ID: id, Image: prepared})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -338,7 +341,7 @@ func TestAdapterTranslatesTypedDomainOperationsToNativeReferences(t *testing.T) 
 	if got, err := adapter.GetCommand(context.Background(), publicID, command.ID); err != nil || got.SandboxID != publicID {
 		t.Fatalf("typed GetCommand=%+v err=%v", got, err)
 	}
-	if got, _, err := adapter.ListCommands(context.Background(), publicID, nil); err != nil || len(got) != 1 || got[0].SandboxID != publicID {
+	if got, _, err := adapter.ListCommands(context.Background(), publicID, sandbox.CommandPage{Limit: 50}); err != nil || len(got) != 1 || got[0].SandboxID != publicID {
 		t.Fatalf("typed ListCommands=%+v err=%v", got, err)
 	}
 	if got, err := adapter.KillCommand(context.Background(), publicID, command.ID, 15); err != nil || got.SandboxID != publicID {
@@ -383,7 +386,7 @@ func TestAdapterTranslatesTypedDomainOperationsToNativeReferences(t *testing.T) 
 
 func TestAdapterRejectsUnpreparedForeignImageAndInvalidRunIdentityBeforeEngineCreate(t *testing.T) {
 	adapter, engine, _, _ := newAdapterFixture(t)
-	if _, err := adapter.Create(context.Background(), sandbox.RunOptions{ID: "sbx-empty-image"}); err == nil {
+	if _, err := adapter.Create(context.Background(), sandbox.RunOptions{Security: *testsupport.CompatiblePolicy(), ID: "sbx-empty-image"}); err == nil {
 		t.Fatal("adapter accepted a missing prepared-image handle")
 	}
 	foreignAdapter, _, _, _ := newAdapterFixture(t)
@@ -391,7 +394,7 @@ func TestAdapterRejectsUnpreparedForeignImageAndInvalidRunIdentityBeforeEngineCr
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := adapter.Create(context.Background(), sandbox.RunOptions{ID: "sbx-foreign", Image: foreignPrepared}); err == nil {
+	if _, err := adapter.Create(context.Background(), sandbox.RunOptions{Security: *testsupport.CompatiblePolicy(), ID: "sbx-foreign", Image: foreignPrepared}); err == nil {
 		t.Fatal("adapter accepted another runtime's prepared image")
 	}
 	prepared, err := adapter.Materialize(context.Background(), sandbox.Image{RootDigest: "sha256:root", ManifestDigest: "sha256:manifest", Platform: sandbox.Platform{OS: "linux", Architecture: "amd64"}})
@@ -442,7 +445,7 @@ func TestAdapterValidatesPreparedContentBeforeNativeCacheAndPropagatesCacheProbe
 
 func TestAdapterDoesNotAcceptNativeIDAsPublicLookupAlias(t *testing.T) {
 	adapter, engine, _, repo := newAdapterFixture(t)
-	if err := repo.Save(database.Sandbox{ID: "sbx-public", NativeID: engine.nativeID, Name: "owned"}); err != nil {
+	if err := repo.Save(database.Sandbox{RuntimeKind: "fake", AttemptToken: engine.nativeID, Security: testsupport.CompatiblePolicy(), ID: "sbx-public", NativeID: engine.nativeID, Name: "owned"}); err != nil {
 		t.Fatal(err)
 	}
 	for _, id := range []sandbox.SandboxID{sandbox.SandboxID(engine.nativeID), sandbox.SandboxID("unknown-public")} {
@@ -473,7 +476,7 @@ func TestProvisionedAdoptionRefusesMissingOrNativeMismatchOwnershipRows(t *testi
 			if err != nil {
 				t.Fatal(err)
 			}
-			transaction, err := adapter.Create(context.Background(), sandbox.RunOptions{ID: id, Image: prepared})
+			transaction, err := adapter.Create(context.Background(), sandbox.RunOptions{Security: *testsupport.CompatiblePolicy(), ID: id, Image: prepared})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -481,7 +484,7 @@ func TestProvisionedAdoptionRefusesMissingOrNativeMismatchOwnershipRows(t *testi
 				if err := repo.Delete(string(id)); err != nil {
 					t.Fatal(err)
 				}
-			} else if err := repo.Save(database.Sandbox{ID: string(id), NativeID: "native-other", Name: "other"}); err != nil {
+			} else if err := repo.Save(database.Sandbox{RuntimeKind: "fake", AttemptToken: "native-other", Security: testsupport.CompatiblePolicy(), ID: string(id), NativeID: "native-other", Name: "other"}); err != nil {
 				t.Fatal(err)
 			}
 			if err := transaction.Adopt(context.Background(), sandbox.Provenance{Root: "sha256:root", Manifest: "sha256:manifest"}); err == nil {
@@ -498,7 +501,7 @@ func TestProvisionedAdoptionChecksContextAndImageIdentityAndRecoveryDoesNotResur
 	if err != nil {
 		t.Fatal(err)
 	}
-	transaction, err := adapter.Create(context.Background(), sandbox.RunOptions{ID: publicID, Image: prepared})
+	transaction, err := adapter.Create(context.Background(), sandbox.RunOptions{Security: *testsupport.CompatiblePolicy(), ID: publicID, Image: prepared})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -540,14 +543,14 @@ func (e operationErrorEngine) GetNetwork(context.Context, string) (SandboxNetwor
 func (e operationErrorEngine) Routing(context.Context, string) (RoutingState, error) {
 	return RoutingState{}, e.err
 }
-func (e operationErrorEngine) ListCommands(context.Context, string, *sandbox.CommandPage) ([]CommandDetail, *sandbox.CommandCursor, error) {
+func (e operationErrorEngine) ListCommands(context.Context, string, sandbox.CommandPage) ([]CommandDetail, *sandbox.CommandCursor, error) {
 	return nil, nil, e.err
 }
 
 func TestAdapterPropagatesNativeOperationErrorsWithoutChangingTheirIdentity(t *testing.T) {
 	adapter, engine, _, repo := newAdapterFixture(t)
 	const id = sandbox.SandboxID("sbx-operation-errors")
-	if err := repo.Save(database.Sandbox{ID: string(id), NativeID: engine.nativeID, Name: "fixture"}); err != nil {
+	if err := repo.Save(database.Sandbox{RuntimeKind: "fake", AttemptToken: engine.nativeID, Security: testsupport.CompatiblePolicy(), ID: string(id), NativeID: engine.nativeID, Name: "fixture"}); err != nil {
 		t.Fatal(err)
 	}
 	want := errors.New("native operation failed")
@@ -559,7 +562,10 @@ func TestAdapterPropagatesNativeOperationErrorsWithoutChangingTheirIdentity(t *t
 		{"inspect", func() error { _, err := adapter.Inspect(context.Background(), id); return err }},
 		{"network", func() error { _, err := adapter.GetNetwork(context.Background(), id); return err }},
 		{"routing", func() error { _, err := adapter.Routing(context.Background(), id); return err }},
-		{"commands", func() error { _, _, err := adapter.ListCommands(t.Context(), id, nil); return err }},
+		{"commands", func() error {
+			_, _, err := adapter.ListCommands(t.Context(), id, sandbox.CommandPage{Limit: 50})
+			return err
+		}},
 	}
 	for _, tc := range checks {
 		t.Run(tc.name, func(t *testing.T) {
@@ -591,7 +597,7 @@ func TestAdapterAndProvisioningPropagateRepositoryFailures(t *testing.T) {
 		t.Fatal(err)
 	}
 	id := sandbox.SandboxID("sbx-repository-error")
-	transaction, err := adapter.Create(context.Background(), sandbox.RunOptions{ID: id, Image: prepared})
+	transaction, err := adapter.Create(context.Background(), sandbox.RunOptions{Security: *testsupport.CompatiblePolicy(), ID: id, Image: prepared})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -604,7 +610,7 @@ func TestAdapterAndProvisioningPropagateRepositoryFailures(t *testing.T) {
 	}{
 		{"native ownership lookup", func() error { _, err := adapter.native(id); return err }},
 		{"create ownership lookup", func() error {
-			_, err := adapter.Create(context.Background(), sandbox.RunOptions{ID: "sbx-second", Image: prepared})
+			_, err := adapter.Create(context.Background(), sandbox.RunOptions{Security: *testsupport.CompatiblePolicy(), ID: "sbx-second", Image: prepared})
 			return err
 		}},
 		{"list ownership lookup", func() error { _, err := adapter.List(context.Background()); return err }},
@@ -628,7 +634,7 @@ func TestAdapterAndProvisioningPropagateRepositoryFailures(t *testing.T) {
 func TestAdapterRejectsNonpositiveOrFractionalRenewalWithoutBackendCall(t *testing.T) {
 	adapter, engine, _, repo := newAdapterFixture(t)
 	const id = sandbox.SandboxID("sbx-invalid-renewal")
-	if err := repo.Save(database.Sandbox{ID: string(id), NativeID: engine.nativeID, Name: "fixture"}); err != nil {
+	if err := repo.Save(database.Sandbox{RuntimeKind: "fake", AttemptToken: engine.nativeID, Security: testsupport.CompatiblePolicy(), ID: string(id), NativeID: engine.nativeID, Name: "fixture"}); err != nil {
 		t.Fatal(err)
 	}
 	for _, timeout := range []time.Duration{0, -time.Second, 1500 * time.Millisecond} {
@@ -648,14 +654,14 @@ func TestAdapterCreatePropagatesNativeErrorsAndRejectsDuplicatePublicIdentity(t 
 		t.Fatal(err)
 	}
 	engine.createErr = errors.New("native create rejected")
-	if _, err := adapter.Create(context.Background(), sandbox.RunOptions{ID: "sbx-native-failure", Image: prepared}); !errors.Is(err, engine.createErr) {
+	if _, err := adapter.Create(context.Background(), sandbox.RunOptions{Security: *testsupport.CompatiblePolicy(), ID: "sbx-native-failure", Image: prepared}); !errors.Is(err, engine.createErr) {
 		t.Fatalf("native Create error=%v", err)
 	}
-	if err := repo.Save(database.Sandbox{ID: "sbx-duplicate", NativeID: "native-old", Name: "existing"}); err != nil {
+	if err := repo.Save(database.Sandbox{RuntimeKind: "fake", AttemptToken: "native-old", Security: testsupport.CompatiblePolicy(), ID: "sbx-duplicate", NativeID: "native-old", Name: "existing"}); err != nil {
 		t.Fatal(err)
 	}
 	engine.createErr = nil
-	if _, err := adapter.Create(context.Background(), sandbox.RunOptions{ID: "sbx-duplicate", Image: prepared}); err == nil || !strings.Contains(err.Error(), "already exists") {
+	if _, err := adapter.Create(context.Background(), sandbox.RunOptions{Security: *testsupport.CompatiblePolicy(), ID: "sbx-duplicate", Image: prepared}); err == nil || !strings.Contains(err.Error(), "already exists") {
 		t.Fatalf("duplicate public ID error=%v", err)
 	}
 	creates := 0
@@ -682,7 +688,7 @@ func TestAdapterRollsBackInvalidNativePortResponseAndRecordsRecoveryIfDiscardFai
 				t.Fatal(err)
 			}
 			id := sandbox.SandboxID("sbx-invalid-native-ports")
-			_, err = adapter.Create(context.Background(), sandbox.RunOptions{ID: id, Image: prepared})
+			_, err = adapter.Create(context.Background(), sandbox.RunOptions{Security: *testsupport.CompatiblePolicy(), ID: id, Image: prepared})
 			if err == nil {
 				t.Fatal("invalid runtime-provided port was accepted")
 			}
@@ -704,7 +710,7 @@ func TestAdapterRollsBackInvalidNativePortResponseAndRecordsRecoveryIfDiscardFai
 func TestAdapterMapsListAndInspectOwnershipAndRejectsMalformedNativeSnapshots(t *testing.T) {
 	adapter, engine, _, repo := newAdapterFixture(t)
 	const public = sandbox.SandboxID("sbx-snapshot")
-	if err := repo.Save(database.Sandbox{ID: string(public), NativeID: engine.nativeID, Name: "fixture", ImageRoot: "sha256:root", Port: "3000/tcp"}); err != nil {
+	if err := repo.Save(database.Sandbox{RuntimeKind: "fake", AttemptToken: engine.nativeID, Security: testsupport.CompatiblePolicy(), ID: string(public), NativeID: engine.nativeID, Name: "fixture", ImageRoot: "sha256:root", Port: "3000/tcp"}); err != nil {
 		t.Fatal(err)
 	}
 	engine.listRows = []SandboxSummary{{ID: engine.nativeID, Name: "native", Ports: []string{"3000/tcp"}}}
@@ -757,7 +763,7 @@ func TestEveryAdapterOperationRejectsUnknownPublicIdentityBeforeNativeEngineCall
 			return err
 		}},
 		{"get command", func() error { _, err := adapter.GetCommand(ctx, id, "cmd"); return err }},
-		{"list commands", func() error { _, _, err := adapter.ListCommands(ctx, id, nil); return err }},
+		{"list commands", func() error { _, _, err := adapter.ListCommands(ctx, id, sandbox.CommandPage{Limit: 50}); return err }},
 		{"kill", func() error { _, err := adapter.KillCommand(ctx, id, "cmd", 15); return err }},
 		{"wait", func() error { _, err := adapter.WaitCommand(ctx, id, "cmd"); return err }},
 		{"logs", func() error { _, err := adapter.GetCommandLogs(ctx, id, "cmd"); return err }},

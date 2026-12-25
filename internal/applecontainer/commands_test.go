@@ -11,8 +11,8 @@ import (
 	"sync"
 	"testing"
 
-	"opensbx/internal/database"
 	"opensbx/internal/runtimeio"
+	domain "opensbx/internal/sandbox"
 )
 
 type controlledProcess struct {
@@ -90,7 +90,7 @@ func TestKillCommandTargetsOnlySelectedIdenticalCommandAndUsesGuestIdentity(t *t
 		return nil
 	}
 	c, repo := testClient(t, r)
-	if err := repo.Save(database.Sandbox{ID: sandbox, Name: sandbox, Image: "node:24"}); err != nil {
+	if err := repo.Save(appleOwner(sandbox)); err != nil {
 		t.Fatal(err)
 	}
 	first, err := c.ExecCommand(context.Background(), sandbox, runtimeio.ExecCommandRequest{Command: "sleep", Args: []string{"same argument"}})
@@ -134,7 +134,7 @@ func TestKillCommandTargetsOnlySelectedIdenticalCommandAndUsesGuestIdentity(t *t
 	if err != nil || detail.ExitCode == nil || *detail.ExitCode != 0 {
 		t.Fatalf("GetCommand() = %+v, %v", detail, err)
 	}
-	commands, _, err := c.ListCommands(context.Background(), sandbox, nil)
+	commands, _, err := c.ListCommands(context.Background(), sandbox, domain.CommandPage{Limit: 50})
 	if err != nil || len(commands) != 2 {
 		t.Fatalf("ListCommands() = %+v, %v", commands, err)
 	}

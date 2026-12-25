@@ -2,12 +2,14 @@ package runtimeio
 
 import (
 	"context"
+	"opensbx/internal/testsupport"
 	"testing"
 	"testing/synctest"
 	"time"
 
-	"github.com/stretchr/testify/require"
 	"opensbx/internal/database"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestShutdownRejectsCreationAlreadyWaitingAtGate(t *testing.T) {
@@ -94,15 +96,15 @@ func (e removingInventory) List(ctx context.Context) ([]SandboxSummary, error) {
 	if err != nil || len(rows) == 0 {
 		return nil, err
 	}
-	if err := e.repo.DeleteSandbox(rows[0].RuntimeID()); err != nil {
+	if err := e.repo.DeleteSandbox(rows[0].NativeID); err != nil {
 		return nil, err
 	}
-	return []SandboxSummary{{ID: rows[0].RuntimeID()}}, nil
+	return []SandboxSummary{{ID: rows[0].NativeID}}, nil
 }
 
 func TestListRetainsPublicIdentityAcrossConcurrentRemoval(t *testing.T) {
 	adapter, engine, _, repo := newAdapterFixture(t)
-	require.NoError(t, repo.CreateOwnership(database.Sandbox{ID: "public", NativeID: engine.nativeID, Name: "demo"}))
+	require.NoError(t, repo.CreateOwnership(database.Sandbox{RuntimeKind: "fake", AttemptToken: engine.nativeID, Security: testsupport.CompatiblePolicy(), ID: "public", NativeID: engine.nativeID, Name: "demo"}))
 	adapter.engine = removingInventory{engine}
 	items, err := adapter.List(t.Context())
 	require.NoError(t, err)

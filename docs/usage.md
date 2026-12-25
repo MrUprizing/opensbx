@@ -2,9 +2,6 @@
 
 ## Install and start
 
-The CLI requires a release newer than **v0.9.2**. That legacy server has
-different commands and network defaults.
-
 Install the latest CLI release on Linux or macOS:
 
 ```sh
@@ -36,12 +33,12 @@ opensbx start
 The server starts in the background and binds to `127.0.0.1:18089` by default.
 Ctrl+C during runtime selection or while `start` waits for readiness cancels
 that launch and returns exit status 130.
-Use `opensbx start -runtime container` to select Apple Container,
-`opensbx start --runtime firecracker` on a [prepared KVM host](firecracker.md), or `-addr` to
+Use `opensbx start --runtime container` to select Apple Container,
+`opensbx start --runtime firecracker` on a [prepared KVM host](firecracker.md), or `--addr` to
 change the address. Stop the server with `opensbx stop`. See [runtime setup](runtimes.md).
 The server binds to loopback only. API, MCP, Swagger and sandbox app URLs share this listener.
 
-Use `opensbx -h` or `opensbx -help` for the command list and options. Add `-h`
+Use `opensbx -h` or `opensbx --help` for the command list and options. Add `-h`
 to a command, such as `opensbx start -h`, for command-specific help.
 
 ## Create and use a sandbox
@@ -180,9 +177,9 @@ to clear them.
 ### Diagnostics and terminal output
 
 `opensbx doctor --runtime docker` (or `--runtime container`) checks the host,
-local runtime, data directory, disk, catalog and legacy database location without
-creating files, pulling images or starting services. Use `--data-dir` and
-`--legacy-db` for non-default paths. Offline checks still run when the server
+local runtime, data directory, disk and catalog without creating files,
+pulling images or starting services. Use `--data-dir` for a non-default
+location. Offline checks still run when the server
 is down. When reachable, doctor checks health and calls `GET /v1/capabilities`
 with the configured credentials to compare runtimes and report supported limits.
 `--json` returns `version`, `runtime`, `platform` and ordered `checks`, each
@@ -377,11 +374,9 @@ Apple Container and Firecracker require whole CPUs.
 **Daemon versus resource:** root `opensbx start` and `opensbx stop` only control
 the server, never a sandbox based on argument count. `sandbox start/stop TARGET`
 control a sandbox. No arguments still runs the foreground server; standalone
-server flags such as `opensbx -runtime docker -addr 127.0.0.1:18089` remain supported.
-Legacy Go-style `-runtime`, `-addr`, `-data-dir`, `-log-file`, `-legacy-db` and
-`-help` are narrowly normalized to Cobra long flags where defined. Existing image
-single-dash long options are also retained. This is not global token rewriting:
-option values and every guest argument after literal `--` remain untouched.
+server flags such as `opensbx --runtime docker --addr 127.0.0.1:18089` also
+run in the foreground. Use two dashes for long options and one for documented
+short options. Guest arguments after the literal `--` pass through unchanged.
 
 ### Commands, output and interruption
 
@@ -396,8 +391,8 @@ opensbx command kill "$SANDBOX_ID" "$COMMAND_ID" --signal TERM
 opensbx command wait "$SANDBOX_ID" "$COMMAND_ID"
 ```
 
-`command list` returns the full history by default. For a long history,
-request a page and copy `next_cursor` from the JSON result into `--cursor`
+`command list` returns up to 50 commands by default. To continue,
+copy `next_cursor` from the JSON result into `--cursor`
 on the next call. The terminal table also prints the continuation flag.
 
 ```sh
@@ -647,11 +642,11 @@ blobs. Pull is always explicit; create never downloads or starts a runtime.
 
 | Setting | Default | Purpose |
 | --- | --- | --- |
-| `ADDR` / `-addr` | `127.0.0.1:18089` | Loopback address for API and sandbox URLs |
-| `OPENSBX_DATA_DIR` / `-data-dir` | `~/.local/share/opensbx` | Image catalog and runtime state |
-| `LOG_FILE` / `-log-file` | `opensbx.log` | Server log file |
+| `ADDR` / `--addr` | `127.0.0.1:18089` | Loopback address for API and sandbox URLs |
+| `OPENSBX_DATA_DIR` / `--data-dir` | `~/.local/share/opensbx` | Image catalog and runtime state |
+| `LOG_FILE` / `--log-file` | `opensbx.log` | Server log file |
 | `API_KEY` | automatic | Override the generated management token on the daemon and CLI |
-| `-runtime` | Docker | `docker`, `container` (Apple) or `firecracker` (Linux KVM) |
+| `--runtime` | Docker | `docker`, `container` (Apple) or `firecracker` (Linux KVM) |
 | `--isolation` | `default` | `gvisor` requires Docker with `runsc` registered; guest writes may disappear on stop |
 | `--minimum-profile` | `compatible` | `restricted` requires every existing and new sandbox to meet that profile |
 
@@ -732,19 +727,18 @@ available; request bodies and headers are not included.
 
 ## Existing installations
 
-If you have an older working-directory database, stop OpenSBX and make a
-consistent backup (including SQLite `-wal`/`-shm` files if present). The Docker
-database must be named `sandbox.db`; the Apple database must be named
-`sandbox-container.db`. Start the same runtime with its matching database path:
+OpenSBX uses only `runtimes/<runtime>/sandbox.db` under the selected data
+directory. It ignores databases in the working directory. Startup rejects
+incompatible execution databases without migrating or deleting them.
+
+Before upgrading, stop or remove sandboxes with the version that created
+them, stop the daemon and back up the data directory. To start fresh, use
+a new directory for both the daemon and the CLI:
 
 ```sh
-opensbx start -runtime docker -legacy-db /absolute/path/sandbox.db
-opensbx start -runtime container -legacy-db /absolute/path/sandbox-container.db
+export OPENSBX_DATA_DIR="$HOME/.local/share/opensbx-new"
+opensbx start --runtime docker
 ```
 
-Do not rename a database to switch runtimes. Legacy mode updates the database in place;
-keep the backup until you have verified the migration. Do not run multiple
-OpenSBX processes against the same database.
-
-Existing databases are not copied or adopted automatically. New installations
-store runtime databases and the image catalog under `OPENSBX_DATA_DIR`.
+The new directory has its own image catalog and credentials. Pull or import
+images again. The daemon cannot manage sandboxes from another directory.

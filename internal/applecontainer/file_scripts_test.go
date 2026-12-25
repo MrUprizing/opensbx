@@ -13,10 +13,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/stretchr/testify/require"
-	"opensbx/internal/database"
 	"opensbx/internal/runtimeio"
 	"opensbx/internal/sandbox"
+
+	"github.com/stretchr/testify/require"
 )
 
 func isolatedFileScriptRunner(t *testing.T, id, root string) *synchronizedRunner {
@@ -99,7 +99,7 @@ func TestFileOperationScriptsCreateParentsAndTreatPathsAsLiteralArguments(t *tes
 	root := t.TempDir()
 	r := isolatedFileScriptRunner(t, id, root)
 	c, repo := testClient(t, r)
-	if err := repo.Save(database.Sandbox{ID: id, Name: id}); err != nil {
+	if err := repo.Save(appleOwner(id)); err != nil {
 		t.Fatal(err)
 	}
 	relative := "nested/space/-literal; $(touch shell-injected)"
@@ -157,7 +157,7 @@ func TestDeleteFileRecursivelyRemovesNestedTreeAndTreatsAbsenceAsSuccess(t *test
 	}
 	r := isolatedFileScriptRunner(t, id, root)
 	c, repo := testClient(t, r)
-	if err := repo.Save(database.Sandbox{ID: id, Name: id}); err != nil {
+	if err := repo.Save(appleOwner(id)); err != nil {
 		t.Fatal(err)
 	}
 	if err := c.DeleteFile(context.Background(), id, deleteTree); err != nil {
@@ -179,7 +179,7 @@ func TestDeleteFileOfAlreadyAbsentPathIsSuccessful(t *testing.T) {
 	root := t.TempDir()
 	r := isolatedFileScriptRunner(t, id, root)
 	c, repo := testClient(t, r)
-	if err := repo.Save(database.Sandbox{ID: id, Name: id}); err != nil {
+	if err := repo.Save(appleOwner(id)); err != nil {
 		t.Fatal(err)
 	}
 	err := c.DeleteFile(context.Background(), id, "missing parent/missing file")

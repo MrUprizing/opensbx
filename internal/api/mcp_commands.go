@@ -41,8 +41,8 @@ func addMCPCommandTools(server *mcp.Server, d *facade) {
 
 	type commandListArgs struct {
 		ID     string  `json:"id" jsonschema:"sandbox id"`
-		Limit  *int    `json:"limit,omitempty" jsonschema:"Page size from 1 to 200. Use 50 for the first page."`
-		Cursor *string `json:"cursor,omitempty" jsonschema:"Continue from next_cursor for this sandbox. Defaults to 50 commands when limit is omitted."`
+		Limit  *int    `json:"limit,omitempty" jsonschema:"Page size from 1 to 200. Defaults to 50."`
+		Cursor *string `json:"cursor,omitempty" jsonschema:"Continue from next_cursor for this sandbox."`
 	}
 
 	type commandGetArgs struct {
@@ -86,7 +86,7 @@ func addMCPCommandTools(server *mcp.Server, d *facade) {
 	limit.Maximum = new(float64(sandbox.MaxCommandPageSize))
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "command_list",
-		Description: "List commands oldest first. Prefer a limit and follow next_cursor; omitting both parameters returns all commands.",
+		Description: "List commands oldest first, 50 per page by default. Pass next_cursor as cursor to continue until next_cursor is absent.",
 		Annotations: mcpRead,
 		InputSchema: listSchema,
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, args commandListArgs) (*mcp.CallToolResult, models.CommandListResponse, error) {

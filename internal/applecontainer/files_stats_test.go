@@ -44,7 +44,7 @@ func TestDeleteAndListFileOperationsUseFixedScriptsAndReturnGuestErrors(t *testi
 	}
 	t.Cleanup(func() { _ = sqlDB.Close() })
 	repo := database.NewRepository(db)
-	if err := repo.Save(database.Sandbox{ID: id, Name: id}); err != nil {
+	if err := repo.Save(appleOwner(id)); err != nil {
 		t.Fatal(err)
 	}
 	c := New(repo, r, time.Now)
@@ -89,7 +89,7 @@ func TestStatsUsesNativeCPUUtilizationWhenAvailable(t *testing.T) {
 			}
 			c, repo := testClient(t, r)
 			c.now = func() time.Time { return time.Unix(int64(samples), 0) }
-			if err := repo.Save(database.Sandbox{ID: id, Name: id}); err != nil {
+			if err := repo.Save(appleOwner(id)); err != nil {
 				t.Fatal(err)
 			}
 			got, err := c.Stats(t.Context(), id)
@@ -130,7 +130,7 @@ func TestStatsUsesTwoTimedCPUObservationsAndLatestMemoryAndPIDs(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = sqlDB.Close() })
 	repo := database.NewRepository(db)
-	if err := repo.Save(database.Sandbox{ID: id, Name: id}); err != nil {
+	if err := repo.Save(appleOwner(id)); err != nil {
 		t.Fatal(err)
 	}
 	base := time.Date(2026, 9, 26, 0, 0, 0, 0, time.UTC)
@@ -185,7 +185,7 @@ func TestStatsRejectsMissingFieldsAndCounterReset(t *testing.T) {
 			}
 			t.Cleanup(func() { _ = sqlDB.Close() })
 			repo := database.NewRepository(db)
-			if err := repo.Save(database.Sandbox{ID: id, Name: id}); err != nil {
+			if err := repo.Save(appleOwner(id)); err != nil {
 				t.Fatal(err)
 			}
 			n := 0
@@ -249,7 +249,7 @@ func TestStatsRevalidatesSandboxStateAfterSampling(t *testing.T) {
 			}
 			t.Cleanup(func() { _ = sqlDB.Close() })
 			repo := database.NewRepository(db)
-			if err := repo.Save(database.Sandbox{ID: id, Name: id}); err != nil {
+			if err := repo.Save(appleOwner(id)); err != nil {
 				t.Fatal(err)
 			}
 			base := time.Now()

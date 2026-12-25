@@ -30,12 +30,11 @@ type Client struct {
 	openPipe        func() (*os.File, *os.File, error)
 	listenConfig    net.ListenConfig
 	lifecycle       runtimeio.Lifecycle
-	mu              sync.Mutex // Guards maps and invalidator, never held during native IO.
+	mu              sync.Mutex // Guards maps, never held during native IO.
 	pendingCommands map[string]*commandRegistration
 	timers          map[string]*expiration
 	finished        map[string]string
 	commands        map[string]*runningCommand
-	invalidate      func(string)
 }
 
 // New accepts an injectable runner and clock. Call Ping before opening listeners.
@@ -46,19 +45,6 @@ func New(repo *database.Repository, runner Runner, now func() time.Time) *Client
 	return &Client{
 		repo: repo.NativeView(), runner: runner, now: now, openPipe: os.Pipe,
 		timers: make(map[string]*expiration), finished: make(map[string]string), commands: make(map[string]*runningCommand),
-	}
-}
-func (c *Client) SetCacheInvalidator(fn func(string)) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.invalidate = fn
-}
-func (c *Client) changed(id string) {
-	c.mu.Lock()
-	invalidate := c.invalidate
-	c.mu.Unlock()
-	if invalidate != nil {
-		invalidate(id)
 	}
 }
 

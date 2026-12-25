@@ -271,7 +271,7 @@ func (s *domainStub) GetCommand(ctx context.Context, id sandbox.SandboxID, cmd s
 	x, err := s.dto.GetCommand(ctx, string(id), string(cmd))
 	return sandbox.Command{ID: sandbox.CommandID(x.ID), SandboxID: sandbox.SandboxID(x.SandboxID), Name: x.Name, Args: x.Args, Cwd: x.Cwd, ExitCode: x.ExitCode, StartedAt: x.StartedAt, FinishedAt: x.FinishedAt}, err
 }
-func (s *domainStub) ListCommands(ctx context.Context, id sandbox.SandboxID, _ *sandbox.CommandPage) ([]sandbox.Command, *sandbox.CommandCursor, error) {
+func (s *domainStub) ListCommands(ctx context.Context, id sandbox.SandboxID, _ sandbox.CommandPage) ([]sandbox.Command, *sandbox.CommandCursor, error) {
 	xs, err := s.dto.ListCommands(ctx, string(id))
 	if err != nil {
 		return nil, nil, err

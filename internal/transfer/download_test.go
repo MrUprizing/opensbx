@@ -37,7 +37,7 @@ func TestExtractDetectsFilesystemAliases(t *testing.T) {
 			t.Run(a+"/"+name, func(t *testing.T) {
 				dir := t.TempDir()
 				dst := filepath.Join(dir, "copy")
-				err := ExtractTar(bytes.NewReader(makeTar(t, entries...)), dst)
+				err := extractTestArchive(bytes.NewReader(makeTar(t, entries...)), dst)
 				if aliases {
 					require.ErrorIs(t, err, ErrInvalidArchive)
 					files, err := os.ReadDir(dir)
@@ -70,7 +70,7 @@ func TestExtractKeepsImplicitParentsOfDirectoriesPrivate(t *testing.T) {
 	}
 	dst := filepath.Join(t.TempDir(), "copy")
 	data := makeTar(t, &tar.Header{Name: "parent/child/", Typeflag: tar.TypeDir, Mode: 0755})
-	require.NoError(t, ExtractTar(bytes.NewReader(data), dst))
+	require.NoError(t, extractTestArchive(bytes.NewReader(data), dst))
 	parent, err := os.Stat(filepath.Join(dst, "parent"))
 	require.NoError(t, err)
 	require.Equal(t, os.FileMode(0700), parent.Mode().Perm())
@@ -79,7 +79,7 @@ func TestExtractKeepsImplicitParentsOfDirectoriesPrivate(t *testing.T) {
 func TestExtractDirectoryCreationFailureDoesNotPublish(t *testing.T) {
 	dir := t.TempDir()
 	data := makeTar(t, regular("tree/"+strings.Repeat("x", 1024)+"/file", "x"))
-	err := ExtractTar(bytes.NewReader(data), filepath.Join(dir, "copy"))
+	err := extractTestArchive(bytes.NewReader(data), filepath.Join(dir, "copy"))
 	var pathErr *os.PathError
 	require.ErrorAs(t, err, &pathErr)
 	files, err := os.ReadDir(dir)
@@ -95,7 +95,7 @@ func TestDownloadDepthExcludesOnlyRoot(t *testing.T) {
 			dir := t.TempDir()
 			input, dst := filepath.Join(dir, "input.tar"), filepath.Join(dir, "copy")
 			require.NoError(t, os.WriteFile(input, data, 0600))
-			err := ExtractTarExact(input, dst)
+			err := ExtractDownload(input, dst, "")
 			if depth == 65 {
 				require.ErrorIs(t, err, ErrInvalidArchive)
 				require.NoDirExists(t, dst)
@@ -122,7 +122,7 @@ func TestDownloadEntryBudgetExcludesOnlyRootDirectory(t *testing.T) {
 	data := makeTar(t, entries...)
 	require.ErrorIs(t, NormalizeTar(bytes.NewReader(data), io.Discard), ErrInvalidArchive)
 	require.NoError(t, os.WriteFile(src, data, 0600))
-	require.NoError(t, ExtractTarExact(src, dst))
+	require.NoError(t, ExtractDownload(src, dst, ""))
 	items, err := os.ReadDir(dst)
 	require.NoError(t, err)
 	require.Len(t, items, MaxTarEntries)

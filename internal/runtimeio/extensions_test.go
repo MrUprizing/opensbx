@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"opensbx/internal/testsupport"
 	"testing"
 	"time"
 
@@ -34,13 +35,13 @@ func TestOptionalStreamsRequirePublicOwnershipAndForwardNativeID(t *testing.T) {
 	var out bytes.Buffer
 	session := sandbox.Session{Out: &out}
 	req := sandbox.ProcessRequest{Command: "whoami"}
-	require.NoError(t, r.Save(database.Sandbox{ID: "public", NativeID: engine.nativeID}))
+	require.NoError(t, r.Save(database.Sandbox{RuntimeKind: "fake", AttemptToken: engine.nativeID, Security: testsupport.CompatiblePolicy(), ID: "public", NativeID: engine.nativeID}))
 	_, err := a.Session(ctx, "public", req, session)
 	require.ErrorIs(t, err, sandbox.ErrUnsupported)
 	_, err = a.ExportRootFS(ctx, "public", &out)
 	require.ErrorIs(t, err, sandbox.ErrUnsupported)
 	a.engine = streamingEngine{engine}
-	require.NoError(t, r.Save(database.Sandbox{ID: "reserve", NativeID: "warm", Warm: true}))
+	require.NoError(t, r.Save(database.Sandbox{RuntimeKind: "fake", AttemptToken: "warm", Security: testsupport.CompatiblePolicy(), ID: "reserve", NativeID: "warm", Warm: true}))
 	for _, id := range []sandbox.SandboxID{"reserve", sandbox.SandboxID(engine.nativeID)} {
 		_, err = a.Session(ctx, id, req, session)
 		require.ErrorIs(t, err, sandbox.ErrNotFound)
@@ -62,17 +63,15 @@ func TestOptionalStreamsRequirePublicOwnershipAndForwardNativeID(t *testing.T) {
 
 func TestSnapshotOwnerRequiresAdoptedIdlePersistentSandbox(t *testing.T) {
 	r, db := runtimeRepository(t)
-	row := database.Sandbox{ID: "public", NativeID: "native", RuntimeKind: "docker",
-		AttemptToken: "token", Security: &sandbox.SecurityPolicy{Version: 1}}
+	row := database.Sandbox{Isolation: "default", ID: "public", NativeID: "native", RuntimeKind: "docker",
+		AttemptToken: "token", Security: testsupport.CompatiblePolicy()}
 	for _, tc := range []struct {
 		name   string
 		change func(*database.Sandbox)
 		want   error
 	}{
 		{"other runtime", func(s *database.Sandbox) { s.RuntimeKind = "container" }, sandbox.ErrNotFound},
-		{"legacy", func(s *database.Sandbox) { s.AttemptToken = "" }, sandbox.ErrNotFound},
 		{"ephemeral", func(s *database.Sandbox) { s.Ephemeral = true }, sandbox.ErrSnapshotConflict},
-		{"unadopted", func(s *database.Sandbox) { s.Security = nil }, sandbox.ErrSnapshotConflict},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			invalid := row
@@ -102,14 +101,13 @@ func TestSnapshotOwnerRequiresAdoptedIdlePersistentSandbox(t *testing.T) {
 
 type adoptionEngine struct {
 	*engineFake
-	await   bool
 	request CreateSandboxRequest
 	adopted database.Sandbox
 	err     error
 }
 
 func (e *adoptionEngine) Create(ctx context.Context, req CreateSandboxRequest) (CreateSandboxResponse, error) {
-	e.await, e.request = AwaitAdoption(ctx), req
+	e.request = req
 	return e.engineFake.Create(ctx, req)
 }
 
@@ -122,17 +120,17 @@ func (e *adoptionEngine) CreationFailed(id string) { e.call("failed", id) }
 
 func TestNativeAdoptionFailureRetainsExactCreationIdentity(t *testing.T) {
 	a, engine, cache, r := newAdapterFixture(t)
-	engine.createName = engine.nativeID
+	engine.createName = "public"
 	native := &adoptionEngine{engineFake: engine, err: errors.New("unable to adopt")}
 	a.engine = native
 	ctx := t.Context()
-	require.False(t, AwaitAdoption(ctx))
 	image, err := a.Materialize(ctx, sandbox.Image{RootDigest: "root", ManifestDigest: "manifest"})
 	require.NoError(t, err)
-	lease, err := a.Create(ctx, sandbox.RunOptions{ID: "public", Image: image, Warm: true, Timeout: 45 * time.Second,
+	lease, err := a.Create(ctx, sandbox.RunOptions{Security: *testsupport.CompatiblePolicy(), ID: "public", Image: image, Warm: true, Timeout: 45 * time.Second,
 		Resources: sandbox.ResourceLimits{CPUs: 0.5}})
 	require.NoError(t, err)
-	require.True(t, native.await)
+	require.Equal(t, "public", native.request.PublicID)
+	require.Equal(t, "root", native.request.ImageRoot)
 	require.True(t, native.request.Warm)
 	require.True(t, native.request.Ephemeral)
 	require.Equal(t, 45*time.Second, native.request.TTL())

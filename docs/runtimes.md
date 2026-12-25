@@ -12,9 +12,9 @@ are the same across backends.
 Select the backend when starting the server (it runs in the background):
 
 ```sh
-opensbx start -runtime docker
-opensbx start -runtime container
-opensbx start -runtime firecracker
+opensbx start --runtime docker
+opensbx start --runtime container
+opensbx start --runtime firecracker
 opensbx stop
 ```
 

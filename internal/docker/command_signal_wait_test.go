@@ -7,7 +7,6 @@ import (
 	"testing"
 	"time"
 
-	"opensbx/internal/database"
 	"opensbx/internal/runtimeio"
 	"opensbx/internal/sandbox"
 
@@ -140,9 +139,7 @@ func TestDockerKillWaitsForPayloadExecStartAndHonorsCancellation(t *testing.T) {
 	fixture.mu.Lock()
 	fixture.execStartup = race
 	fixture.mu.Unlock()
-	if err := dc.repo.Save(database.Sandbox{ID: "container-1", Name: "demo"}); err != nil {
-		t.Fatal(err)
-	}
+	seedDockerLifecycleOwner(t, dc, fixture.containerID)
 	command, err := dc.ExecCommand(context.Background(), "container-1", runtimeio.ExecCommandRequest{Command: "sleep", Args: []string{"3600"}})
 	if err != nil {
 		t.Fatalf("start payload command: %v", err)
@@ -241,9 +238,7 @@ func TestDockerKillDoesNotSignalOrReportSuccessWhenPayloadAttachStartFails(t *te
 	fixture.mu.Lock()
 	fixture.execStartup = race
 	fixture.mu.Unlock()
-	if err := dc.repo.Save(database.Sandbox{ID: "container-1", Name: "demo"}); err != nil {
-		t.Fatal(err)
-	}
+	seedDockerLifecycleOwner(t, dc, fixture.containerID)
 	command, err := dc.ExecCommand(context.Background(), "container-1", runtimeio.ExecCommandRequest{Command: "sleep", Args: []string{"3600"}})
 	if err != nil {
 		t.Fatalf("create payload exec: %v", err)

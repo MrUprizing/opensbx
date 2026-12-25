@@ -290,7 +290,7 @@ func measureHTTPPerformance(t *testing.T, h *harness, sandboxID, sandboxURL stri
 			var x models.SandboxDetail
 			return json.Unmarshal(data, &x) == nil && x.ID == sandboxID
 		}},
-		{"command_history", h.endpoint + "/v1/sandboxes/" + sandboxID + "/cmd", true, func(data []byte) bool {
+		{"command_history", h.endpoint + "/v1/sandboxes/" + sandboxID + "/cmd?limit=200", true, func(data []byte) bool {
 			var x models.CommandListResponse
 			return json.Unmarshal(data, &x) == nil && len(x.Commands) == expectedCommands
 		}},

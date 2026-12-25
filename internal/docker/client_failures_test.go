@@ -13,10 +13,11 @@ import (
 	"testing"
 	"time"
 
+	"opensbx/internal/database"
+	domain "opensbx/internal/sandbox"
+
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"opensbx/internal/database"
-	"opensbx/internal/runtimeio"
 )
 
 func TestLifecycleReportsPostMutationInspectFailure(t *testing.T) {
@@ -27,14 +28,16 @@ func TestLifecycleReportsPostMutationInspectFailure(t *testing.T) {
 			defer cancel()
 			sequence := []int{http.StatusInternalServerError}
 			if operation == "start" {
-				sequence = []int{0, http.StatusInternalServerError}
+				sequence = []int{0, 0, http.StatusInternalServerError}
 				fixture.running = false
+			} else if operation == "restart" {
+				sequence = []int{0, http.StatusInternalServerError}
 			}
 			fixture.responses = map[string][]int{"GET /containers/container-1/json": sequence}
 			var err error
 			switch operation {
 			case "create":
-				_, err = dc.Create(ctx, runtimeio.CreateSandboxRequest{Image: "alpine"})
+				_, err = dc.Create(ctx, fixtureCreateRequest(t, "alpine"))
 			case "start":
 				seedDockerLifecycleOwner(t, dc, "container-1")
 				_, err = dc.Start(ctx, "container-1")
@@ -51,9 +54,9 @@ func TestLifecycleReportsPostMutationInspectFailure(t *testing.T) {
 			case "create":
 				expected = []string{"GET /images/alpine/json", "POST /containers/create", "POST /containers/container-1/start", "GET /containers/container-1/json", "DELETE /containers/container-1"}
 			case "start":
-				expected = []string{"GET /containers/container-1/json", "POST /containers/container-1/start", "GET /containers/container-1/json"}
+				expected = []string{"GET /containers/container-1/json", "GET /containers/container-1/json", "POST /containers/container-1/start", "GET /containers/container-1/json"}
 			case "restart":
-				expected = []string{"POST /containers/container-1/restart", "GET /containers/container-1/json"}
+				expected = []string{"GET /containers/container-1/json", "POST /containers/container-1/restart", "GET /containers/container-1/json"}
 			}
 			assert.Equal(t, expected, requests, "failure must occur after the mutation, not during preflight")
 		})
@@ -64,7 +67,9 @@ func TestGetNetworkMapsDaemonErrorsForPersistedSandbox(t *testing.T) {
 	for _, status := range []int{http.StatusNotFound, http.StatusInternalServerError} {
 		t.Run(http.StatusText(status), func(t *testing.T) {
 			dc, fixture := newDockerFixture(t)
-			require.NoError(t, dc.repo.Save(database.Sandbox{ID: "container-1", Name: "demo", Port: "3000/tcp"}))
+			row := fixtureOwner("public", fixture.containerID, "demo")
+			row.Port = "3000/tcp"
+			require.NoError(t, dc.repo.CreateOwnership(row))
 			fixture.fail["GET /containers/container-1/json"] = status
 			network, err := dc.GetNetwork(context.Background(), "container-1")
 			require.Error(t, err)
@@ -80,16 +85,15 @@ func TestGetNetworkMapsDaemonErrorsForPersistedSandbox(t *testing.T) {
 }
 
 func TestRemovePreservesRecordsOnDaemonFailureAndRetriesCleanup(t *testing.T) {
-	dc, fixture := newDockerFixture(t)
+	dc, fixture := newOwnedFixture(t)
 	ctx := context.Background()
-	require.NoError(t, dc.repo.Save(database.Sandbox{ID: "container-1", Name: "demo"}))
 	require.NoError(t, dc.repo.SaveCommand(database.Command{ID: "cmd-1", SandboxID: "container-1"}))
 	fixture.fail["DELETE /containers/container-1"] = http.StatusInternalServerError
 	require.ErrorContains(t, dc.Remove(ctx, "container-1"), "fixture error")
 	sandbox, err := dc.repo.FindByID("container-1")
 	require.NoError(t, err)
 	require.NotNil(t, sandbox, "failed deletion must leave the sandbox discoverable for retry")
-	commands, _, err := dc.ListCommands(ctx, "container-1", nil)
+	commands, _, err := dc.ListCommands(ctx, "container-1", domain.CommandPage{Limit: 50})
 	require.NoError(t, err)
 	require.Len(t, commands, 1)
 	assert.Equal(t, "cmd-1", commands[0].ID)
@@ -100,9 +104,14 @@ func TestRemovePreservesRecordsOnDaemonFailureAndRetriesCleanup(t *testing.T) {
 	sandbox, err = dc.repo.FindByID("container-1")
 	require.NoError(t, err)
 	assert.Nil(t, sandbox)
-	commands, _, err = dc.ListCommands(ctx, "container-1", nil)
-	require.NoError(t, err)
+	commands, _, err = dc.ListCommands(ctx, "container-1", domain.CommandPage{Limit: 50})
+	require.ErrorIs(t, err, domain.ErrNotFound)
 	assert.Empty(t, commands)
+	require.ErrorIs(t, dc.repo.UpdatePorts(fixture.containerID, database.JSONMap{"3000/tcp": "40000"}), domain.ErrNotFound)
+	require.ErrorIs(t, dc.repo.SaveCommand(database.Command{ID: "late", SandboxID: fixture.containerID}), domain.ErrNotFound)
+	history, _, err := dc.repo.PublicView().FindCommandPage("public", domain.CommandPage{Limit: 50})
+	require.NoError(t, err)
+	assert.Empty(t, history)
 }
 
 func TestFileOperationsSurfaceExecTransportFailures(t *testing.T) {

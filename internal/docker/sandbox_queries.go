@@ -57,11 +57,11 @@ func (c *Client) List(ctx context.Context) ([]runtimeio.SandboxSummary, error) {
 
 	summaries := make([]runtimeio.SandboxSummary, 0, len(dbSandboxes))
 	for _, db := range dbSandboxes {
-		db.ID = db.RuntimeID()
+		db.ID = db.NativeID
 		s := runtimeio.SandboxSummary{
 			ID:    db.ID,
 			Name:  db.Name,
-			Image: db.Image,
+			Image: db.ImageRoot,
 			Ports: portKeys(map[string]string(db.Ports)),
 		}
 

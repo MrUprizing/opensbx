@@ -21,10 +21,9 @@ func TestIsolationReachesForegroundAndBackgroundDaemon(t *testing.T) {
 		{[]string{"start", "--runtime=firecracker"}, "firecracker", "default"},
 	} {
 		var got *config.Config
-		hook := func(args []string, _ io.Writer) error {
-			var err error
-			got, err = config.Parse(args)
-			return err
+		hook := func(cfg *config.Config, _ io.Writer) error {
+			got = cfg
+			return nil
 		}
 		err := Execute(t.Context(), tc.args, strings.NewReader(""), io.Discard, io.Discard, ServerHooks{Foreground: hook, Start: hook})
 		require.NoError(t, err)

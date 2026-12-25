@@ -80,7 +80,7 @@ func TestStatsForOneSandboxDoesNotBlockUnrelatedLifecycleOperation(t *testing.T)
 		}
 	})
 	for _, id := range []string{a, b} {
-		if err := repo.Save(database.Sandbox{ID: id, Name: id}); err != nil {
+		if err := repo.Save(appleOwner(id)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -151,7 +151,10 @@ func TestListUsesOneOwnedInventorySnapshotAndPreservesMissingRows(t *testing.T) 
 		return nil
 	}}
 	c, repo := testClient(t, r)
-	for _, row := range []database.Sandbox{{ID: existing, Name: "present", Image: "node:24", Ports: database.JSONMap{"3000/tcp": "23456"}}, {ID: missing, Name: "absent", Image: "node:20", Ports: database.JSONMap{"8080/tcp": "28080"}}} {
+	present, absent := appleOwner(existing), appleOwner(missing)
+	present.Name, present.Ports = "present", database.JSONMap{"3000/tcp": "23456"}
+	absent.Name, absent.ImageRoot, absent.Ports = "absent", "sha256:missing", database.JSONMap{"8080/tcp": "28080"}
+	for _, row := range []database.Sandbox{present, absent} {
 		if err := repo.Save(row); err != nil {
 			t.Fatal(err)
 		}
@@ -202,7 +205,7 @@ func TestListReturnsOwnershipErrorForRepositoryIDClaimedByDifferentContainer(t *
 		return nil
 	}}
 	c, repo := testClient(t, r)
-	if err := repo.Save(database.Sandbox{ID: id, Name: id}); err != nil {
+	if err := repo.Save(appleOwner(id)); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := c.List(context.Background()); err == nil || !strings.Contains(err.Error(), "ownership label") {

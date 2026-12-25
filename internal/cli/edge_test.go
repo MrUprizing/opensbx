@@ -12,8 +12,9 @@ import (
 	"testing/iotest"
 	"time"
 
-	"github.com/stretchr/testify/require"
 	"opensbx/models"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestCLIRejectsInvalidCombinationsOffline(t *testing.T) {
@@ -125,10 +126,10 @@ func TestFileWriteRejectsEmptyInputPathBeforeReadingStdin(t *testing.T) {
 
 func TestHelpEntryPointsAndGroupFallbacks(t *testing.T) {
 	var out bytes.Buffer
-	require.NoError(t, RootHelp(&out))
+	require.NoError(t, Run(t.Context(), []string{"--help"}, nil, &out, io.Discard))
 	require.Contains(t, out.String(), "Common commands:")
 	out.Reset()
-	require.NoError(t, Help([]string{"file", "push"}, &out))
+	require.NoError(t, Run(t.Context(), []string{"help", "file", "push"}, nil, &out, io.Discard))
 	require.Contains(t, out.String(), "TARGET LOCAL GUEST")
 	for _, group := range []string{"", "completion", "file"} {
 		out.Reset()
@@ -193,7 +194,7 @@ func TestOutputFailuresReachCaller(t *testing.T) {
 			serveCLIResponse(w, r)
 		}
 	})
-	for _, args := range []string{"ls", "snapshot ls", "logs demo cmd-1", "command wait demo cmd-1", "exec demo --json -- sh", "run node --json -- sh"} {
+	for _, args := range []string{"--help", "image", "image list --help", "ls", "snapshot ls", "logs demo cmd-1", "command wait demo cmd-1", "exec demo --json -- sh", "run node --json -- sh"} {
 		err := Run(t.Context(), strings.Fields(args), nil, closedOutput{}, io.Discard)
 		require.ErrorIs(t, err, io.ErrClosedPipe, args)
 	}

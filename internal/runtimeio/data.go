@@ -13,6 +13,8 @@ type ResourceLimits struct {
 	CPUs   float64
 }
 type CreateSandboxRequest struct {
+	PublicID  string
+	ImageRoot string
 	Name      string
 	Tags      map[string]string
 	Warm      bool
@@ -27,6 +29,14 @@ type CreateSandboxRequest struct {
 }
 
 const DefaultTTL = 15 * time.Minute
+
+// Require both application identities before reserving or creating native resources.
+func (r CreateSandboxRequest) ValidateIdentity() error {
+	if r.PublicID == "" || r.ImageRoot == "" {
+		return sandbox.ErrInvalidInput
+	}
+	return nil
+}
 
 func (r CreateSandboxRequest) TTL() time.Duration {
 	if r.Timeout <= 0 {

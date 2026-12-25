@@ -174,8 +174,8 @@ are visible to management clients and must not contain secrets.
 
 Use `opensbx inspect ID --json`, `GET /v1/sandboxes/{id}` or `sandbox_get`.
 `security` shows the versioned policy, including `tmp_mib` when applicable;
-`resources` contains effective OpenSBX limits. Missing `security` means an
-older sandbox has no recorded policy. The policy is immutable across starts,
+`resources` contains effective OpenSBX limits. Each owner records its policy
+at creation. The policy is immutable across starts,
 restarts, renewals and daemon recovery. Create a new sandbox to change it.
 
 JSON management bodies are limited to 1 MiB of encoded data and 10 seconds

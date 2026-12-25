@@ -11,6 +11,7 @@ import (
 
 	"opensbx/internal/database"
 	"opensbx/internal/runtimeio"
+	"opensbx/internal/sandbox"
 )
 
 func TestDockerStatsCounterReset(t *testing.T) {
@@ -23,7 +24,7 @@ func TestDockerStatsCounterReset(t *testing.T) {
 		{3e9, 2e9, 0},
 		{3e9, 3e9, 100},
 	} {
-		c, f := newDockerFixture(t)
+		c, f := newOwnedFixture(t)
 		f.statsBody = fmt.Sprintf(`{
 			"cpu_stats":{"cpu_usage":{"total_usage":%d},"system_cpu_usage":%d,"online_cpus":1},
 			"precpu_stats":{"cpu_usage":{"total_usage":2000000000},"system_cpu_usage":2000000000}
@@ -36,14 +37,11 @@ func TestDockerStatsCounterReset(t *testing.T) {
 }
 
 func TestDockerClientStatsAndCommandPersistence(t *testing.T) {
-	dc, _ := newDockerFixture(t)
+	dc, _ := newOwnedFixture(t)
 	ctx := context.Background()
 	stats, err := dc.Stats(ctx, "container-1")
 	if err != nil || stats.CPU != 40 || stats.Memory.Usage != 50 || stats.Memory.Percent != 50 || stats.PIDs != 7 {
 		t.Fatalf("Stats() = %+v, %v", stats, err)
-	}
-	if err := dc.repo.Save(database.Sandbox{ID: "container-1", Name: "demo"}); err != nil {
-		t.Fatal(err)
 	}
 	if err := dc.repo.SaveCommand(database.Command{ID: "cmd-1", SandboxID: "container-1", Name: "echo", Args: `["hi"]`, StartedAt: 1}); err != nil {
 		t.Fatal(err)
@@ -58,7 +56,7 @@ func TestDockerClientStatsAndCommandPersistence(t *testing.T) {
 	if _, err := dc.GetCommand(ctx, "other-sandbox", "cmd-1"); err != ErrCommandNotFound {
 		t.Fatalf("GetCommand() wrong sandbox error = %v", err)
 	}
-	commands, _, err := dc.ListCommands(ctx, "container-1", nil)
+	commands, _, err := dc.ListCommands(ctx, "container-1", sandbox.CommandPage{Limit: 50})
 	if err != nil || len(commands) != 1 || commands[0].ID != "cmd-1" {
 		t.Fatalf("ListCommands() = %+v, %v", commands, err)
 	}
@@ -82,11 +80,8 @@ func TestDockerClientStatsAndCommandPersistence(t *testing.T) {
 }
 
 func TestDockerClientExecWaitLogsAndFileOperations(t *testing.T) {
-	dc, fixture := newDockerFixture(t)
+	dc, fixture := newOwnedFixture(t)
 	ctx := context.Background()
-	if err := dc.repo.Save(database.Sandbox{ID: "container-1", Name: "demo"}); err != nil {
-		t.Fatal(err)
-	}
 	started, err := dc.ExecCommand(ctx, "container-1", runtimeio.ExecCommandRequest{Command: "echo", Args: []string{"hello"}, Cwd: "/work", Env: map[string]string{"K": "V"}})
 	if err != nil || started.ID == "" || started.Name != "echo" {
 		t.Fatalf("ExecCommand() = %+v, %v", started, err)
@@ -240,7 +235,7 @@ func TestDockerClientStatsAndExecErrorBranches(t *testing.T) {
 }
 
 func TestDockerClientKillRunningCommand(t *testing.T) {
-	dc, fixture := newDockerFixture(t)
+	dc, fixture := newOwnedFixture(t)
 	race := &execStartupFixture{
 		payloadStartEntered: make(chan struct{}),
 		releasePayloadStart: make(chan struct{}),
@@ -255,9 +250,6 @@ func TestDockerClientKillRunningCommand(t *testing.T) {
 	fixture.execStartup = race
 	fixture.mu.Unlock()
 	ctx := context.Background()
-	if err := dc.repo.Save(database.Sandbox{ID: "container-1", Name: "demo"}); err != nil {
-		t.Fatal(err)
-	}
 	if err := dc.repo.SaveCommand(database.Command{ID: "cmd-live", SandboxID: "container-1", Name: "sleep", Args: `["30"]`}); err != nil {
 		t.Fatal(err)
 	}

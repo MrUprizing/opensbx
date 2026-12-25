@@ -9,17 +9,17 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stretchr/testify/require"
 	"opensbx/internal/database"
 	"opensbx/internal/guestprotocol"
 	"opensbx/internal/runtimeio"
 	"opensbx/internal/sandbox"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestMetadataSaveLoadRejectsMismatches(t *testing.T) {
 	c, _ := testClient(t)
-	created, err := c.Create(t.Context(), testRequest())
-	require.NoError(t, err)
+	created := createTestSandbox(t, c, testRequest())
 	row, err := c.owned(created.ID)
 	require.NoError(t, err)
 	loaded, err := c.load(row)
@@ -102,8 +102,7 @@ func TestSessionRejectsInvalidProcessAndWindowBeforeDial(t *testing.T) {
 
 func TestGuestCommandRegistrationPersistsExplicitRefusal(t *testing.T) {
 	c, _ := testClient(t)
-	created, err := c.Create(t.Context(), testRequest())
-	require.NoError(t, err)
+	created := createTestSandbox(t, c, testRequest())
 	g, peer := guestPipe(t, t.Context())
 	go func() {
 		req, readErr := guestprotocol.Read(peer)
@@ -111,9 +110,9 @@ func TestGuestCommandRegistrationPersistsExplicitRefusal(t *testing.T) {
 			_ = guestprotocol.Write(peer, guestprotocol.Failure(sandbox.ErrUnsupported))
 		}
 	}()
-	_, err = c.registerCommand(t.Context(), g, created.ID, sandbox.ProcessRequest{Command: "missing"})
+	_, err := c.registerCommand(t.Context(), g, created.ID, sandbox.ProcessRequest{Command: "missing"})
 	require.Error(t, err)
-	rows, err := c.repo.WithContext(t.Context()).FindCommandsBySandbox(created.ID)
+	rows, _, err := c.repo.WithContext(t.Context()).FindCommandPage(created.ID, sandbox.CommandPage{Limit: 50})
 	require.NoError(t, err)
 	require.Len(t, rows, 1)
 	require.NotNil(t, rows[0].ExitCode)

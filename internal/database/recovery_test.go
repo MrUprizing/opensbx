@@ -4,14 +4,16 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"opensbx/internal/testsupport"
 	"path/filepath"
 	"sync"
 	"testing"
 	"time"
 
+	"opensbx/internal/sandbox"
+
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
-	"opensbx/internal/sandbox"
 )
 
 func executionRepo(t *testing.T, path string) *Repository {
@@ -36,13 +38,13 @@ func TestOpenReturnsInitializationFailures(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, db.Close())
 	_, err = Open(path)
-	require.ErrorContains(t, err, "migrate")
+	require.ErrorContains(t, err, "incompatible execution database")
 }
 
 func TestInventorySnapshotIsScopedToListAndRepository(t *testing.T) {
 	r := executionRepo(t, ":memory:")
 	other := executionRepo(t, ":memory:")
-	require.NoError(t, r.CreateOwnership(Sandbox{ID: "public", NativeID: "native"}))
+	require.NoError(t, r.CreateOwnership(Sandbox{RuntimeKind: "docker", AttemptToken: "native", Isolation: "default", Security: testsupport.CompatiblePolicy(), ID: "public", NativeID: "native"}))
 	ctx, rows, err := r.ListInventory(t.Context())
 	require.NoError(t, err)
 	require.Len(t, rows, 1)
@@ -69,11 +71,11 @@ func TestCreationCannotRebindOrAdoptAnotherAttempt(t *testing.T) {
 	changed.PublicID = "another"
 	require.Error(t, r.BindCreation(&changed, "native"))
 	require.NoError(t, r.BindCreation(&op, "native"))
-	row := Sandbox{ID: "public", NativeID: "native", RuntimeKind: "docker", AttemptToken: "token"}
+	row := Sandbox{Isolation: "default", Security: testsupport.CompatiblePolicy(), ID: "public", NativeID: "native", RuntimeKind: "docker", AttemptToken: "token"}
 	changed, replacement := op, row
 	changed.NativeID, replacement.NativeID = "another", "another"
-	require.Error(t, r.CommitCreation(changed, replacement, false))
-	require.NoError(t, r.CommitCreation(op, row, true))
+	require.Error(t, r.CommitCreation(changed, replacement))
+	require.NoError(t, r.CommitCreation(op, row))
 	row.AttemptToken = "stale"
 	require.Error(t, r.UpdateProvenance(row, true))
 	require.Error(t, r.RequireIdle("docker", "native"))
@@ -81,24 +83,26 @@ func TestCreationCannotRebindOrAdoptAnotherAttempt(t *testing.T) {
 
 func TestCreationRetryAfterFailedBindingAndInsertion(t *testing.T) {
 	r := executionRepo(t, ":memory:")
-	op := Operation{ID: "attempt", Kind: "create", Token: "token", RuntimeKind: "docker"}
+	op := Operation{ID: "attempt", PublicID: "public", Kind: "create", Token: "token", RuntimeKind: "docker"}
 	require.NoError(t, r.BeginCreate(op))
 	require.NoError(t, r.db.Exec(`CREATE TRIGGER fail_bind BEFORE UPDATE ON operations
 		BEGIN SELECT RAISE(ABORT, 'bind failed'); END`).Error)
 	require.ErrorContains(t, r.BindCreation(&op, "native"), "bind failed")
 	require.Empty(t, op.NativeID)
-	require.Empty(t, op.PublicID)
+	require.Equal(t, "public", op.PublicID)
 	require.NoError(t, r.db.Exec("DROP TRIGGER fail_bind").Error)
 	require.NoError(t, r.BindCreation(&op, "native"))
-	row := Sandbox{ID: "native", RuntimeKind: "docker", AttemptToken: op.Token}
+	row := Sandbox{Isolation: "default", Security: testsupport.CompatiblePolicy(), ID: op.PublicID, NativeID: "native", RuntimeKind: "docker", AttemptToken: op.Token}
 	require.NoError(t, r.db.Exec(`CREATE TRIGGER fail_insert BEFORE INSERT ON sandboxes
 		BEGIN SELECT RAISE(ABORT, 'insert failed'); END`).Error)
-	require.ErrorContains(t, r.CommitCreation(op, row, false), "insert failed")
+	require.ErrorContains(t, r.CommitCreation(op, row), "insert failed")
 	pending, err := r.Pending("docker", "native")
 	require.NoError(t, err)
 	require.Equal(t, &op, pending)
 	require.NoError(t, r.db.Exec("DROP TRIGGER fail_insert").Error)
-	require.NoError(t, r.CommitCreation(op, row, false))
+	require.NoError(t, r.CommitCreation(op, row))
+	require.ErrorContains(t, r.RequireIdle("docker", "native"), "pending create")
+	require.NoError(t, r.UpdateProvenance(row, true))
 	require.NoError(t, r.RequireIdle("docker", "native"))
 	require.ErrorIs(t, r.ValidateOperation(op), gorm.ErrRecordNotFound)
 }
@@ -107,10 +111,10 @@ func TestPendingCreateCannotDeleteReusedNativeID(t *testing.T) {
 	r := executionRepo(t, ":memory:")
 	op := Operation{ID: "old", Kind: "create", RuntimeKind: "docker", Token: "old-token", NativeID: "native", PublicID: "old-public"}
 	require.NoError(t, r.BeginCreate(op))
-	row := Sandbox{ID: "replacement", RuntimeKind: "docker", NativeID: op.NativeID, AttemptToken: "new-token"}
+	row := Sandbox{Isolation: "default", Security: testsupport.CompatiblePolicy(), ID: "replacement", RuntimeKind: "docker", NativeID: op.NativeID, AttemptToken: "new-token"}
 	require.NoError(t, r.CreateOwnership(row))
 	_, err := r.BeginOperation("docker", row.NativeID, "delete", nil)
-	require.ErrorContains(t, err, "creation ownership mismatch")
+	require.ErrorContains(t, err, "ownership changed")
 	stored, err := r.FindOperation(op.ID)
 	require.NoError(t, err)
 	require.Equal(t, &op, stored)
@@ -118,7 +122,7 @@ func TestPendingCreateCannotDeleteReusedNativeID(t *testing.T) {
 
 func TestLifecycleRequiresReadableOwnership(t *testing.T) {
 	r := executionRepo(t, ":memory:")
-	row := Sandbox{ID: "owner", NativeID: "native", RuntimeKind: "docker"}
+	row := Sandbox{AttemptToken: "native", Isolation: "default", Security: testsupport.CompatiblePolicy(), ID: "owner", NativeID: "native", RuntimeKind: "docker"}
 	require.NoError(t, r.CreateOwnership(row))
 	op, err := r.BeginOperation("docker", row.NativeID, "stop", nil)
 	require.NoError(t, err)
@@ -145,7 +149,7 @@ func TestFailedLifecycleWritesRetainPreviousStateAndIntent(t *testing.T) {
 	} {
 		t.Run(tc.want, func(t *testing.T) {
 			r := executionRepo(t, ":memory:")
-			row := Sandbox{ID: "public", NativeID: "native", RuntimeKind: "docker", Ports: JSONMap{"80/tcp": "1234"}}
+			row := Sandbox{AttemptToken: "native", Isolation: "default", Security: testsupport.CompatiblePolicy(), ID: "public", NativeID: "native", RuntimeKind: "docker", Ports: JSONMap{"80/tcp": "1234"}}
 			require.NoError(t, r.CreateOwnership(row))
 			deadline := time.Now().UTC().Add(time.Hour)
 			op, err := r.BeginOperation("docker", row.NativeID, "restart", &deadline)
@@ -168,11 +172,11 @@ func TestRecoveryProvenanceDoesNotRetireCreation(t *testing.T) {
 	op := Operation{ID: "attempt", Kind: "create", PublicID: "public", Token: "token", RuntimeKind: "docker"}
 	require.NoError(t, r.BeginCreate(op))
 	require.NoError(t, r.BindCreation(&op, "native"))
-	row := Sandbox{ID: op.PublicID, NativeID: op.NativeID, RuntimeKind: op.RuntimeKind, AttemptToken: op.Token}
-	require.NoError(t, r.CommitCreation(op, row, true))
+	row := Sandbox{Isolation: "default", Security: testsupport.CompatiblePolicy(), ID: op.PublicID, NativeID: op.NativeID, RuntimeKind: op.RuntimeKind, AttemptToken: op.Token}
+	require.NoError(t, r.CommitCreation(op, row))
 	row.RecoveryError = "cleanup failed"
 	require.NoError(t, r.UpdateProvenance(row, false))
-	require.NoError(t, r.db.Exec(`CREATE TRIGGER fail_adoption BEFORE UPDATE OF image ON sandboxes
+	require.NoError(t, r.db.Exec(`CREATE TRIGGER fail_adoption BEFORE UPDATE OF image_root ON sandboxes
 		BEGIN SELECT RAISE(ABORT, 'adoption failed'); END`).Error)
 	row.RecoveryError = ""
 	require.ErrorContains(t, r.UpdateProvenance(row, true), "adoption failed")
@@ -184,7 +188,7 @@ func TestRecoveryProvenanceDoesNotRetireCreation(t *testing.T) {
 
 func TestCommandHistoryDoesNotHideOwnershipAndDeleteFailures(t *testing.T) {
 	r := executionRepo(t, ":memory:")
-	row := Sandbox{ID: "public", NativeID: "native"}
+	row := Sandbox{RuntimeKind: "docker", AttemptToken: "native", Isolation: "default", Security: testsupport.CompatiblePolicy(), ID: "public", NativeID: "native"}
 	cmd := Command{ID: "cmd", SandboxID: row.ID}
 	require.NoError(t, r.CreateOwnership(row))
 	require.NoError(t, r.SaveCommand(cmd))
@@ -196,11 +200,10 @@ func TestCommandHistoryDoesNotHideOwnershipAndDeleteFailures(t *testing.T) {
 	got, err := native.FindCommandByID(cmd.ID)
 	require.ErrorContains(t, err, "invalid character")
 	require.Nil(t, got)
-	// A legacy lookup falls back to the stored key, then must translate every result.
-	list, err := native.FindCommandsBySandbox(row.ID)
+	list, _, err := native.FindCommandPage(row.NativeID, sandbox.CommandPage{Limit: sandbox.DefaultCommandPageSize})
 	require.ErrorContains(t, err, "invalid character")
 	require.Nil(t, list)
-	list, err = r.FindCommandsBySandbox(row.ID)
+	list, _, err = r.FindCommandPage(row.ID, sandbox.CommandPage{Limit: sandbox.DefaultCommandPageSize})
 	require.NoError(t, err)
 	require.Equal(t, []Command{cmd}, list)
 }
@@ -218,10 +221,10 @@ func TestCreationRecoveryPreservesPolicyAndRoutingAdmission(t *testing.T) {
 	require.Error(t, r.BindCreation(&op, "different"))
 	require.Error(t, r.BindCreation(&other, "native"))
 	deadline := time.Now().UTC().Add(time.Hour)
-	row := Sandbox{ID: op.PublicID, NativeID: op.NativeID, Name: "demo", RuntimeKind: op.RuntimeKind, AttemptToken: op.Token, ExpiresAt: &deadline,
+	row := Sandbox{Isolation: "default", ID: op.PublicID, NativeID: op.NativeID, Name: "demo", RuntimeKind: op.RuntimeKind, AttemptToken: op.Token, ExpiresAt: &deadline,
 		Security: &sandbox.SecurityPolicy{Version: 1, Profile: "compatible", Network: "none", PIDs: 64}}
-	require.Error(t, r.CommitCreation(other, row, false))
-	require.NoError(t, r.CommitCreation(op, row, true))
+	require.Error(t, r.CommitCreation(other, row))
+	require.NoError(t, r.CommitCreation(op, row))
 	require.Error(t, r.BeginCreate(other))
 	require.Error(t, r.RequireIdle("docker", "native"))
 	require.Error(t, r.SetDeadline("native", "docker", nil))
@@ -255,7 +258,7 @@ func TestCreationRecoveryPreservesPolicyAndRoutingAdmission(t *testing.T) {
 
 func TestPendingMutationRollbackAndRetry(t *testing.T) {
 	r := executionRepo(t, ":memory:")
-	row := Sandbox{ID: "public", NativeID: "native", RuntimeKind: "docker", AttemptToken: "token"}
+	row := Sandbox{Isolation: "default", Security: testsupport.CompatiblePolicy(), ID: "public", NativeID: "native", RuntimeKind: "docker", AttemptToken: "token"}
 	require.NoError(t, r.CreateOwnership(row))
 	deadline := time.Now().UTC().Add(time.Hour)
 	op, err := r.BeginOperation("docker", "native", "restart", &deadline)
@@ -294,12 +297,12 @@ func TestPendingMutationRollbackAndRetry(t *testing.T) {
 
 func TestUnadoptedOwnerCanOnlyBeRemovedByMatchingAttempt(t *testing.T) {
 	r := executionRepo(t, ":memory:")
-	op := Operation{ID: "attempt", Kind: "create", RuntimeKind: "docker", Token: "token"}
+	op := Operation{ID: "attempt", PublicID: "public", Kind: "create", RuntimeKind: "docker", Token: "token"}
 	require.NoError(t, r.BeginCreate(op))
 	require.NoError(t, r.ValidateOperation(op))
 	require.NoError(t, r.BindCreation(&op, "native"))
-	row := Sandbox{ID: "native", RuntimeKind: "docker", AttemptToken: op.Token}
-	require.NoError(t, r.CommitCreation(op, row, true))
+	row := Sandbox{Isolation: "default", Security: testsupport.CompatiblePolicy(), ID: op.PublicID, NativeID: "native", RuntimeKind: "docker", AttemptToken: op.Token}
+	require.NoError(t, r.CommitCreation(op, row))
 	row.AttemptToken = "new-token"
 	require.NoError(t, r.Save(row))
 	_, err := r.BeginOperation("docker", "native", "delete", nil)
@@ -319,7 +322,7 @@ func TestIndependentDeadlineWritesAndCommandCompletions(t *testing.T) {
 	start := make(chan struct{})
 	for i := range 16 {
 		id := fmt.Sprintf("sandbox-%d", i)
-		require.NoError(t, r.CreateOwnership(Sandbox{ID: id, Name: id}))
+		require.NoError(t, r.CreateOwnership(Sandbox{NativeID: id, RuntimeKind: "docker", AttemptToken: id, Isolation: "default", Security: testsupport.CompatiblePolicy(), ID: id, Name: id}))
 		require.NoError(t, r.SaveCommand(Command{ID: id, SandboxID: id}))
 		wg.Go(func() {
 			<-start
@@ -347,7 +350,7 @@ func TestIndependentDeadlineWritesAndCommandCompletions(t *testing.T) {
 func TestExternalWriterLeavesNoPartialIntent(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "busy.db")
 	r := executionRepo(t, path)
-	require.NoError(t, r.CreateOwnership(Sandbox{ID: "id"}))
+	require.NoError(t, r.CreateOwnership(Sandbox{NativeID: "id", RuntimeKind: "docker", AttemptToken: "id", Isolation: "default", Security: testsupport.CompatiblePolicy(), ID: "id"}))
 	other, err := sql.Open("sqlite", path)
 	require.NoError(t, err)
 	defer other.Close()
@@ -367,7 +370,7 @@ func TestOperationLookupFailuresAreNotIdle(t *testing.T) {
 	_, err := r.BeginOperation("docker", "absent", "delete", nil)
 	require.ErrorIs(t, err, sandbox.ErrNotFound)
 	require.ErrorIs(t, r.SetDeadline("absent", "docker", nil), sandbox.ErrNotFound)
-	owner := Sandbox{ID: "id", Name: "demo", RuntimeKind: "container"}
+	owner := Sandbox{NativeID: "id", AttemptToken: "id", Security: testsupport.CompatiblePolicy(), ID: "id", Name: "demo", RuntimeKind: "container"}
 	require.NoError(t, r.CreateOwnership(owner))
 	missing, pending, err := r.FindRoutingState("missing", "container")
 	require.NoError(t, err)

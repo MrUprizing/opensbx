@@ -5,7 +5,6 @@ import (
 	"testing"
 	"time"
 
-	"opensbx/internal/database"
 	"opensbx/internal/runtimeio"
 	"opensbx/internal/sandbox"
 
@@ -47,13 +46,9 @@ func TestDockerIsolationSelectionAndSnapshots(t *testing.T) {
 			require.Equal(t, tc.want, caps.Isolation)
 			require.Equal(t, tc.snapshots, caps.Snapshots)
 			require.Equal(t, tc.want != "gvisor", caps.Security.Storage)
-			created, err := c.Create(t.Context(), runtimeio.CreateSandboxRequest{
-				Image: "alpine", Security: sandbox.SecurityPolicy{Profile: "compatible"},
-			})
+			created, err := c.Create(t.Context(), fixtureCreateRequest(t, "alpine"))
 			require.NoError(t, err)
-			row, err := c.repo.FindByNativeID(created.ID)
-			require.NoError(t, err)
-			require.NotNil(t, row)
+			row := adoptFixtureCreation(t, t.Context(), c, created.ID)
 			require.Equal(t, "docker", row.RuntimeKind)
 			require.Equal(t, tc.want, row.Isolation)
 			require.Equal(t, "compatible", row.Security.Profile)
@@ -86,7 +81,7 @@ func TestGVisorCreateRejectsUnconfirmedRuntimeBeforeAndAfterStart(t *testing.T) 
 			if tc.rollbackFails {
 				f.fail["DELETE /containers/container-1"] = http.StatusInternalServerError
 			}
-			_, err := c.Create(t.Context(), runtimeio.CreateSandboxRequest{Image: "alpine"})
+			_, err := c.Create(t.Context(), fixtureCreateRequest(t, "alpine"))
 			require.ErrorIs(t, err, sandbox.ErrUnsupported)
 			row, err := c.repo.FindByNativeID("container-1")
 			require.NoError(t, err)
@@ -112,9 +107,9 @@ func TestGVisorStartAndRestartVerifyCompatibleRuntime(t *testing.T) {
 			t.Run(operation+"/"+phase, func(t *testing.T) {
 				c, f := newDockerFixture(t)
 				c.startup.Isolation = "gvisor"
-				require.NoError(t, c.repo.CreateOwnership(database.Sandbox{
-					ID: id, RuntimeKind: "docker", Isolation: "gvisor", Security: &sandbox.SecurityPolicy{Profile: "compatible"},
-				}))
+				row := fixtureOwner("public", id, "demo")
+				row.Isolation = "gvisor"
+				require.NoError(t, c.repo.CreateOwnership(row))
 				f.running = operation == "restart"
 				if operation == "start" {
 					f.inspectRuntimes = append(f.inspectRuntimes, "runsc") // Current state check.
@@ -144,7 +139,9 @@ func TestGVisorDriftBlocksGuestAccessDespiteCompatibleProfile(t *testing.T) {
 	c, f := newDockerFixture(t)
 	c.startup.Isolation, f.createHost.Runtime = "gvisor", "runc"
 	const id = "container-1"
-	require.NoError(t, c.repo.Save(database.Sandbox{ID: id, RuntimeKind: "docker", Isolation: "gvisor"}))
+	row := fixtureOwner("public", id, "demo")
+	row.Isolation = "gvisor"
+	require.NoError(t, c.repo.CreateOwnership(row))
 	_, err := c.ExecCommand(t.Context(), id, runtimeio.ExecCommandRequest{Command: "true"})
 	require.ErrorIs(t, err, sandbox.ErrUnsupported)
 	require.ErrorIs(t, c.WriteFile(t.Context(), id, "/tmp/file", "x"), sandbox.ErrUnsupported)
@@ -160,8 +157,15 @@ func TestDockerRecoveryRejectsIncompatibleRowsBeforeNativeWork(t *testing.T) {
 		t.Run(pair[0]+"/"+pair[1], func(t *testing.T) {
 			c, f := newDockerFixture(t)
 			c.startup.Isolation = pair[0]
-			require.NoError(t, c.repo.Save(database.Sandbox{ID: "container-1", RuntimeKind: "docker", Isolation: pair[1]}))
-			require.ErrorContains(t, c.Recover(t.Context()), "incompatible isolation")
+			row := fixtureOwner("public", f.containerID, "demo")
+			row.Isolation = pair[1]
+			if row.Isolation == "" || row.Isolation == "unknown" {
+				require.ErrorContains(t, c.repo.CreateOwnership(row), "chk_sandboxes_isolation")
+				require.ErrorContains(t, c.checkIsolation(&row), "incompatible isolation")
+			} else {
+				require.NoError(t, c.repo.CreateOwnership(row))
+				require.ErrorContains(t, c.Recover(t.Context()), "incompatible isolation")
+			}
 			f.mu.Lock()
 			defer f.mu.Unlock()
 			require.Empty(t, f.requests)
@@ -177,7 +181,9 @@ func TestGVisorRecoveryRefusesDriftAndStopsUnconfirmedRestart(t *testing.T) {
 			f.running = mode != "stopped"
 			f.createHost.Runtime = "runc"
 			const id = "container-1"
-			require.NoError(t, c.repo.Save(database.Sandbox{ID: id, RuntimeKind: "docker", Isolation: "gvisor"}))
+			row := fixtureOwner("public", id, "demo")
+			row.Isolation = "gvisor"
+			require.NoError(t, c.repo.CreateOwnership(row))
 			if mode == "pending" {
 				deadline := time.Now().Add(time.Hour)
 				_, err := c.repo.BeginOperation("docker", id, "restart", &deadline)

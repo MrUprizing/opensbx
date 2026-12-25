@@ -15,7 +15,23 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"opensbx/internal/config"
+
+	"github.com/spf13/cobra"
+	"github.com/stretchr/testify/require"
 )
+
+func Run(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer) error {
+	return Execute(ctx, args, in, out, stderr, ServerHooks{})
+}
+
+func Complete(args []string, out io.Writer) error {
+	if len(args) == 0 {
+		args = []string{""}
+	}
+	return Run(context.Background(), append([]string{cobra.ShellCompNoDescRequestCmd}, args...), strings.NewReader(""), out, io.Discard)
+}
 
 type recordedRequest struct {
 	method, uri string
@@ -845,28 +861,29 @@ func TestGlobalAddressWorksBeforeCommandAfterCommandAndBetweenGroupAndLeaf(t *te
 		{"ls", "--addr", addr},
 		{"sandbox", "--addr", addr, "list"},
 		{"sandbox", "list", "--addr", addr},
-		{"-addr", addr, "ls"},
 	} {
 		var out, stderr bytes.Buffer
 		if err := Run(context.Background(), args, strings.NewReader(""), &out, &stderr); err != nil {
 			t.Errorf("Run(%q): %v stderr=%q", args, err, stderr.String())
 		}
 	}
-	if requests != 5 {
-		t.Fatalf("address position variants made %d requests, want 5", requests)
+	if requests != 4 {
+		t.Fatalf("address position variants made %d requests, want 4", requests)
 	}
 }
 
 func TestExecuteHooksStayOfflineForHelpAndMalformedCommands(t *testing.T) {
 	hookCalls := map[string]int{}
 	hooks := ServerHooks{
-		Foreground: func([]string, io.Writer) error { hookCalls["foreground"]++; return nil },
-		Start:      func([]string, io.Writer) error { hookCalls["start"]++; return nil },
-		Stop:       func([]string, io.Writer) error { hookCalls["stop"]++; return nil },
+		Foreground: func(*config.Config, io.Writer) error { hookCalls["foreground"]++; return nil },
+		Start:      func(*config.Config, io.Writer) error { hookCalls["start"]++; return nil },
+		Stop:       func(*config.Config, io.Writer) error { hookCalls["stop"]++; return nil },
 	}
 	for _, args := range [][]string{
 		{"--help"}, {"help", "start"}, {"start", "--help"}, {"stop", "--help"},
 		{"start", "unexpected"}, {"start", "--unknown"}, {"stop", "extra"}, {"sandbox", "create"},
+		{"--runtime"}, {"--addr", "0.0.0.0:1234"}, {"start", "--minimum-profile=unknown"},
+		{"--isolation", "gvisor", "--runtime", "container"}, {"stop", "--addr=invalid"},
 	} {
 		var out, stderr bytes.Buffer
 		err := Execute(context.Background(), args, strings.NewReader(""), &out, &stderr, hooks)
@@ -886,45 +903,20 @@ func TestExecuteHooksStayOfflineForHelpAndMalformedCommands(t *testing.T) {
 		t.Fatal(err)
 	}
 	if hookCalls["foreground"] != 1 {
-		t.Fatalf("legacy no-args path did not dispatch foreground hook: %v", hookCalls)
+		t.Fatalf("no-args path did not dispatch foreground hook: %v", hookCalls)
 	}
 }
 
-func TestLegacyServerFlagsReachInjectedHooksAndRemainIsolatedBetweenCalls(t *testing.T) {
-	for _, tc := range []struct {
-		name, hook string
-		args       []string
-	}{
-		{"root legacy flags", "foreground", []string{"-runtime", "container", "-addr", "127.0.0.1:18101", "-data-dir", "/tmp/state-a", "-log-file", "/tmp/a.log", "-legacy-db", "/tmp/a.db"}},
-		{"daemon flags", "start", []string{"start", "-runtime", "docker", "-addr", "127.0.0.1:18102", "-data-dir", "/tmp/state-b", "-log-file", "/tmp/b.log", "-legacy-db", "/tmp/b.db"}},
+func TestRemovedOptionsAreUnknownFlags(t *testing.T) {
+	for _, args := range [][]string{
+		{"--legacy-db", "sandbox.db"}, {"start", "--legacy-db=x"}, {"stop", "--legacy-db=x"},
+		{"doctor", "--legacy-db=x"}, {"--proxy-addr=:80"}, {"--base-domain=example.org"},
+		{"-help"}, {"-addr", "127.0.0.1:8080", "ls"}, {"-runtime", "docker"},
+		{"start", "-log-file", "server.log"}, {"stop", "-data-dir", "state"},
+		{"image", "list", "-platform", "linux/amd64"}, {"image", "remove", "-force", "ref"},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			var called string
-			var seen []string
-			hooks := ServerHooks{
-				Foreground: func(args []string, _ io.Writer) error {
-					called, seen = "foreground", append([]string(nil), args...)
-					return nil
-				},
-				Start: func(args []string, _ io.Writer) error {
-					called, seen = "start", append([]string(nil), args...)
-					return nil
-				},
-			}
-			var out bytes.Buffer
-			if err := Execute(context.Background(), tc.args, strings.NewReader(""), &out, io.Discard, hooks); err != nil {
-				t.Fatalf("Execute(%q): %v", tc.args, err)
-			}
-			if called != tc.hook {
-				t.Fatalf("called hook=%q, want %q", called, tc.hook)
-			}
-			joined := strings.Join(seen, " ")
-			for _, value := range []string{"--addr", "--runtime", "--data-dir", "--log-file", "--legacy-db"} {
-				if !strings.Contains(joined, value) {
-					t.Errorf("legacy option %s omitted from hook args: %q", value, seen)
-				}
-			}
-		})
+		err := Run(t.Context(), args, nil, io.Discard, io.Discard)
+		require.ErrorContains(t, err, "unknown", args)
 	}
 }
 
@@ -1080,96 +1072,39 @@ func TestExecuteUsesFreshCobraTreesAndSeparatesWritersAcrossCalls(t *testing.T) 
 	}
 }
 
-func TestInjectedServerHooksSkipHelpAndMalformedCommands(t *testing.T) {
-	calls := map[string]int{}
-	var foregroundArgs []string
-	hooks := ServerHooks{
-		Foreground: func(args []string, out io.Writer) error {
-			calls["foreground"]++
-			foregroundArgs = append([]string(nil), args...)
-			_, err := io.WriteString(out, "foreground-hook\n")
-			return err
-		},
-		Start: func(args []string, _ io.Writer) error {
-			calls["start"]++
-			return nil
-		},
-		Stop: func(args []string, _ io.Writer) error {
-			calls["stop"]++
-			return nil
-		},
-	}
-	for _, args := range [][]string{{"--help"}, {"start", "--help"}, {"start", "extra"}, {"start", "--unknown-option"}, {"stop", "extra"}} {
-		var out, stderr bytes.Buffer
-		err := Execute(context.Background(), args, strings.NewReader(""), &out, &stderr, hooks)
-		if args[len(args)-1] == "--help" {
-			if err != nil {
-				t.Errorf("help invocation %q: %v", args, err)
-			}
-		} else if err == nil {
-			t.Errorf("malformed invocation %q unexpectedly succeeded", args)
-		}
-	}
-	if len(calls) != 0 {
-		t.Fatalf("server hooks ran for help/invalid commands: %v", calls)
-	}
-	var rootOut bytes.Buffer
-	if err := Execute(context.Background(), nil, strings.NewReader(""), &rootOut, io.Discard, hooks); err != nil {
-		t.Fatal(err)
-	}
-	if calls["foreground"] != 1 || !strings.Contains(rootOut.String(), "foreground-hook") || len(foregroundArgs) == 0 {
-		t.Fatalf("legacy no-args foreground hook calls=%v args=%q output=%q", calls, foregroundArgs, rootOut.String())
-	}
-}
-
-func TestLegacyServerFlagsReachForegroundAndDaemonHooksWithoutStartingAnything(t *testing.T) {
+func TestServerHooksReceiveIndependentValidatedConfigs(t *testing.T) {
+	t.Setenv("ADDR", "127.0.0.1:18091")
+	t.Setenv("OPENSBX_DATA_DIR", "state")
+	t.Setenv("LOG_FILE", "env.log")
+	t.Setenv("API_KEY", "test-key")
+	t.Setenv("BASE_DOMAIN", "ignored")
+	t.Setenv("PROXY_ADDR", "ignored")
+	defaults := config.Config{Addr: "127.0.0.1:18091", DataDir: "state", LogFile: "env.log", APIKey: "test-key", MinimumProfile: "compatible", Isolation: "default"}
+	foreground, start, stop := defaults, defaults, defaults
+	foreground.Runtime, foreground.LogFile = "container", "custom.log"
+	start.Runtime, start.MinimumProfile, start.DataDir = "docker", "restricted", "start-state"
+	stop.Addr, stop.DataDir = "127.0.0.1:18093", "stop-state"
 	for _, tc := range []struct {
-		name     string
-		args     []string
-		wantHook string
+		hook string
+		args []string
+		want config.Config
 	}{
-		{"foreground legacy single-dash flags", []string{"-runtime", "container", "-addr", "127.0.0.1:18091", "-data-dir", "/tmp/opensbx-state", "-log-file", "/tmp/opensbx.log", "-legacy-db", "/tmp/legacy.db"}, "foreground"},
-		{"daemon options after command", []string{"start", "-runtime", "docker", "-addr", "127.0.0.1:18092", "-data-dir", "/tmp/opensbx-start", "-log-file", "/tmp/start.log", "-legacy-db", "/tmp/start-legacy.db"}, "start"},
-		{"global address before daemon command", []string{"--addr", "127.0.0.1:18093", "stop", "--data-dir", "/tmp/opensbx-stop"}, "stop"},
+		{"foreground", []string{"--runtime", "container", "--log-file", " custom.log "}, foreground},
+		{"start", []string{"start", "--runtime", "docker", "--minimum-profile=restricted", "--data-dir", "start-state"}, start},
+		{"stop", []string{"--addr", "127.0.0.1:18093", "stop", "--data-dir", "stop-state"}, stop},
+		{"foreground", nil, defaults},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			called := ""
-			var actual []string
-			hooks := ServerHooks{
-				Foreground: func(args []string, _ io.Writer) error {
-					called, actual = "foreground", append([]string(nil), args...)
-					return nil
-				},
-				Start: func(args []string, _ io.Writer) error {
-					called, actual = "start", append([]string(nil), args...)
-					return nil
-				},
-				Stop: func(args []string, _ io.Writer) error {
-					called, actual = "stop", append([]string(nil), args...)
-					return nil
-				},
+		hook := func(name string) func(*config.Config, io.Writer) error {
+			return func(cfg *config.Config, out io.Writer) error {
+				require.Equal(t, tc.want, *cfg)
+				_, err := io.WriteString(out, name)
+				return err
 			}
-			var out, stderr bytes.Buffer
-			if err := Execute(context.Background(), tc.args, strings.NewReader(""), &out, &stderr, hooks); err != nil {
-				t.Fatalf("Execute(%q): %v; stderr=%q", tc.args, err, stderr.String())
-			}
-			if called != tc.wantHook {
-				t.Fatalf("hook = %q, want %q; args=%q", called, tc.wantHook, actual)
-			}
-			joined := strings.Join(actual, " ")
-			for _, expected := range []string{"--addr", "127.0.0.1:"} {
-				if !strings.Contains(joined, expected) {
-					t.Errorf("hook arguments omitted %q: %q", expected, actual)
-				}
-			}
-			if tc.wantHook != "stop" || strings.Contains(strings.Join(tc.args, " "), "-legacy-db") {
-				for _, expected := range []string{"--runtime", "--data-dir", "--log-file", "--legacy-db"} {
-					if !strings.Contains(joined, expected) {
-						t.Errorf("hook arguments omitted legacy option %q: %q", expected, actual)
-					}
-				}
-			}
-		})
+		}
+		hooks := ServerHooks{Foreground: hook("foreground"), Start: hook("start"), Stop: hook("stop")}
+		var out bytes.Buffer
+		require.NoError(t, Execute(t.Context(), tc.args, nil, &out, io.Discard, hooks))
+		require.Equal(t, tc.hook, out.String())
 	}
 }
 

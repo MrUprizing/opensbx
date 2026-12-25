@@ -53,7 +53,7 @@ func (e *warmEngine) Create(ctx context.Context, req runtimeio.CreateSandboxRequ
 			return runtimeio.CreateSandboxResponse{}, ctx.Err()
 		}
 	}
-	id := sandbox.CreationID(ctx, "")
+	id := req.PublicID
 	native := "native-" + id
 	expires := time.Now().Add(req.TTL())
 	op := database.Operation{ID: "fake:" + native, PublicID: id, NativeID: native, Token: native, Kind: "create", RuntimeKind: "fake", PublicName: cmp.Or(req.Name, id)}
@@ -61,7 +61,7 @@ func (e *warmEngine) Create(ctx context.Context, req runtimeio.CreateSandboxRequ
 		return runtimeio.CreateSandboxResponse{}, err
 	}
 	err := e.repo.CommitCreation(op, database.Sandbox{ID: id, NativeID: native, RuntimeKind: "fake", Name: op.PublicName, Tags: req.Tags,
-		AttemptToken: native, Security: &req.Security, ImageRef: req.ImageRef, Ephemeral: req.Ephemeral, Warm: req.Warm, ExpiresAt: &expires}, true)
+		AttemptToken: native, Security: &req.Security, ImageRoot: req.ImageRoot, ImageRef: req.ImageRef, Ephemeral: req.Ephemeral, Warm: req.Warm, ExpiresAt: &expires})
 	e.record("create", native)
 	return runtimeio.CreateSandboxResponse{ID: native, Name: op.PublicName}, err
 }

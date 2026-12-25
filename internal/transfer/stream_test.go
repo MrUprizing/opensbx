@@ -98,7 +98,7 @@ func TestInvalidStreamsNeverPublish(t *testing.T) {
 			}
 			require.ErrorIs(t, NormalizeTar(stream(), io.Discard), tc.want)
 			dir := t.TempDir()
-			require.ErrorIs(t, ExtractTar(stream(), filepath.Join(dir, "result")), tc.want)
+			require.ErrorIs(t, extractTestArchive(stream(), filepath.Join(dir, "result")), tc.want)
 			entries, err := os.ReadDir(dir)
 			require.NoError(t, err)
 			require.Empty(t, entries, "failed extraction left a stage or published partial data")

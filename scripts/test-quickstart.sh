@@ -3,7 +3,6 @@
 set -euo pipefail
 
 work="$(mktemp -d)"
-# A checkout may contain a legacy sandbox.db. Keep startup and data isolated.
 cd "$work"
 export OPENSBX_DATA_DIR="$work/data" LOG_FILE="$work/daemon.log"
 export ADDR="${ADDR:-127.0.0.1:18089}"
@@ -20,12 +19,6 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# Check the command surface before starting anything (older releases are server-only).
-help="$(opensbx --help 2>&1)"
-if [[ "$help" != *"opensbx create"* ]]; then
-  echo "Installed binary lacks the sandbox CLI required by the README." >&2
-  exit 1
-fi
 opensbx start --runtime docker
 started=true
 opensbx image pull node:22-alpine

@@ -63,8 +63,8 @@ func TestServerStartupFailures(t *testing.T) {
 		name, problemPath, want string
 		args                    []string
 	}{
-		{"unknown runtime", "", "runtime selection failed", []string{"-runtime", "invalid"}},
-		{"legacy database", "", "local state: legacy database", []string{"-legacy-db", "other.db"}},
+		{"unknown runtime", "", "runtime selection failed", []string{"--runtime", "invalid"}},
+		{"state directory", "", "local state:", []string{"--data-dir", "server.log"}},
 		{"database lock", db + ".lock", "could not lock execution database", nil},
 		{"control lock", "opensbx.lock", "open server control lock", nil},
 		{"management key", "api.key", "management authentication", nil},
@@ -105,7 +105,7 @@ func TestServerStartupFailures(t *testing.T) {
 				defer pool.Close()
 				switch tc.name {
 				case "pending intent":
-					require.NoError(t, state.Create(&database.Operation{ID: "pending", RuntimeKind: "docker", Kind: "delete"}).Error)
+					require.NoError(t, state.Create(&database.Operation{ID: "pending", RuntimeKind: "docker", Kind: "delete", PublicID: "public", Token: "attempt"}).Error)
 				case "snapshots":
 					require.NoError(t, state.Create(&database.Snapshot{ID: "invalid", Name: "pending"}).Error)
 				case "corrupt history":
@@ -125,7 +125,7 @@ func TestServerStartupFailures(t *testing.T) {
 					require.NoError(t, os.MkdirAll(path, 0700))
 				}
 			}
-			args := []string{"-runtime", "docker", "-addr", addr, "-log-file", logPath}
+			args := []string{"--runtime", "docker", "--addr", addr, "--log-file", logPath}
 			out, err := mainCommand(t, dir, daemon, append(args, tc.args...)...).CombinedOutput()
 			require.Error(t, err)
 			require.Contains(t, string(out), tc.want)
@@ -193,7 +193,7 @@ func TestAppleServerValidatesServiceBeforeOpeningListener(t *testing.T) {
 		dir := t.TempDir()
 		script := "#!/bin/sh\ntest \"$*\" = 'system status --format json' || exit 1\necho '" + tc.status + "'\n"
 		require.NoError(t, os.WriteFile(filepath.Join(dir, "container"), []byte(script), 0700))
-		cmd := mainCommand(t, dir, engine, "-runtime", "container", "-addr", "127.0.0.1:0", "--minimum-profile", "restricted")
+		cmd := mainCommand(t, dir, engine, "--runtime", "container", "--addr", "127.0.0.1:0", "--minimum-profile", "restricted")
 		out, err := cmd.CombinedOutput()
 		require.Error(t, err)
 		if strings.Contains(string(out), "requires macOS 26 or later") {

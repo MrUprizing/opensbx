@@ -8,10 +8,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stretchr/testify/require"
 	"opensbx/internal/database"
 	"opensbx/internal/runtimeio"
 	"opensbx/internal/sandbox"
+	"opensbx/internal/testsupport"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestCanceledAdmissionMakesNoDockerRequests(t *testing.T) {
@@ -19,7 +21,7 @@ func TestCanceledAdmissionMakesNoDockerRequests(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	id := f.containerID
-	_, err := c.Create(ctx, runtimeio.CreateSandboxRequest{Image: "alpine"})
+	_, err := c.Create(ctx, fixtureCreateRequest(t, "alpine"))
 	require.ErrorIs(t, err, context.Canceled)
 	_, err = c.Start(ctx, id)
 	require.ErrorIs(t, err, context.Canceled)
@@ -27,7 +29,7 @@ func TestCanceledAdmissionMakesNoDockerRequests(t *testing.T) {
 	require.ErrorIs(t, err, context.Canceled)
 	require.ErrorIs(t, c.Pause(ctx, id), context.Canceled)
 	require.ErrorIs(t, c.Resume(ctx, id), context.Canceled)
-	require.ErrorIs(t, c.AdoptCreation(ctx, database.Sandbox{NativeID: id}), context.Canceled)
+	require.ErrorIs(t, c.AdoptCreation(ctx, fixtureOwner("public", id, "demo")), context.Canceled)
 	require.ErrorIs(t, c.HandleWarm(ctx, id, runtimeio.WarmAction{}), context.Canceled)
 	_, err = c.ExportRootFS(ctx, id, io.Discard)
 	require.ErrorIs(t, err, context.Canceled)
@@ -152,7 +154,8 @@ func TestCreateFailureRollsBackUnconfirmedGuest(t *testing.T) {
 	for _, failure := range []string{"warning", "inspect", "policy changed", "commit"} {
 		t.Run(failure, func(t *testing.T) {
 			c, f := newDockerFixture(t)
-			req := runtimeio.CreateSandboxRequest{Image: "alpine", Security: sandbox.SecurityPolicy{ReadOnly: true}}
+			req := fixtureCreateRequest(t, "alpine")
+			req.Security.ReadOnly = true
 			switch failure {
 			case "warning":
 				f.handlers["POST /containers/create"] = dockerJSON(`{"Id":"container-1","Warnings":["unsupported option"]}`)
@@ -160,15 +163,15 @@ func TestCreateFailureRollsBackUnconfirmedGuest(t *testing.T) {
 				f.fail["GET /containers/container-1/json"] = 500
 			case "policy changed":
 				var inspected atomic.Bool
-				f.handlers["GET /containers/container-1/json"] = func(w http.ResponseWriter, r *http.Request) {
+				f.handlers["GET /containers/container-1/json"] = func(w http.ResponseWriter, _ *http.Request) {
 					if inspected.Swap(true) {
-						dockerJSON(`{"HostConfig":{"ReadonlyRootfs":false},"Config":{}}`)(w, r)
+						f.inspectWithHostConfig(w, `{"ReadonlyRootfs":false}`)
 					} else {
-						dockerJSON(`{"HostConfig":{"ReadonlyRootfs":true},"Config":{}}`)(w, r)
+						f.inspectWithHostConfig(w, `{"ReadonlyRootfs":true}`)
 					}
 				}
 			case "commit":
-				req.Security = sandbox.SecurityPolicy{}
+				req.Security.ReadOnly = false
 				require.NoError(t, f.db.Exec(`CREATE TRIGGER fail_create BEFORE INSERT ON sandboxes
 					BEGIN SELECT RAISE(ABORT, 'owner write failed'); END`).Error)
 			}
@@ -195,13 +198,26 @@ func TestCreateFailureRollsBackUnconfirmedGuest(t *testing.T) {
 	}
 }
 
+func TestCreateRequiresExplicitIdentitiesBeforeNativeIO(t *testing.T) {
+	c, f := newDockerFixture(t)
+	for _, req := range []runtimeio.CreateSandboxRequest{
+		{Image: "cache", PublicID: "public"},
+		{Image: "cache", ImageRoot: "root"},
+	} {
+		_, err := c.Create(t.Context(), req)
+		require.ErrorIs(t, err, sandbox.ErrInvalidInput)
+	}
+	require.Empty(t, f.requests)
+}
+
 func TestCreateRequiresDurableReservation(t *testing.T) {
 	c, f := newOwnedFixture(t)
-	req := runtimeio.CreateSandboxRequest{Image: "alpine"}
+	req := fixtureCreateRequest(t, "alpine")
 	f.failSandboxQuery(1)
 	_, err := c.Create(t.Context(), req)
 	require.ErrorIs(t, err, errFixtureQuery)
-	_, err = c.Create(sandbox.WithCreationID(t.Context(), "public"), req)
+	req.PublicID = "public"
+	_, err = c.Create(t.Context(), req)
 	require.ErrorContains(t, err, "already has ownership")
 	require.NotContains(t, f.requests, "POST /containers/create")
 	ops, err := c.repo.Operations("docker")
@@ -211,10 +227,12 @@ func TestCreateRequiresDurableReservation(t *testing.T) {
 
 func TestNameReservationDistinguishesExistingAndInFlightOwners(t *testing.T) {
 	c, f := newOwnedFixture(t)
-	op := database.Operation{ID: "docker:pending", RuntimeKind: "docker", PublicID: "other", Kind: "create", PublicName: "new"}
+	op := database.Operation{ID: "docker:pending", RuntimeKind: "docker", PublicID: "other", Kind: "create", PublicName: "new", NativeName: "opensbx-pending", Token: "pending"}
 	require.NoError(t, c.repo.BeginCreate(op))
 	for _, name := range []string{"demo", "new"} {
-		_, err := c.Create(t.Context(), runtimeio.CreateSandboxRequest{Image: "alpine", Name: name})
+		req := fixtureCreateRequest(t, "alpine")
+		req.Name = name
+		_, err := c.Create(t.Context(), req)
 		require.ErrorIs(t, err, sandbox.ErrConflict)
 	}
 	require.NotContains(t, f.requests, "POST /containers/create")
@@ -231,7 +249,7 @@ func TestCreateRollsBackWhenShutdownStartsBeforeBinding(t *testing.T) {
 		c.Shutdown(ctx)
 		dockerJSON(`{"Id":"container-1"}`)(w, r)
 	}
-	_, err := c.Create(t.Context(), runtimeio.CreateSandboxRequest{Image: "alpine"})
+	_, err := c.Create(t.Context(), fixtureCreateRequest(t, "alpine"))
 	require.ErrorContains(t, err, "shutting down")
 	require.Contains(t, f.requests, "DELETE /containers/container-1")
 	require.NotContains(t, f.requests, "POST /containers/container-1/start")
@@ -244,11 +262,10 @@ func TestDiscardBeforeAdoption(t *testing.T) {
 	for _, scenario := range []string{"direct", "retry"} {
 		t.Run(scenario, func(t *testing.T) {
 			c, f := newDockerFixture(t)
-			c.repo = c.repo.NativeView()
 			adapter := runtimeio.New(c, emptyNativeCache{}, c.repo.PublicView())
 			image, err := adapter.Materialize(t.Context(), sandbox.Image{RootDigest: "sha256:root", ManifestDigest: "sha256:manifest"})
 			require.NoError(t, err)
-			_, err = adapter.Create(t.Context(), sandbox.RunOptions{ID: "sbx-eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee", Image: image, Timeout: time.Minute})
+			_, err = adapter.Create(t.Context(), sandbox.RunOptions{ID: "sbx-eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee", Image: image, Security: *testsupport.CompatiblePolicy(), Timeout: time.Minute})
 			require.NoError(t, err)
 			id := f.containerID
 			op, err := c.repo.Pending("docker", id)

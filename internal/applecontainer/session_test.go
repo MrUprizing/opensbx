@@ -15,10 +15,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stretchr/testify/require"
-	"opensbx/internal/database"
 	"opensbx/internal/runtimeio"
 	"opensbx/internal/sandbox"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestInteractiveOverridesReachDirectExecutable(t *testing.T) {
@@ -81,7 +81,7 @@ func TestDirectSessionChecksOwnerAndPreservesBinaryInput(t *testing.T) {
 	_, err := c.Session(t.Context(), id, req, s)
 	require.ErrorIs(t, err, sandbox.ErrNotFound)
 	require.Empty(t, r.calls)
-	require.NoError(t, repo.Save(database.Sandbox{ID: id, Name: id, Image: "node:24"}))
+	require.NoError(t, repo.Save(appleOwner(id)))
 	_, err = c.Session(t.Context(), id, req, s)
 	require.ErrorIs(t, err, sandbox.ErrNotRunning)
 	state = "running"
@@ -125,7 +125,7 @@ stty rows 0 cols 0
 exec "$@"
 `)}
 	c, repo := testClient(t, r)
-	require.NoError(t, repo.Save(database.Sandbox{ID: id, Name: id}))
+	require.NoError(t, repo.Save(appleOwner(id)))
 	var out bytes.Buffer
 	session := sandbox.Session{Out: &out, Window: sandbox.Window{Width: 80, Height: 24}}
 	code, err := c.Session(t.Context(), id, sandbox.ProcessRequest{Command: "stty", Args: []string{"size"}}, session)
@@ -233,7 +233,7 @@ func TestInputPipeFailurePreventsLaunchAndFinishesAcceptedCommand(t *testing.T) 
 	require.EqualError(t, err, "cannot create command input pipe")
 	require.Zero(t, c.pendingCommands)
 	require.Empty(t, c.commands)
-	rows, _, err := c.ListCommands(t.Context(), fixtureID, nil)
+	rows, _, err := c.ListCommands(t.Context(), fixtureID, sandbox.CommandPage{Limit: 50})
 	require.NoError(t, err)
 	require.Len(t, rows, 1)
 	require.Equal(t, new(125), rows[0].ExitCode)

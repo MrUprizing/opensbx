@@ -45,7 +45,7 @@ func (r *Repository) pendingForOwner(runtime, native string, owner *Sandbox) (*O
 	if owner == nil {
 		query = query.Where("native_id = ?", native)
 	} else {
-		query = query.Where("(native_id = ? OR public_id = ? OR (token <> '' AND token = ?))", native, owner.ID, owner.AttemptToken)
+		query = query.Where("(native_id = ? OR public_id = ? OR token = ?)", native, owner.ID, owner.AttemptToken)
 	}
 	var op Operation
 	err := query.First(&op).Error
@@ -60,7 +60,7 @@ func (r *Repository) RequireIdle(runtime, native string) error {
 	if err != nil {
 		return err
 	}
-	if row == nil || (row.RuntimeKind != "" && row.RuntimeKind != runtime) {
+	if row == nil || row.RuntimeKind != runtime {
 		return sandbox.ErrNotFound
 	}
 	op, err := r.pendingForOwner(runtime, native, row)
@@ -97,9 +97,6 @@ func (r *Repository) ValidateOperation(op Operation) error {
 		stored.PublicID != op.PublicID || stored.NativeID != op.NativeID || stored.PublicName != op.PublicName {
 		return fmt.Errorf("operation %s changed", op.ID)
 	}
-	if op.PublicID == "" && op.Kind == "create" {
-		return nil
-	}
 	row, err := r.PublicView().FindByID(op.PublicID)
 	if err != nil {
 		return err
@@ -110,7 +107,7 @@ func (r *Repository) ValidateOperation(op Operation) error {
 		}
 		return fmt.Errorf("operation %s lacks ownership metadata", op.ID)
 	}
-	if (op.NativeID != "" && row.RuntimeID() != op.NativeID) || (row.RuntimeKind != "" && row.RuntimeKind != op.RuntimeKind) || row.AttemptToken != op.Token {
+	if (op.NativeID != "" && row.NativeID != op.NativeID) || row.RuntimeKind != op.RuntimeKind || row.AttemptToken != op.Token {
 		return fmt.Errorf("operation %s ownership changed", op.ID)
 	}
 	return nil
@@ -121,22 +118,20 @@ func (r *Repository) BeginCreate(op Operation) error {
 		if err := checkName(tx, op.RuntimeKind, op.PublicName, ""); err != nil {
 			return err
 		}
-		if op.PublicID != "" {
-			var owner Sandbox
-			err := tx.First(&owner, "id = ?", op.PublicID).Error
-			if err == nil {
-				return fmt.Errorf("sandbox %s already has ownership metadata", op.PublicID)
-			}
-			if err != gorm.ErrRecordNotFound {
-				return err
-			}
-			var count int64
-			if err := tx.Model(&Operation{}).Where("public_id = ?", op.PublicID).Count(&count).Error; err != nil {
-				return err
-			}
-			if count != 0 {
-				return fmt.Errorf("sandbox %s has pending recovery work", op.PublicID)
-			}
+		var owner Sandbox
+		err := tx.First(&owner, "id = ?", op.PublicID).Error
+		if err == nil {
+			return fmt.Errorf("sandbox %s already has ownership metadata", op.PublicID)
+		}
+		if err != gorm.ErrRecordNotFound {
+			return err
+		}
+		var count int64
+		if err := tx.Model(&Operation{}).Where("public_id = ?", op.PublicID).Count(&count).Error; err != nil {
+			return err
+		}
+		if count != 0 {
+			return fmt.Errorf("sandbox %s has pending recovery work", op.PublicID)
 		}
 		return tx.Create(&op).Error
 	})
@@ -155,7 +150,7 @@ func (r *Repository) BeginOperation(runtime, native, kind string, deadline *time
 		if row == nil {
 			return sandbox.ErrNotFound
 		}
-		if row.RuntimeKind != "" && row.RuntimeKind != runtime {
+		if row.RuntimeKind != runtime {
 			return fmt.Errorf("sandbox runtime mismatch")
 		}
 		if row.Ephemeral && kind != "delete" {
@@ -166,18 +161,17 @@ func (r *Repository) BeginOperation(runtime, native, kind string, deadline *time
 			return err
 		}
 		if pending != nil {
-			if err := repo.ValidateOperation(*pending); err != nil {
-				return err
+			// Both records were loaded in this transaction. Never transfer a
+			// pending intent to another public owner of a reused native ID.
+			if pending.PublicID != row.ID || pending.Token != row.AttemptToken ||
+				(pending.NativeID != native && !(pending.Kind == "create" && pending.NativeID == "")) {
+				return fmt.Errorf("operation %s ownership changed", pending.ID)
 			}
 			if kind == "delete" && pending.Kind == "create" {
 				op = *pending
-				if row.AttemptToken != op.Token {
-					return fmt.Errorf("creation ownership mismatch")
-				}
 				op.Kind = "delete"
 				op.NativeID = native
-				op.PublicID = row.ID
-				return tx.Model(&Operation{}).Where("id = ?", op.ID).Updates(map[string]any{"kind": op.Kind, "native_id": native, "public_id": row.ID}).Error
+				return tx.Model(&Operation{}).Where("id = ?", op.ID).Updates(map[string]any{"kind": op.Kind, "native_id": native}).Error
 			}
 			if pending.Kind == kind && (kind == "delete" || kind == "stop") {
 				op = *pending
@@ -192,15 +186,10 @@ func (r *Repository) BeginOperation(runtime, native, kind string, deadline *time
 }
 
 func (r *Repository) BindCreation(op *Operation, native string) error {
-	public := op.PublicID
-	if public == "" {
-		public = native
-	}
 	result := r.db.Model(&Operation{}).
 		Where("id = ? AND runtime_kind = ? AND token = ? AND kind = 'create'", op.ID, op.RuntimeKind, op.Token).
-		Where("COALESCE(public_name, '') = ?", op.PublicName).
-		Where("COALESCE(public_id, '') = ? AND COALESCE(native_id, '') IN ('', ?)", op.PublicID, native).
-		Updates(map[string]any{"native_id": native, "public_id": public})
+		Where("public_name = ? AND public_id = ? AND native_id IN ('', ?)", op.PublicName, op.PublicID, native).
+		Update("native_id", native)
 	if result.Error != nil {
 		return result.Error
 	}
@@ -208,16 +197,15 @@ func (r *Repository) BindCreation(op *Operation, native string) error {
 		return fmt.Errorf("creation intent %s disappeared or changed", op.ID)
 	}
 	op.NativeID = native
-	op.PublicID = public
 	return nil
 }
 
 func (r *Repository) ClearOperation(op Operation) error {
-	// Recovery can discover missing IDs without binding them. The attempt
+	// Recovery can discover a missing native ID without binding it. The attempt
 	// and reservation must still match before releasing a reused operation ID.
 	result := r.db.Where("id = ? AND runtime_kind = ? AND kind = ?", op.ID, op.RuntimeKind, op.Kind).
-		Where("COALESCE(token, '') = ? AND COALESCE(public_name, '') = ?", op.Token, op.PublicName).
-		Where("COALESCE(public_id, '') IN ('', ?) AND COALESCE(native_id, '') IN ('', ?)", op.PublicID, op.NativeID).
+		Where("token = ? AND public_name = ?", op.Token, op.PublicName).
+		Where("public_id = ? AND native_id IN ('', ?)", op.PublicID, op.NativeID).
 		Delete(&Operation{})
 	if result.Error != nil || result.RowsAffected != 0 {
 		return result.Error
@@ -229,22 +217,17 @@ func (r *Repository) ClearOperation(op Operation) error {
 	return err
 }
 
-func (r *Repository) CommitCreation(op Operation, row Sandbox, awaitAdoption bool) error {
+// CommitCreation retains the intent until the service confirms image provenance.
+func (r *Repository) CommitCreation(op Operation, row Sandbox) error {
 	return r.db.Transaction(func(tx *gorm.DB) error {
-		if op.Kind != "create" || op.PublicID != row.ID || op.NativeID != row.RuntimeID() || op.RuntimeKind != row.RuntimeKind || op.Token != row.AttemptToken ||
+		if op.Kind != "create" || op.PublicID != row.ID || op.NativeID != row.NativeID || op.RuntimeKind != row.RuntimeKind || op.Token != row.AttemptToken ||
 			op.PublicName != row.Name {
 			return fmt.Errorf("creation intent %s does not match ownership", op.ID)
 		}
 		if err := (&Repository{db: tx}).ValidateOperation(op); err != nil {
 			return err
 		}
-		if err := insertOwner(tx, row); err != nil {
-			return err
-		}
-		if awaitAdoption {
-			return nil
-		}
-		return tx.Delete(&Operation{}, "id = ?", op.ID).Error
+		return insertOwner(tx, row)
 	})
 }
 
@@ -260,7 +243,7 @@ func (r *Repository) CompleteOperation(op Operation, ports JSONMap, deadline *ti
 				return err
 			}
 		}
-		result := tx.Model(&Sandbox{}).Where("id = ? AND (native_id = ? OR ((native_id = '' OR native_id IS NULL) AND id = ?))", op.PublicID, op.NativeID, op.NativeID).Updates(map[string]any{"expires_at": deadline, "runtime_kind": op.RuntimeKind})
+		result := tx.Model(&Sandbox{}).Where("id = ? AND native_id = ? AND runtime_kind = ?", op.PublicID, op.NativeID, op.RuntimeKind).Update("expires_at", deadline)
 		if result.Error != nil {
 			return result.Error
 		}
@@ -275,18 +258,16 @@ func (r *Repository) CompleteOperation(op Operation, ports JSONMap, deadline *ti
 func (r *Repository) DeleteOperation(op Operation) error {
 	return r.db.Transaction(func(tx *gorm.DB) error {
 		repo := &Repository{db: tx}
-		if op.PublicID != "" {
-			row, err := repo.FindByID(op.PublicID)
-			if err != nil {
-				return err
+		row, err := repo.FindByID(op.PublicID)
+		if err != nil {
+			return err
+		}
+		if row != nil {
+			if row.NativeID != op.NativeID || row.RuntimeKind != op.RuntimeKind || row.AttemptToken != op.Token {
+				return fmt.Errorf("operation %s ownership changed", op.ID)
 			}
-			if row != nil {
-				if row.RuntimeID() != op.NativeID || (row.RuntimeKind != "" && row.RuntimeKind != op.RuntimeKind) || row.AttemptToken != op.Token {
-					return fmt.Errorf("operation %s ownership changed", op.ID)
-				}
-				if err := repo.DeleteSandbox(row.ID); err != nil {
-					return err
-				}
+			if err := repo.DeleteSandbox(row.ID); err != nil {
+				return err
 			}
 		}
 		return repo.ClearOperation(op)
@@ -303,7 +284,7 @@ func (r *Repository) SetDeadline(id, runtime string, deadline *time.Time) error 
 		if row == nil {
 			return sandbox.ErrNotFound
 		}
-		if row.RuntimeKind != "" && row.RuntimeKind != runtime {
+		if row.RuntimeKind != runtime {
 			return fmt.Errorf("sandbox runtime mismatch")
 		}
 		if row.Ephemeral {
@@ -316,7 +297,7 @@ func (r *Repository) SetDeadline(id, runtime string, deadline *time.Time) error 
 		if op != nil {
 			return fmt.Errorf("sandbox %s has pending %s; run startup recovery", row.ID, op.Kind)
 		}
-		return tx.Model(&Sandbox{}).Where("id = ?", row.ID).Updates(map[string]any{"expires_at": deadline, "runtime_kind": runtime}).Error
+		return tx.Model(&Sandbox{}).Where("id = ?", row.ID).Update("expires_at", deadline).Error
 	})
 }
 
@@ -331,8 +312,8 @@ func (r *Repository) UpdateProvenance(row Sandbox, adopt bool) error {
 			return fmt.Errorf("sandbox %s has pending lifecycle work", row.ID)
 		}
 		result := tx.Model(&Sandbox{}).Where("id = ? AND native_id = ?", row.ID, row.NativeID).
-			Where("COALESCE(runtime_kind, '') = ? AND COALESCE(attempt_token, '') = ?", row.RuntimeKind, row.AttemptToken).
-			Updates(map[string]any{"image": row.Image, "image_root": row.ImageRoot, "image_manifest": row.ImageManifest, "base_manifest": row.BaseManifest, "native_image": row.NativeImage, "cache_version": row.CacheVersion, "recovery_error": row.RecoveryError})
+			Where("runtime_kind = ? AND attempt_token = ?", row.RuntimeKind, row.AttemptToken).
+			Updates(map[string]any{"image_root": row.ImageRoot, "image_manifest": row.ImageManifest, "base_manifest": row.BaseManifest, "native_image": row.NativeImage, "cache_version": row.CacheVersion, "recovery_error": row.RecoveryError})
 		if result.Error != nil {
 			return result.Error
 		}

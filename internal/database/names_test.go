@@ -3,6 +3,7 @@ package database
 import (
 	"database/sql"
 	"fmt"
+	"opensbx/internal/testsupport"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -14,7 +15,7 @@ import (
 )
 
 func namedAttempt(id, name string) Operation {
-	return Operation{ID: id, RuntimeKind: "docker", Kind: "create", PublicName: name, NativeName: "private-" + id, Token: id}
+	return Operation{ID: id, PublicID: "public-" + id, RuntimeKind: "docker", Kind: "create", PublicName: name, NativeName: "private-" + id, Token: id}
 }
 
 func TestNameReservationSurvivesRecoveryUntilAdoptionOrDeletion(t *testing.T) {
@@ -50,14 +51,14 @@ func TestNameReservationSurvivesRecoveryUntilAdoptionOrDeletion(t *testing.T) {
 	reserved()
 	require.NoError(t, r.BindCreation(&op, "native"))
 	past := time.Now().UTC().Add(-time.Minute)
-	row := Sandbox{ID: op.PublicID, NativeID: op.NativeID, RuntimeKind: op.RuntimeKind, AttemptToken: op.Token,
+	row := Sandbox{Isolation: "default", Security: testsupport.CompatiblePolicy(), ID: op.PublicID, NativeID: op.NativeID, RuntimeKind: op.RuntimeKind, AttemptToken: op.Token,
 		Name: "different", Tags: map[string]string{"env": "prod"}, ExpiresAt: &past}
-	require.Error(t, r.CommitCreation(op, row, false))
+	require.Error(t, r.CommitCreation(op, row))
 	changed = op
 	changed.PublicName = row.Name
-	require.Error(t, r.CommitCreation(changed, row, false))
+	require.Error(t, r.CommitCreation(changed, row))
 	row.Name = op.PublicName
-	require.NoError(t, r.CommitCreation(op, row, true))
+	require.NoError(t, r.CommitCreation(op, row))
 	reopen()
 	reserved()
 	require.ErrorIs(t, r.SetTags("docker", row.ID, nil), sandbox.ErrConflict)
@@ -97,7 +98,7 @@ func TestConcurrentNameAdmissionForColdAndWarmCreates(t *testing.T) {
 	results := make(chan error, contenders)
 	for i := range contenders {
 		id := fmt.Sprintf("row-%d", i)
-		row := Sandbox{ID: id, NativeID: "native-" + id, Name: id, AttemptToken: id, RuntimeKind: "docker",
+		row := Sandbox{Isolation: "default", Security: testsupport.CompatiblePolicy(), ID: id, NativeID: "native-" + id, Name: id, AttemptToken: id, RuntimeKind: "docker",
 			Warm: true, Ephemeral: true, ExpiresAt: &until}
 		if i%2 == 0 {
 			require.NoError(t, r.CreateOwnership(row))
@@ -138,49 +139,44 @@ func TestCommitCannotPublishAnUnreservedName(t *testing.T) {
 	op.PublicID, op.NativeID = "public", "native"
 	require.NoError(t, r.BeginCreate(op))
 	require.NoError(t, r.BeginCreate(namedAttempt("explicit", "web")))
-	row := Sandbox{ID: op.PublicID, NativeID: op.NativeID, Name: "web", RuntimeKind: op.RuntimeKind, AttemptToken: op.Token}
-	require.ErrorContains(t, r.CommitCreation(op, row, false), "does not match ownership")
+	row := Sandbox{Isolation: "default", Security: testsupport.CompatiblePolicy(), ID: op.PublicID, NativeID: op.NativeID, Name: "web", RuntimeKind: op.RuntimeKind, AttemptToken: op.Token}
+	require.ErrorContains(t, r.CommitCreation(op, row), "does not match ownership")
 	require.NoError(t, r.ValidateOperation(op))
 	row.Name = "other"
-	require.ErrorContains(t, r.CommitCreation(op, row, false), "does not match ownership")
+	require.ErrorContains(t, r.CommitCreation(op, row), "does not match ownership")
 }
 
-func TestNamesAreRuntimeScopedAndAmbiguousLegacyRowsFailClosed(t *testing.T) {
+func TestNamesAreRuntimeScoped(t *testing.T) {
 	r := executionRepo(t, ":memory:")
 	for _, runtime := range []string{"container", "docker"} {
 		op := namedAttempt(runtime, "web")
 		op.RuntimeKind, op.PublicID, op.NativeID = runtime, runtime, runtime
 		require.NoError(t, r.BeginCreate(op))
-		row := Sandbox{ID: runtime, Name: "web", RuntimeKind: runtime, AttemptToken: runtime}
-		require.NoError(t, r.CommitCreation(op, row, false))
+		row := Sandbox{Isolation: "default", Security: testsupport.CompatiblePolicy(), ID: runtime, NativeID: runtime, Name: "web", RuntimeKind: runtime, AttemptToken: runtime}
+		require.NoError(t, r.CommitCreation(op, row))
+		require.NoError(t, r.UpdateProvenance(row, true))
 		row.ID += "-duplicate"
+		row.NativeID = row.ID
 		require.Error(t, r.CreateOwnership(row))
 		row.Name = ""
 		require.NoError(t, r.CreateOwnership(row))
 		row.ID += "-another"
+		row.NativeID = row.ID
 		require.NoError(t, r.CreateOwnership(row))
 	}
-	require.NoError(t, r.db.Exec(`INSERT INTO sandboxes(id, name) VALUES ('one','web'), ('two','web')`).Error)
 	for _, runtime := range []string{"container", "docker"} {
 		row, pending, err := r.FindRoutingState("web", runtime)
 		require.NoError(t, err)
 		require.False(t, pending)
 		require.Equal(t, runtime, row.ID)
 	}
-	_, err := r.NamedOwner("firecracker", "web")
-	require.ErrorIs(t, err, sandbox.ErrConflict)
-	_, _, err = r.FindRoutingState("web", "firecracker")
-	require.ErrorIs(t, err, sandbox.ErrConflict)
-	require.NoError(t, r.Delete("two"))
 	row, pending, err := r.FindRoutingState("web", "firecracker")
 	require.NoError(t, err)
 	require.False(t, pending)
-	require.Equal(t, "one", row.ID)
-	_, err = r.NamedOwner("firecracker", "web")
-	require.ErrorIs(t, err, sandbox.ErrConflict)
+	require.Nil(t, row)
 }
 
-func TestMigrationRejectsDuplicateRuntimeNamesWithoutDestroyingData(t *testing.T) {
+func TestOpenRejectsUnversionedOwnershipWithoutDestroyingData(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "duplicates.db")
 	db, err := sql.Open("sqlite", path)
 	require.NoError(t, err)
@@ -189,7 +185,7 @@ func TestMigrationRejectsDuplicateRuntimeNamesWithoutDestroyingData(t *testing.T
 		INSERT INTO sandboxes VALUES ('first', 'docker', 'web'), ('last', 'docker', 'web')`)
 	require.NoError(t, err)
 	_, err = Open(path)
-	require.ErrorContains(t, err, "UNIQUE")
+	require.ErrorContains(t, err, "incompatible execution database")
 	var count int
 	require.NoError(t, db.QueryRow(`SELECT count(*) FROM sandboxes WHERE runtime_kind = 'docker' AND name = 'web'`).Scan(&count))
 	require.Equal(t, 2, count)

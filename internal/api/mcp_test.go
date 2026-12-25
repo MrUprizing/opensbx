@@ -8,9 +8,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"opensbx/internal/sandbox"
 	"opensbx/models"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 type mcpDockerStub struct {
@@ -20,6 +21,7 @@ type mcpDockerStub struct {
 	createRequest  sandbox.CreateOptions
 	execSandboxID  string
 	execRequest    sandbox.ProcessRequest
+	commandPage    sandbox.CommandPage
 	waitSandboxID  string
 	waitCommandID  string
 	readSandboxID  string
@@ -70,7 +72,8 @@ func (s *mcpDockerStub) ExecCommand(_ context.Context, sandboxID sandbox.Sandbox
 func (s *mcpDockerStub) GetCommand(context.Context, sandbox.SandboxID, sandbox.CommandID) (sandbox.Command, error) {
 	return sandbox.Command{ID: "cmd-1"}, s.maybeFail()
 }
-func (s *mcpDockerStub) ListCommands(context.Context, sandbox.SandboxID, *sandbox.CommandPage) ([]sandbox.Command, *sandbox.CommandCursor, error) {
+func (s *mcpDockerStub) ListCommands(_ context.Context, _ sandbox.SandboxID, page sandbox.CommandPage) ([]sandbox.Command, *sandbox.CommandCursor, error) {
+	s.commandPage = page
 	return []sandbox.Command{{ID: "cmd-1"}}, nil, s.maybeFail()
 }
 func (s *mcpDockerStub) KillCommand(context.Context, sandbox.SandboxID, sandbox.CommandID, int) (sandbox.Command, error) {
@@ -204,6 +207,9 @@ func TestMCPToolsExposeAndExecutePublicOperations(t *testing.T) {
 	}
 	if d.execSandboxID != "sb-1" || d.execRequest.Command != "echo" || len(d.execRequest.Args) != 1 || d.execRequest.Args[0] != "hi" || d.execRequest.Cwd != "/tmp" || d.execRequest.Env["A"] != "B" || d.waitSandboxID != "sb-1" || d.waitCommandID != "cmd-1" {
 		t.Fatalf("command_exec() mapping: sandbox=%q request=%+v wait=%q/%q", d.execSandboxID, d.execRequest, d.waitSandboxID, d.waitCommandID)
+	}
+	if d.commandPage != (sandbox.CommandPage{Limit: 50}) {
+		t.Fatalf("command_list() default page = %+v", d.commandPage)
 	}
 	if d.readSandboxID != "sb-1" || d.readPath != "/tmp/a" || d.writeSandboxID != "sb-1" || d.writePath != "/tmp/a" || d.writeContent != "a" {
 		t.Fatalf("file tool mappings: read=%q/%q write=%q/%q/%q", d.readSandboxID, d.readPath, d.writeSandboxID, d.writePath, d.writeContent)

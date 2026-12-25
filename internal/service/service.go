@@ -241,7 +241,7 @@ func (s *Service) Route(ctx context.Context, name string) (string, error) {
 	}
 	// Do not share an earlier owner's in-flight native snapshot with a replacement
 	// that reuses the same public ID. No result is cached after the flight ends.
-	key := fmt.Sprintf("%q:%q:%q:%q", row.ID, row.RuntimeID(), row.RuntimeKind, row.AttemptToken)
+	key := fmt.Sprintf("%q:%q:%q:%q", row.ID, row.NativeID, row.RuntimeKind, row.AttemptToken)
 	wait := s.routes.DoChan(key, func() (any, error) {
 		readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 		defer cancel()
@@ -263,7 +263,7 @@ func (s *Service) Route(ctx context.Context, name string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if current.ID != row.ID || current.RuntimeID() != row.RuntimeID() || current.RuntimeKind != row.RuntimeKind || current.AttemptToken != row.AttemptToken {
+	if current.ID != row.ID || current.NativeID != row.NativeID || current.RuntimeKind != row.RuntimeKind || current.AttemptToken != row.AttemptToken {
 		return "", sandbox.ErrNotFound
 	}
 	if !route.Running {
@@ -285,11 +285,11 @@ func (s *Service) routeOwner(ctx context.Context, name string) (*database.Sandbo
 	if err != nil {
 		return nil, err
 	}
-	if row == nil || row.Warm || (row.RuntimeKind != "" && row.RuntimeKind != s.caps.Runtime) {
+	if row == nil || row.Warm || row.RuntimeKind != s.caps.Runtime {
 		return nil, sandbox.ErrNotFound
 	}
 	// Any pending lifecycle kind is uncommitted, including start/restart and
-	// unknown kinds. Legacy rows without a deadline remain eligible.
+	// unknown kinds. Stopped owners have no active deadline.
 	if pending || (row.ExpiresAt != nil && !row.ExpiresAt.After(time.Now())) {
 		return nil, sandbox.ErrNotRunning
 	}

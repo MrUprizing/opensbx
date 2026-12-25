@@ -2,7 +2,6 @@ package cli
 
 import (
 	"context"
-	"io"
 	"os"
 	"strings"
 	"time"
@@ -129,13 +128,4 @@ func safeSuggestion(value string) bool {
 	return value != "" && strings.IndexFunc(value, func(r rune) bool {
 		return !unicode.IsLetter(r) && !unicode.IsDigit(r) && r != '-' && r != '_' && r != '.'
 	}) == -1
-}
-
-// Complete is a compatibility entrypoint to Cobra's native completion protocol,
-// including its final directive record. It does not generate or eval shell code.
-func Complete(args []string, out io.Writer) error {
-	if len(args) == 0 {
-		args = []string{""}
-	}
-	return Run(context.Background(), append([]string{cobra.ShellCompNoDescRequestCmd}, args...), strings.NewReader(""), out, io.Discard)
 }

@@ -52,16 +52,13 @@ Standalone image CLI -> internal/images (no server/runtime required)
 - `internal/template` parses versioned YAML or JSON locally. The CLI applies
   explicit flag overrides before submitting the ordinary creation options.
   The daemon enforces isolation and resource limits regardless of their source.
-- `internal/clicompat` only retains explicitly named legacy single-dash long flags
-  using the Cobra tree's flag arity, never rewrites values/guest argv, and records
-  output errors native help printers cannot return. A structural guard rejects a
-  required value that would consume an unescaped `--`; actual exec validation and
-  splitting still use Cobra ArgsLenAtDash. It is not a second value/flag parser.
-  The obsolete `internal/cliflags` adapter/manual command lookup is removed.
+- `internal/cli` checks flag arity before parsing so a missing value cannot
+  consume the literal `--`. `exec` and `run` use Cobra's `ArgsLenAtDash` to
+  pass guest arguments through unchanged.
 - Daemon hooks are injected by `cmd/api`, so the Cobra CLI owns root start/stop
   and foreground flag parsing without importing runtime/service constructors.
-  Hooks receive serialized parsed server options; existing config/daemon behavior
-  stays in the binary. Offline image operations mount their own Cobra subtree.
+  Hooks receive typed configuration. Only a background launch serializes
+  options into child arguments. Offline image operations mount their own Cobra subtree.
 - Native completion providers account for pinned Cobra/pflag's double-parse
   separator metadata: execution uses ArgsLenAtDash, while completion guards capture
   only the actual completed literal-separator boundary. No server query occurs
@@ -101,7 +98,7 @@ the relevant adapter, and OCI image operations in `internal/images`.
   and runtime capabilities before materialization. Runtime adapters translate
   the resulting value, check the native configuration and persist the versioned
   policy with ownership in SQLite. Lifecycle operations reuse that policy, never
-  current defaults. A missing policy denotes a legacy row. See [security](security.md).
+  current defaults. See [security](security.md).
 - `internal/localauth` creates a [private key](security.md#management-authentication)
   under the server lock unless `API_KEY` overrides it. A separate lock identifies
   the live listener. The CLI checks that lock before reading the key and again
@@ -109,8 +106,12 @@ the relevant adapter, and OCI image operations in `internal/images`.
 - REST management and MCP share one bounded request reader after Bearer
   authentication. Its deadline applies only to reading the management body.
   The app reverse proxy is selected outside the management router.
-- Runtime operations require recorded ownership; listing native resources does
-  not adopt them.
+- Each runtime opens `runtimes/<runtime>/sandbox.db` under the data directory.
+  An empty database acquires its schema, application ID and version atomically.
+  Startup rejects incompatible state without migrating it.
+- Ownership records require public and native IDs, runtime, attempt token,
+  security policy and, for Docker, isolation. Native lookups never fall back
+  to a public key. Listing native resources does not adopt them.
 - Sandbox creation retains a bounded compensation/recovery path if adoption fails.
 - Create, start, restart, stop and delete use durable, runtime-scoped operation
   intents before native mutation. This is recoverable orchestration, not a
@@ -301,15 +302,14 @@ TTL is an absolute persisted deadline. Recovery restores future deadlines withou
 extending them and attempts to stop overdue resources. Transient overdue-stop
 failures are logged and retried after 30 seconds without changing the original
 deadline. Stop/remove clear the deadline only with successful metadata persistence.
-Legacy rows without runtime/deadline metadata are not automatically adopted or
-expired; explicit lifecycle operations continue to support them. Recovery never
+Stopped owners have no active deadline. Recovery never
 replays another backend's intents or discovers new ownership from an inventory.
 
 ## Proxy admission during recovery
 
 `Service.Route` admits a route only while ownership still matches the selected
-runtime, no lifecycle intent is pending, the durable deadline is not expired
-(or absent on legacy rows), and the native routing snapshot reports running.
+runtime, no lifecycle intent is pending, any active deadline is still in the
+future, and the live native routing snapshot reports running.
 Ownership, pending work and expiration are checked before native resolution and
 again after its singleflight result; DB lookup failures deny admission. This
 also blocks unconfirmed start/restart and unknown intent kinds, not only deletes.

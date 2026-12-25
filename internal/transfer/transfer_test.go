@@ -13,6 +13,19 @@ import (
 	"testing"
 )
 
+// Exercise archive validation independently of the guest download label.
+func extractTestArchive(src io.Reader, destination string) error {
+	stage, err := os.MkdirTemp(filepath.Dir(destination), ".opensbx-transfer-*")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(stage)
+	if err := extractStage(src, stage, nil); err != nil {
+		return err
+	}
+	return publishEntry(stage, destination)
+}
+
 func makeTar(t *testing.T, entries ...*tar.Header) []byte {
 	t.Helper()
 	var b bytes.Buffer
@@ -48,7 +61,7 @@ func TestNormalizeTarProducesSafeArchiveAndPreservesExecutableBits(t *testing.T)
 	}
 	root := t.TempDir()
 	destination := filepath.Join(root, "tree")
-	if err := ExtractTar(bytes.NewReader(normalized.Bytes()), destination); err != nil {
+	if err := extractTestArchive(bytes.NewReader(normalized.Bytes()), destination); err != nil {
 		t.Fatal(err)
 	}
 	data, err := os.ReadFile(filepath.Join(destination, "bin", "tool"))
@@ -75,7 +88,7 @@ func TestExtractTarDefersDirectoryModesUntilContentsAreWritten(t *testing.T) {
 		regular("locked/tool", "x"),
 	)
 	destination := filepath.Join(t.TempDir(), "tree")
-	if err := ExtractTar(bytes.NewReader(input), destination); err != nil {
+	if err := extractTestArchive(bytes.NewReader(input), destination); err != nil {
 		t.Fatal(err)
 	}
 	info, err := os.Stat(filepath.Join(destination, "locked"))
@@ -213,7 +226,7 @@ func TestCreateTarContentsArchivesDirectoryContents(t *testing.T) {
 		t.Fatal(err)
 	}
 	destination := filepath.Join(t.TempDir(), "result")
-	if err := ExtractTar(bytes.NewReader(archive.Bytes()), destination); err != nil {
+	if err := extractTestArchive(bytes.NewReader(archive.Bytes()), destination); err != nil {
 		t.Fatal(err)
 	}
 	data, err := os.ReadFile(filepath.Join(destination, "bin", "tool"))
@@ -222,21 +235,21 @@ func TestCreateTarContentsArchivesDirectoryContents(t *testing.T) {
 	}
 }
 
-func TestExtractTarExactUsesExactFileDestination(t *testing.T) {
+func TestExtractDownloadUsesExactFileDestination(t *testing.T) {
 	root := t.TempDir()
 	archivePath := filepath.Join(root, "source.tar")
 	if err := os.WriteFile(archivePath, makeTar(t, regular("guest-name", "payload")), 0600); err != nil {
 		t.Fatal(err)
 	}
 	destination := filepath.Join(root, "chosen-name")
-	if err := ExtractTarExact(archivePath, destination); err != nil {
+	if err := ExtractDownload(archivePath, destination, ""); err != nil {
 		t.Fatal(err)
 	}
 	data, err := os.ReadFile(destination)
 	if err != nil || string(data) != "xxxxxxx" {
 		t.Fatalf("data=%q err=%v", data, err)
 	}
-	if err := ExtractTarExact(archivePath, destination); err == nil {
+	if err := ExtractDownload(archivePath, destination, ""); err == nil {
 		t.Fatal("existing destination overwritten")
 	}
 }

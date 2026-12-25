@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"testing"
 
-	"opensbx/internal/database"
 	"opensbx/internal/sandbox"
 
 	"github.com/stretchr/testify/require"
@@ -38,7 +37,7 @@ func TestSnapshotRejectsMissingContainerAndMountedStorage(t *testing.T) {
 			case "inspect":
 				f.fail["GET /containers/container-1/json"] = 404
 			case "mounts":
-				f.handlers["GET /containers/container-1/json"] = dockerJSON(`{"Id":"container-1","Config":{"Labels":{"io.opensbx.attempt":"attempt"},"Volumes":{"/data":{}}},"State":{"Status":"exited"},"HostConfig":{"Runtime":"runc"}}`)
+				f.handlers["GET /containers/container-1/json"] = dockerJSON(`{"Id":"container-1","Config":{"Labels":{"io.opensbx.attempt":"attempt-container-1"},"Volumes":{"/data":{}}},"State":{"Status":"exited"},"HostConfig":{"Runtime":"runc"}}`)
 				want = sandbox.ErrUnsupported
 			case "export":
 				f.fail["GET /containers/container-1/export"] = 404
@@ -70,10 +69,10 @@ func TestSnapshotRejectsUnconfirmedSourceBeforeExport(t *testing.T) {
 			f.running, f.paused = tc.name == "running", tc.name == "paused"
 			f.createHost.Runtime = tc.runtime
 			f.containerLabels = map[string]string{ownerLabel: tc.token}
-			require.NoError(t, c.repo.CreateOwnership(database.Sandbox{
-				ID: id, NativeID: id, AttemptToken: "owner", RuntimeKind: "docker",
-				Security: &sandbox.SecurityPolicy{ReadOnly: tc.name == "policy drift"},
-			}))
+			row := fixtureOwner("public", id, "demo")
+			row.AttemptToken = "owner"
+			row.Security.ReadOnly = tc.name == "policy drift"
+			require.NoError(t, c.repo.CreateOwnership(row))
 			if tc.name == "pending delete" {
 				_, err := c.repo.BeginOperation("docker", id, "delete", nil)
 				require.NoError(t, err)

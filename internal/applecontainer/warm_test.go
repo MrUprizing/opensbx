@@ -6,10 +6,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stretchr/testify/require"
 	"opensbx/internal/database"
 	"opensbx/internal/runtimeio"
 	"opensbx/internal/sandbox"
+
+	"github.com/stretchr/testify/require"
 )
 
 func warmFixture(now time.Time) (database.Sandbox, runtimeio.WarmAction) {
@@ -18,7 +19,6 @@ func warmFixture(now time.Time) (database.Sandbox, runtimeio.WarmAction) {
 	row.ExpiresAt = timePointer(now.Add(time.Hour))
 	row.NativeImage, row.ImageRef = "node:24", "node"
 	row.ImageRoot, row.ImageManifest = "sha256:root", "sha256:manifest"
-	row.Security = &sandbox.SecurityPolicy{Version: 1, Profile: "compatible"}
 	image := sandbox.WarmImage{
 		Ref: row.ImageRef, Root: row.ImageRoot, Manifest: row.ImageManifest, Policy: *row.Security,
 		Resources: sandbox.ResourceLimits{CPUs: 1, MemoryMB: 1024},
@@ -80,7 +80,7 @@ func TestHandleWarmRejectsDriftBeforeTransfer(t *testing.T) {
 		{"CPU changed", strings.Replace(running, `"CPUs":1`, `"CPUs":2`, 1), sandbox.ErrNotRunning},
 		{"memory changed", strings.Replace(running, "1073741824", "536870912", 1), sandbox.ErrNotRunning},
 		{"published port", listJSON(fixtureID, "running", `[{"HostPort":9000,"ContainerPort":80,"Proto":"tcp"}]`), sandbox.ErrNotRunning},
-		{"different token", running, sandbox.ErrNotRunning},
+		{"different token", "", sandbox.ErrNotFound},
 		{"missing native image", running, sandbox.ErrNotRunning},
 		{"different request", running, sandbox.ErrNotRunning},
 	} {

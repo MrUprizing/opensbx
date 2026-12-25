@@ -134,9 +134,8 @@ func (a *Adapter) Create(ctx context.Context, opts sandbox.RunOptions) (sandbox.
 	if !ok || image.owner != a {
 		return nil, fmt.Errorf("image was not prepared by this adapter")
 	}
-	ctx = sandbox.WithCreationImage(sandbox.WithCreationID(ctx, opts.ID), image.identity.Root)
-	ctx = context.WithValue(ctx, adoptionKey{}, true)
 	result, err := a.engine.Create(ctx, CreateSandboxRequest{
+		PublicID: string(opts.ID), ImageRoot: image.identity.Root,
 		Name: opts.Name, Tags: opts.Tags,
 		Warm: opts.Warm, Ephemeral: opts.Ephemeral || opts.Warm, ImageRef: opts.ImageRef,
 		Security: opts.Security, Image: image.ref, Ports: sandbox.PortStrings(opts.Ports),
@@ -145,12 +144,8 @@ func (a *Adapter) Create(ctx context.Context, opts sandbox.RunOptions) (sandbox.
 	if err != nil {
 		return nil, err
 	}
-	name := result.Name
-	if name == result.ID {
-		name = string(opts.ID)
-	}
 	ports, err := sandbox.ParsePorts(result.Ports)
-	lease := &provisioned{a: a, public: opts.ID, native: result.ID, image: image, created: sandbox.Created{ID: opts.ID, Name: name, Ports: ports}}
+	lease := &provisioned{a: a, public: opts.ID, native: result.ID, image: image, created: sandbox.Created{ID: opts.ID, Name: result.Name, Ports: ports}}
 	if err != nil {
 		cleanup, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
@@ -163,12 +158,6 @@ func (a *Adapter) Create(ctx context.Context, opts sandbox.RunOptions) (sandbox.
 	}
 	return lease, nil
 }
-func root(row database.Sandbox) sandbox.ImageID {
-	if row.ImageRoot != "" {
-		return sandbox.ImageID(row.ImageRoot)
-	}
-	return sandbox.ImageID(row.Image)
-}
 func (a *Adapter) List(ctx context.Context) ([]sandbox.Summary, error) {
 	ctx, rows, err := a.repo.ListInventory(ctx)
 	if err != nil {
@@ -180,7 +169,7 @@ func (a *Adapter) List(ctx context.Context) ([]sandbox.Summary, error) {
 	}
 	owners := map[string]database.Sandbox{}
 	for _, row := range rows {
-		owners[row.RuntimeID()] = row
+		owners[row.NativeID] = row
 	}
 	out := make([]sandbox.Summary, 0, len(items))
 	for _, item := range items {
@@ -192,7 +181,7 @@ func (a *Adapter) List(ctx context.Context) ([]sandbox.Summary, error) {
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, sandbox.Summary{ID: sandbox.SandboxID(row.ID), Name: row.Name, Image: root(row), Status: item.Status, State: item.State, Ports: ports, ExpiresAt: item.ExpiresAt})
+		out = append(out, sandbox.Summary{ID: sandbox.SandboxID(row.ID), Name: row.Name, Image: sandbox.ImageID(row.ImageRoot), Status: item.Status, State: item.State, Ports: ports, ExpiresAt: item.ExpiresAt})
 	}
 	return out, nil
 }
@@ -201,7 +190,7 @@ func (a *Adapter) Inspect(ctx context.Context, id sandbox.SandboxID) (sandbox.De
 	if err != nil {
 		return sandbox.Detail{}, err
 	}
-	item, err := a.engine.Inspect(ctx, row.RuntimeID())
+	item, err := a.engine.Inspect(ctx, row.NativeID)
 	if err != nil {
 		return sandbox.Detail{}, err
 	}
@@ -209,7 +198,7 @@ func (a *Adapter) Inspect(ctx context.Context, id sandbox.SandboxID) (sandbox.De
 	if err != nil {
 		return sandbox.Detail{}, err
 	}
-	return sandbox.Detail{Summary: sandbox.Summary{ID: id, Name: row.Name, Image: root(*row), Status: item.Status, State: item.Status, Ports: ports, ExpiresAt: item.ExpiresAt}, Running: item.Running, Resources: sandbox.ResourceLimits{MemoryMB: item.Resources.Memory, CPUs: item.Resources.CPUs}, StartedAt: item.StartedAt, FinishedAt: item.FinishedAt}, nil
+	return sandbox.Detail{Summary: sandbox.Summary{ID: id, Name: row.Name, Image: sandbox.ImageID(row.ImageRoot), Status: item.Status, State: item.Status, Ports: ports, ExpiresAt: item.ExpiresAt}, Running: item.Running, Resources: sandbox.ResourceLimits{MemoryMB: item.Resources.Memory, CPUs: item.Resources.CPUs}, StartedAt: item.StartedAt, FinishedAt: item.FinishedAt}, nil
 }
 func started(item RestartResponse, err error) (sandbox.Started, error) {
 	if err != nil {
@@ -223,42 +212,42 @@ func (a *Adapter) Start(ctx context.Context, id sandbox.SandboxID) (sandbox.Star
 	if err != nil {
 		return sandbox.Started{}, err
 	}
-	return started(a.engine.Start(ctx, row.RuntimeID()))
+	return started(a.engine.Start(ctx, row.NativeID))
 }
 func (a *Adapter) Restart(ctx context.Context, id sandbox.SandboxID) (sandbox.Started, error) {
 	row, err := a.native(id)
 	if err != nil {
 		return sandbox.Started{}, err
 	}
-	return started(a.engine.Restart(ctx, row.RuntimeID()))
+	return started(a.engine.Restart(ctx, row.NativeID))
 }
 func (a *Adapter) Stop(ctx context.Context, id sandbox.SandboxID) error {
 	row, err := a.native(id)
 	if err != nil {
 		return err
 	}
-	return a.engine.Stop(ctx, row.RuntimeID())
+	return a.engine.Stop(ctx, row.NativeID)
 }
 func (a *Adapter) Remove(ctx context.Context, id sandbox.SandboxID) error {
 	row, err := a.native(id)
 	if err != nil {
 		return err
 	}
-	return a.engine.Remove(ctx, row.RuntimeID())
+	return a.engine.Remove(ctx, row.NativeID)
 }
 func (a *Adapter) Pause(ctx context.Context, id sandbox.SandboxID) error {
 	row, err := a.native(id)
 	if err != nil {
 		return err
 	}
-	return a.engine.Pause(ctx, row.RuntimeID())
+	return a.engine.Pause(ctx, row.NativeID)
 }
 func (a *Adapter) Resume(ctx context.Context, id sandbox.SandboxID) error {
 	row, err := a.native(id)
 	if err != nil {
 		return err
 	}
-	return a.engine.Resume(ctx, row.RuntimeID())
+	return a.engine.Resume(ctx, row.NativeID)
 }
 func (a *Adapter) RenewExpiration(ctx context.Context, id sandbox.SandboxID, timeout time.Duration) error {
 	if timeout <= 0 || timeout%time.Second != 0 {
@@ -268,7 +257,7 @@ func (a *Adapter) RenewExpiration(ctx context.Context, id sandbox.SandboxID, tim
 	if err != nil {
 		return err
 	}
-	return a.engine.RenewExpiration(ctx, row.RuntimeID(), int(timeout/time.Second))
+	return a.engine.RenewExpiration(ctx, row.NativeID, int(timeout/time.Second))
 }
 func network(item SandboxNetwork) (sandbox.Network, error) {
 	out := sandbox.Network{}
@@ -297,7 +286,7 @@ func (a *Adapter) GetNetwork(ctx context.Context, id sandbox.SandboxID) (sandbox
 	if err != nil {
 		return sandbox.Network{}, err
 	}
-	item, err := a.engine.GetNetwork(ctx, row.RuntimeID())
+	item, err := a.engine.GetNetwork(ctx, row.NativeID)
 	if err != nil {
 		return sandbox.Network{}, err
 	}
@@ -308,7 +297,7 @@ func (a *Adapter) Routing(ctx context.Context, id sandbox.SandboxID) (sandbox.Ro
 	if err != nil {
 		return sandbox.Route{}, err
 	}
-	item, err := a.engine.Routing(ctx, row.RuntimeID())
+	item, err := a.engine.Routing(ctx, row.NativeID)
 	if err != nil {
 		return sandbox.Route{}, err
 	}
@@ -320,6 +309,6 @@ func (a *Adapter) Stats(ctx context.Context, id sandbox.SandboxID) (sandbox.Stat
 	if err != nil {
 		return sandbox.Stats{}, err
 	}
-	item, err := a.engine.Stats(ctx, row.RuntimeID())
+	item, err := a.engine.Stats(ctx, row.NativeID)
 	return sandbox.Stats{CPU: item.CPU, Memory: sandbox.MemoryUsage{Usage: item.Memory.Usage, Limit: item.Memory.Limit, Percent: item.Memory.Percent}, PIDs: item.PIDs}, err
 }

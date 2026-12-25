@@ -172,7 +172,7 @@ func Resolve(ctx context.Context) (Runner, error) {
 	}
 	path, err := exec.LookPath("container")
 	if err != nil {
-		return nil, errors.New("runtime: Apple container CLI not found in PATH (`container`). Install the signed package from https://github.com/apple/container/releases, then run `container system start` and retry `opensbx start -runtime container`")
+		return nil, errors.New("runtime: Apple container CLI not found in PATH (`container`). Install the signed package from https://github.com/apple/container/releases, then run `container system start` and retry `opensbx start --runtime container`")
 	}
 	return cliRunner{path}, nil
 }
@@ -180,7 +180,7 @@ func Resolve(ctx context.Context) (Runner, error) {
 // Probe the macOS version only after confirming the host can run sw_vers.
 func validateHost(goos, goarch string, productVersion func() (string, error)) error {
 	if goos != "darwin" || goarch != "arm64" {
-		return errors.New("runtime: Apple container requires Apple Silicon macOS 26 or later; choose `-runtime docker` on this host. Setup: https://github.com/apple/container")
+		return errors.New("runtime: Apple container requires Apple Silicon macOS 26 or later; choose `--runtime docker` on this host. Setup: https://github.com/apple/container")
 	}
 	version, err := productVersion()
 	if err != nil {
@@ -188,7 +188,7 @@ func validateHost(goos, goarch string, productVersion func() (string, error)) er
 	}
 	major, err := strconv.Atoi(strings.Split(strings.TrimSpace(version), ".")[0])
 	if err != nil || major < 26 {
-		return errors.New("runtime: Apple Container requires macOS 26 or later; upgrade macOS or choose `-runtime docker`. Setup: https://github.com/apple/container")
+		return errors.New("runtime: Apple Container requires macOS 26 or later; upgrade macOS or choose `--runtime docker`. Setup: https://github.com/apple/container")
 	}
 	return nil
 }

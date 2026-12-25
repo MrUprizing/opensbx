@@ -17,23 +17,20 @@ import (
 const ownerLabel = "io.opensbx.attempt"
 
 func (c *Client) AdoptCreation(ctx context.Context, row database.Sandbox) error {
-	unlock, err := c.lifecycle.Lock(ctx, row.RuntimeID())
+	unlock, err := c.lifecycle.Lock(ctx, row.NativeID)
 	if err != nil {
 		return err
 	}
 	defer unlock()
 	err = c.repo.UpdateProvenance(row, true)
 	if err == nil {
-		c.createAttempts.Delete(row.RuntimeID())
+		c.createAttempts.Delete(row.NativeID)
 	}
 	return err
 }
 
 func (c *Client) checkOwnership(ctx context.Context, op database.Operation) error {
 	starting := op.Kind == "start" || op.Kind == "restart"
-	if op.Token == "" && !(starting && c.isolation() == "gvisor") {
-		return nil
-	} // Legacy ownership is bound by its stored native ID.
 	info, err := c.cli.ContainerInspect(ctx, op.NativeID, moby.ContainerInspectOptions{})
 	if errdefs.IsNotFound(err) {
 		if starting {
@@ -44,7 +41,7 @@ func (c *Client) checkOwnership(ctx context.Context, op database.Operation) erro
 	if err != nil {
 		return runtimeio.DeferRecovery(err)
 	}
-	if info.Container.ID != op.NativeID || op.Token != "" && (info.Container.Config == nil || info.Container.Config.Labels[ownerLabel] != op.Token) {
+	if info.Container.ID != op.NativeID || op.Token == "" || info.Container.Config == nil || info.Container.Config.Labels[ownerLabel] != op.Token {
 		return fmt.Errorf("native ownership mismatch for %s", op.NativeID)
 	}
 	if starting {
@@ -82,7 +79,7 @@ func (c *Client) Recover(ctx context.Context) error {
 		return err
 	}
 	for _, row := range rows {
-		info, err := c.cli.ContainerInspect(ctx, row.RuntimeID(), moby.ContainerInspectOptions{})
+		info, err := c.cli.ContainerInspect(ctx, row.NativeID, moby.ContainerInspectOptions{})
 		if errdefs.IsNotFound(err) {
 			continue // No guest; retain the row for explicit removal.
 		}
@@ -159,9 +156,6 @@ func (c *Client) reconcile(ctx context.Context, op database.Operation) error {
 	if err := repo.ValidateOperation(op); err != nil {
 		return err
 	}
-	if op.Kind == "create" && (op.Token == "" || op.NativeName == "") {
-		return errors.New("creation intent lacks exact name and ownership token")
-	}
 	ref := op.NativeID
 	if op.Kind == "create" && ref == "" {
 		ref = op.NativeName
@@ -170,12 +164,11 @@ func (c *Client) reconcile(ctx context.Context, op database.Operation) error {
 			return err
 		}
 		if row != nil {
-			if op.PublicID != "" && row.ID != op.PublicID {
+			if row.ID != op.PublicID {
 				return errors.New("creation owner does not match attempt")
 			}
-			ref = row.RuntimeID()
+			ref = row.NativeID
 			op.NativeID = ref
-			op.PublicID = row.ID
 		}
 	}
 	info, err := c.cli.ContainerInspect(ctx, ref, moby.ContainerInspectOptions{})
@@ -184,7 +177,7 @@ func (c *Client) reconcile(ctx context.Context, op database.Operation) error {
 	}
 	missing := errdefs.IsNotFound(err)
 	if !missing {
-		if op.Token != "" && (info.Container.Config == nil || info.Container.Config.Labels[ownerLabel] != op.Token) {
+		if op.Token == "" || info.Container.Config == nil || info.Container.Config.Labels[ownerLabel] != op.Token {
 			return fmt.Errorf("native ownership label mismatch for %s; refusing recovery mutation", ref)
 		}
 		if op.NativeID != "" && info.Container.ID != op.NativeID {
@@ -198,17 +191,12 @@ func (c *Client) reconcile(ctx context.Context, op database.Operation) error {
 		}
 		if op.Kind == "create" && op.NativeID == "" {
 			op.NativeID = info.Container.ID
-			if op.PublicID == "" {
-				row, err := repo.FindByNativeID(op.NativeID)
-				if err != nil {
-					return err
-				}
-				if row != nil {
-					if row.AttemptToken != op.Token || row.RuntimeKind != op.RuntimeKind {
-						return errors.New("creation owner does not match attempt")
-					}
-					op.PublicID = row.ID
-				}
+			row, err := repo.FindByNativeID(op.NativeID)
+			if err != nil {
+				return err
+			}
+			if row != nil && (row.ID != op.PublicID || row.AttemptToken != op.Token || row.RuntimeKind != op.RuntimeKind) {
+				return errors.New("creation owner does not match attempt")
 			}
 		}
 	}
@@ -220,7 +208,6 @@ func (c *Client) reconcile(ctx context.Context, op database.Operation) error {
 			}
 		}
 		c.clearCommands(op.NativeID)
-		c.invalidateCache(op.NativeID)
 		if err := repo.DeleteOperation(op); err != nil {
 			return err
 		}
@@ -236,7 +223,6 @@ func (c *Client) reconcile(ctx context.Context, op database.Operation) error {
 			return err
 		}
 		c.cancelTimer(op.NativeID)
-		c.invalidateCache(op.NativeID)
 		return nil
 	case "start", "restart":
 		if op.Deadline == nil {
@@ -265,7 +251,6 @@ func (c *Client) reconcile(ctx context.Context, op database.Operation) error {
 		if err := repo.CompleteOperation(op, ports, deadline); err != nil {
 			return err
 		}
-		c.invalidateCache(op.NativeID)
 		if deadline != nil {
 			c.scheduleDeadline(op.NativeID, *deadline, time.Until(*deadline))
 		} else {

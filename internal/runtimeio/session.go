@@ -16,5 +16,5 @@ func (a *Adapter) Session(ctx context.Context, id sandbox.SandboxID, req sandbox
 	if err != nil {
 		return 0, err
 	}
-	return engine.Session(ctx, row.RuntimeID(), req, session)
+	return engine.Session(ctx, row.NativeID, req, session)
 }

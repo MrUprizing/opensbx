@@ -15,12 +15,13 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
 	"opensbx/internal/database"
 	gp "opensbx/internal/guestprotocol"
 	"opensbx/internal/runtimeio"
 	"opensbx/internal/sandbox"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // Exercise the real vsock handshake and framing. Each exchange owns exactly
@@ -86,9 +87,7 @@ func serveGuest(t *testing.T, jail string, script ...exchange) {
 func runningClient(t *testing.T) (*Client, string) {
 	t.Helper()
 	c, _ := testClient(t)
-	vm, err := c.Create(sandbox.WithCreationID(t.Context(), "sbx-test"), testRequest())
-	require.NoError(t, err)
-	return c, vm.ID
+	return c, createTestSandbox(t, c, testRequest()).ID
 }
 
 func TestGuestFilesAndStats(t *testing.T) {
@@ -284,16 +283,16 @@ func TestGuestCommandReattachment(t *testing.T) {
 	require.Equal(t, "ok", logs.Stdout)
 	require.Equal(t, "warning", logs.Stderr)
 	require.Equal(t, 9, *logs.ExitCode)
-	_, _, err = c.ListCommands(ctx, id, nil)
+	_, _, err = c.ListCommands(ctx, id, sandbox.CommandPage{Limit: 50})
 	require.ErrorContains(t, err, "invalid guest exit")
-	rows, _, err := c.ListCommands(ctx, id, nil)
+	rows, _, err := c.ListCommands(ctx, id, sandbox.CommandPage{Limit: 50})
 	require.NoError(t, err)
 	require.Len(t, rows, 4)
 	for _, row := range rows {
 		require.Equal(t, 9, *row.ExitCode)
 	}
 	require.NoError(t, c.Stop(ctx, id))
-	history, _, err := c.ListCommands(ctx, id, nil)
+	history, _, err := c.ListCommands(ctx, id, sandbox.CommandPage{Limit: 50})
 	require.NoError(t, err)
 	require.Equal(t, rows, history)
 }
@@ -420,7 +419,7 @@ func TestGuestCommandAdmission(t *testing.T) {
 	require.ErrorIs(t, err, sandbox.ErrInvalidInput)
 	_, err = c.KillCommand(ctx, id, "cmd", 65)
 	require.ErrorIs(t, err, sandbox.ErrInvalidInput)
-	_, _, err = c.ListCommands(ctx, "bad", nil)
+	_, _, err = c.ListCommands(ctx, "bad", sandbox.CommandPage{Limit: 50})
 	require.ErrorIs(t, err, sandbox.ErrNotFound)
 	require.NoError(t, c.Stop(ctx, id))
 	_, err = c.ExecCommand(ctx, id, runtimeio.ExecCommandRequest{Command: "ls"})
@@ -437,7 +436,7 @@ func TestGuestCommandAdmission(t *testing.T) {
 		_, _, err = c.StreamCommandLogs(ctx, id, cmd)
 		require.ErrorIs(t, err, want)
 	}
-	rows, _, err := c.ListCommands(ctx, id, nil)
+	rows, _, err := c.ListCommands(ctx, id, sandbox.CommandPage{Limit: 50})
 	require.NoError(t, err)
 	require.Len(t, rows, 1)
 	require.Nil(t, rows[0].ExitCode)

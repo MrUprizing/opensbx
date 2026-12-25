@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"opensbx/internal/testsupport"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -46,7 +47,7 @@ func TestProxyFailsClosedForRunningSandboxWithPendingOrUnknownIntent(t *testing.
 				Running: true,
 				Network: runtimeio.SandboxNetwork{MainPort: "3000/tcp", PortsMap: map[string]string{"3000/tcp": hostPort}},
 			}
-			pendingRow := database.Sandbox{ID: "sbx-pending", NativeID: "native-pending", RuntimeKind: "fake", Name: "pending", Port: "3000/tcp", Ports: database.JSONMap{"3000/tcp": hostPort}}
+			pendingRow := database.Sandbox{AttemptToken: "native-pending", Security: testsupport.CompatiblePolicy(), ID: "sbx-pending", NativeID: "native-pending", RuntimeKind: "fake", Name: "pending", Port: "3000/tcp", Ports: database.JSONMap{"3000/tcp": hostPort}}
 			if operation == "create" {
 				pendingRow.AttemptToken = "pending-create-token"
 				if err := repo.BeginCreate(database.Operation{ID: "fake:create-pending", RuntimeKind: "fake", PublicID: pendingRow.ID, NativeID: pendingRow.NativeID, NativeName: pendingRow.NativeID, Token: pendingRow.AttemptToken, Kind: "create"}); err != nil {
@@ -55,7 +56,7 @@ func TestProxyFailsClosedForRunningSandboxWithPendingOrUnknownIntent(t *testing.
 			}
 			for _, row := range []database.Sandbox{
 				pendingRow,
-				{ID: "sbx-healthy", NativeID: "native-healthy", RuntimeKind: "fake", Name: "healthy", Port: "3000/tcp", Ports: database.JSONMap{"3000/tcp": hostPort}},
+				{AttemptToken: "native-healthy", Security: testsupport.CompatiblePolicy(), ID: "sbx-healthy", NativeID: "native-healthy", RuntimeKind: "fake", Name: "healthy", Port: "3000/tcp", Ports: database.JSONMap{"3000/tcp": hostPort}},
 			} {
 				if err := repo.CreateOwnership(row); err != nil {
 					t.Fatal(err)
@@ -77,8 +78,7 @@ func TestProxyFailsClosedForRunningSandboxWithPendingOrUnknownIntent(t *testing.
 				t.Fatalf("destructive intent was not retained: operations=%+v err=%v", current, err)
 			}
 
-			liveProxy := proxy.New(repo)
-			liveProxy.SetResolver(app.Route)
+			liveProxy := proxy.New(app.Route)
 			front := httptest.NewServer(liveProxy.Handler())
 			t.Cleanup(front.Close)
 			request := func(name, path string) (int, string, error) {
@@ -110,29 +110,20 @@ func TestProxyFailsClosedForRunningSandboxWithPendingOrUnknownIntent(t *testing.
 	}
 }
 
-func TestRouteRejectsExpiredDeadlinesAndWrongRuntimeButAllowsLegacyOwnership(t *testing.T) {
-	for _, scenario := range []string{"expired deadline", "wrong runtime", "legacy owner"} {
+func TestRouteRejectsExpiredDeadlinesAndWrongRuntime(t *testing.T) {
+	for _, scenario := range []string{"expired deadline", "wrong runtime"} {
 		t.Run(scenario, func(t *testing.T) {
 			app, runtime, _, repo, _, _, _ := openPreparedService(t, sandbox.Capabilities{Runtime: "fake", Version: "1"})
-			row := database.Sandbox{ID: "sbx-route-policy", NativeID: runtime.nativeID, RuntimeKind: "fake", Name: "policy", Port: "3000/tcp", Ports: database.JSONMap{"3000/tcp": "39001"}}
+			row := database.Sandbox{AttemptToken: runtime.nativeID, Security: testsupport.CompatiblePolicy(), ID: "sbx-route-policy", NativeID: runtime.nativeID, RuntimeKind: "fake", Name: "policy", Port: "3000/tcp", Ports: database.JSONMap{"3000/tcp": "39001"}}
 			switch scenario {
 			case "expired deadline":
 				deadline := time.Now().Add(-time.Second)
 				row.ExpiresAt = &deadline
 			case "wrong runtime":
 				row.RuntimeKind = "other-runtime"
-			case "legacy owner":
-				row.RuntimeKind = ""
 			}
 			if err := repo.CreateOwnership(row); err != nil {
 				t.Fatal(err)
-			}
-			if scenario == "legacy owner" {
-				port, err := app.Route(context.Background(), row.Name)
-				if err != nil || port != "39001" {
-					t.Fatalf("legacy owner without runtime/deadline should remain routable: port=%q err=%v", port, err)
-				}
-				return
 			}
 			if port, err := app.Route(context.Background(), row.Name); err == nil || port != "" {
 				t.Fatalf("route admitted %s owner: port=%q err=%v", scenario, port, err)
@@ -151,7 +142,7 @@ func TestRouteRejectsOwnershipDeletedOrReplacedDuringNativeSnapshot(t *testing.T
 		t.Run(change, func(t *testing.T) {
 			app, runtime, _, repo, _, _, _ := openPreparedService(t, sandbox.Capabilities{Runtime: "fake", Version: "1"})
 			const publicID = "sbx-route-owner-race"
-			original := database.Sandbox{ID: publicID, NativeID: runtime.nativeID, RuntimeKind: "fake", AttemptToken: "original-token", Name: "owner-race", Port: "3000/tcp", Ports: database.JSONMap{"3000/tcp": "39001"}}
+			original := database.Sandbox{Security: testsupport.CompatiblePolicy(), ID: publicID, NativeID: runtime.nativeID, RuntimeKind: "fake", AttemptToken: "original-token", Name: "owner-race", Port: "3000/tcp", Ports: database.JSONMap{"3000/tcp": "39001"}}
 			if err := repo.CreateOwnership(original); err != nil {
 				t.Fatal(err)
 			}
@@ -206,7 +197,7 @@ func TestRouteRejectsOwnershipDeletedOrReplacedDuringNativeSnapshot(t *testing.T
 func TestSingleflightSeparatesReplacementOwnershipSnapshots(t *testing.T) {
 	app, runtime, _, repo, _, _, _ := openPreparedService(t, sandbox.Capabilities{Runtime: "fake", Version: "1"})
 	const publicID = "sbx-route-key"
-	original := database.Sandbox{ID: publicID, NativeID: "native-old", RuntimeKind: "fake", AttemptToken: "old-token", Name: "keyed", Port: "3000/tcp", Ports: database.JSONMap{"3000/tcp": "39001"}}
+	original := database.Sandbox{Security: testsupport.CompatiblePolicy(), ID: publicID, NativeID: "native-old", RuntimeKind: "fake", AttemptToken: "old-token", Name: "keyed", Port: "3000/tcp", Ports: database.JSONMap{"3000/tcp": "39001"}}
 	if err := repo.CreateOwnership(original); err != nil {
 		t.Fatal(err)
 	}
@@ -308,7 +299,7 @@ func (r *oneShotRouteBarrier) Routing(ctx context.Context, id sandbox.SandboxID)
 func TestRouteRechecksDestructiveIntentAfterSingleflightBackendSnapshot(t *testing.T) {
 	app, runtime, _, repo, _, _, _ := openPreparedService(t, sandbox.Capabilities{Runtime: "fake", Version: "1"})
 	const publicID = "sbx-racing-route"
-	if err := repo.CreateOwnership(database.Sandbox{ID: publicID, NativeID: runtime.nativeID, RuntimeKind: "fake", Name: "racing", Port: "3000/tcp", Ports: database.JSONMap{"3000/tcp": "39001"}}); err != nil {
+	if err := repo.CreateOwnership(database.Sandbox{AttemptToken: runtime.nativeID, Security: testsupport.CompatiblePolicy(), ID: publicID, NativeID: runtime.nativeID, RuntimeKind: "fake", Name: "racing", Port: "3000/tcp", Ports: database.JSONMap{"3000/tcp": "39001"}}); err != nil {
 		t.Fatal(err)
 	}
 	runtime.routeValue = &runtimeio.RoutingState{Running: true, Network: runtimeio.SandboxNetwork{MainPort: "3000/tcp", PortsMap: map[string]string{"3000/tcp": "39001"}}}
@@ -349,7 +340,7 @@ func TestRouteRechecksDestructiveIntentAfterSingleflightBackendSnapshot(t *testi
 
 func TestRouteFailsClosedWhenIntentLookupFailsAfterBackendSnapshot(t *testing.T) {
 	app, runtime, _, repo, _, _, dbPath := openPersistentService(t, sandbox.Capabilities{Runtime: "fake", Version: "1"})
-	if err := repo.CreateOwnership(database.Sandbox{ID: "sbx-route-db-failure", NativeID: runtime.nativeID, RuntimeKind: "fake", Name: "db-failure", Port: "3000/tcp", Ports: database.JSONMap{"3000/tcp": "39001"}}); err != nil {
+	if err := repo.CreateOwnership(database.Sandbox{AttemptToken: runtime.nativeID, Security: testsupport.CompatiblePolicy(), ID: "sbx-route-db-failure", NativeID: runtime.nativeID, RuntimeKind: "fake", Name: "db-failure", Port: "3000/tcp", Ports: database.JSONMap{"3000/tcp": "39001"}}); err != nil {
 		t.Fatal(err)
 	}
 	runtime.routeValue = &runtimeio.RoutingState{Running: true, Network: runtimeio.SandboxNetwork{MainPort: "3000/tcp", PortsMap: map[string]string{"3000/tcp": "39001"}}}
@@ -394,7 +385,7 @@ func TestRouteFailsClosedWhenIntentLookupFailsAfterBackendSnapshot(t *testing.T)
 
 func TestRouteFailsClosedWhenIntentLookupFailsBeforeBackendSnapshot(t *testing.T) {
 	app, runtime, _, repo, _, _, dbPath := openPersistentService(t, sandbox.Capabilities{Runtime: "fake", Version: "1"})
-	if err := repo.CreateOwnership(database.Sandbox{ID: "sbx-route-precheck", NativeID: runtime.nativeID, RuntimeKind: "fake", Name: "fixture", Port: "3000/tcp", Ports: database.JSONMap{"3000/tcp": "39001"}}); err != nil {
+	if err := repo.CreateOwnership(database.Sandbox{AttemptToken: runtime.nativeID, Security: testsupport.CompatiblePolicy(), ID: "sbx-route-precheck", NativeID: runtime.nativeID, RuntimeKind: "fake", Name: "fixture", Port: "3000/tcp", Ports: database.JSONMap{"3000/tcp": "39001"}}); err != nil {
 		t.Fatal(err)
 	}
 	adminDB := database.New(dbPath)

@@ -9,7 +9,6 @@ import (
 	"strings"
 	"testing"
 
-	"opensbx/internal/database"
 	"opensbx/internal/runtimeio"
 	domain "opensbx/internal/sandbox"
 )
@@ -80,7 +79,9 @@ func TestOversizedCreateInputIsRejectedBeforeCLIOrPersistence(t *testing.T) {
 		{name: "nul creation env value", env: []string{"KEY=bad\x00value"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := c.Create(context.Background(), runtimeio.CreateSandboxRequest{Image: "node:24", Env: tc.env})
+			req := appleCreateRequest("node:24")
+			req.Env = tc.env
+			_, err := c.Create(context.Background(), req)
 			if err == nil {
 				t.Fatal("oversized create environment accepted")
 			}
@@ -105,7 +106,7 @@ func TestExecInputBudgetRejectionsPrecedeCLICommandPersistenceAndLaunch(t *testi
 		return nil
 	}}
 	c, repo := testClient(t, r)
-	if err := repo.Save(database.Sandbox{ID: sandbox, Name: sandbox}); err != nil {
+	if err := repo.Save(appleOwner(sandbox)); err != nil {
 		t.Fatal(err)
 	}
 	done := make(chan struct{})
@@ -132,7 +133,7 @@ func TestExecInputBudgetRejectionsPrecedeCLICommandPersistenceAndLaunch(t *testi
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			beforeCalls := len(r.calls)
-			beforeRows, err := repo.FindCommandsBySandbox(sandbox)
+			beforeRows, _, err := repo.FindCommandPage(sandbox, domain.CommandPage{Limit: 50})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -145,7 +146,7 @@ func TestExecInputBudgetRejectionsPrecedeCLICommandPersistenceAndLaunch(t *testi
 			if len(c.commands) != maxTrackedCommands || len(c.pendingCommands) != 0 {
 				t.Error("invalid input evicted logs or left a pending command")
 			}
-			afterRows, err := repo.FindCommandsBySandbox(sandbox)
+			afterRows, _, err := repo.FindCommandPage(sandbox, domain.CommandPage{Limit: 50})
 			if err != nil || len(afterRows) != len(beforeRows) {
 				t.Errorf("invalid input persisted command history: before=%d after=%d err=%v", len(beforeRows), len(afterRows), err)
 			}

@@ -28,8 +28,7 @@ export PATH="$PWD/bin:$PATH"
 
 In the same terminal, start OpenSBX, prepare an image, run a command and delete
 the sandbox. On Apple Container, replace `--runtime docker` with `--runtime container`.
-If your working directory contains a legacy `sandbox.db` or `sandbox-container.db`,
-follow the [migration instructions](docs/usage.md#existing-installations) first.
+If you have existing state, see [execution database compatibility](docs/usage.md#existing-installations).
 
 ```sh
 opensbx start --runtime docker
@@ -65,7 +64,7 @@ Use `opensbx help exec` for options. Management never auto-starts the server.
 `opensbx stop` stops the daemon; `opensbx sandbox stop TARGET` stops one sandbox.
 The CLI uses Cobra for command discovery, contextual help, interspersed flags and
 native Bash/Zsh/Fish completion; run `opensbx completion --help` for setup commands.
-For configuration, image import/export, completion, MCP and migration, see
+For configuration, image import/export, completion and MCP, see
 [Usage](docs/usage.md). The API reference is available at
 `http://localhost:18089/swagger/index.html` while the server is running.
 

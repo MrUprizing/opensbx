@@ -39,7 +39,7 @@ type Report struct {
 }
 
 type Options struct {
-	Runtime, DataDir, LegacyDB, Version string
+	Runtime, DataDir, Version string
 }
 
 // Add records an individual result; order is deliberately caller-controlled.
@@ -91,7 +91,6 @@ func Local(ctx context.Context, opts Options) Report {
 
 	runtimeCheck(ctx, &r)
 	dataDirCheck(&r, opts.DataDir)
-	legacyCheck(&r, opts.Runtime, opts.LegacyDB)
 	catalogCheck(&r, opts.DataDir)
 	return r
 }
@@ -171,38 +170,6 @@ func diskCheck(r *Report, free uint64, err error) {
 	} else {
 		r.Add("disk", Pass, fmt.Sprintf("%d MiB available", free>>20), "")
 	}
-}
-
-func legacyCheck(r *Report, selected, explicit string) {
-	if explicit != "" {
-		if selected == "firecracker" {
-			r.Add("legacy-db", Fail, "Firecracker does not support --legacy-db", "omit --legacy-db or select the original runtime for this database")
-			return
-		}
-		info, err := os.Stat(explicit)
-		if err != nil || !info.Mode().IsRegular() {
-			r.Add("legacy-db", Fail, "explicit legacy database is missing or not a regular file", "check --legacy-db and back up the database")
-			return
-		}
-		expected := "sandbox.db"
-		if selected == "container" {
-			expected = "sandbox-container.db"
-		}
-		if filepath.Base(explicit) != expected {
-			r.Add("legacy-db", Fail, "legacy database filename does not match runtime "+selected, "select the original runtime for this database")
-			return
-		}
-		r.Add("legacy-db", Warning, "explicit legacy database selected; contents were not opened", "confirm the selected runtime matches the database before daemon startup")
-		return
-	}
-	for _, path := range []string{"sandbox.db", "sandbox-container.db"} {
-		info, err := os.Stat(path)
-		if err == nil && info.Mode().IsRegular() {
-			r.Add("legacy-db", Warning, "legacy database detected at "+path, "stop the old service, back it up, and explicitly pass --legacy-db with its original runtime")
-			return
-		}
-	}
-	r.Add("legacy-db", Pass, "no legacy database found in the current directory", "")
 }
 
 func catalogCheck(r *Report, dataDir string) {

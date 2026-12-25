@@ -38,7 +38,6 @@ type Client struct {
 	attempts, commands sync.Map
 	mu                 sync.Mutex
 	timers             map[string]*time.Timer
-	invalidate         func(string)
 	backend            machine
 	clone              cloneFunc
 }
@@ -92,21 +91,6 @@ func (c *Client) Capabilities(ctx context.Context) (sandbox.Capabilities, error)
 
 func (c *Client) Materialize(ctx context.Context, image sandbox.Image) (string, error) {
 	return rootfs.Materialize(ctx, filepath.Join(c.dir, "rootfs"), image)
-}
-
-func (c *Client) SetCacheInvalidator(fn func(string)) {
-	c.mu.Lock()
-	c.invalidate = fn
-	c.mu.Unlock()
-}
-
-func (c *Client) changed(id string) {
-	c.mu.Lock()
-	fn := c.invalidate
-	c.mu.Unlock()
-	if fn != nil {
-		fn(id)
-	}
 }
 
 func randomID() string {

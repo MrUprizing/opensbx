@@ -2,6 +2,7 @@ package runtimeio
 
 import (
 	"context"
+	"opensbx/internal/testsupport"
 	"testing"
 	"time"
 
@@ -30,10 +31,9 @@ func TestWarmAdapterForwardsOnlyPrivateReserves(t *testing.T) {
 	require.ErrorIs(t, a.CheckWarm(ctx, "reserve", image), sandbox.ErrUnsupported)
 	warm := &warmEngine{engineFake: engine}
 	a.engine = warm
-	require.NoError(t, r.CreateOwnership(database.Sandbox{ID: "public", NativeID: "ordinary"}))
-	require.NoError(t, r.CreateOwnership(database.Sandbox{ID: "unbound", Warm: true}))
-	require.NoError(t, r.CreateOwnership(database.Sandbox{ID: "reserve", NativeID: engine.nativeID, Warm: true, Ephemeral: true}))
-	for _, id := range []sandbox.SandboxID{"missing", "public", "unbound", sandbox.SandboxID(engine.nativeID)} {
+	require.NoError(t, r.CreateOwnership(database.Sandbox{RuntimeKind: "fake", AttemptToken: "ordinary", Security: testsupport.CompatiblePolicy(), ID: "public", NativeID: "ordinary"}))
+	require.NoError(t, r.CreateOwnership(database.Sandbox{RuntimeKind: "fake", AttemptToken: engine.nativeID, Security: testsupport.CompatiblePolicy(), ID: "reserve", NativeID: engine.nativeID, Warm: true, Ephemeral: true}))
+	for _, id := range []sandbox.SandboxID{"missing", "public", sandbox.SandboxID(engine.nativeID)} {
 		require.ErrorIs(t, a.DiscardWarm(ctx, id), sandbox.ErrNotFound)
 	}
 	canceled, cancel := context.WithCancel(ctx)
@@ -60,7 +60,7 @@ func TestWarmOwnerRevalidatesBeforeReuseButAllowsStaleDiscard(t *testing.T) {
 	now := time.Now().UTC()
 	expires := now.Add(time.Minute)
 	image := sandbox.WarmImage{Ref: "node", Root: "root", Manifest: "manifest", Isolation: "default",
-		Policy: sandbox.SecurityPolicy{Version: 1, Network: "none"}}
+		Policy: sandbox.SecurityPolicy{Version: 1, Profile: "compatible", Network: "none"}}
 	action := WarmAction{ID: "reserve", Image: image, Claim: true}
 	row := database.Sandbox{ID: "reserve", NativeID: "native", RuntimeKind: "docker", AttemptToken: "token",
 		Warm: true, Ephemeral: true, ImageRef: image.Ref, ImageRoot: image.Root, ImageManifest: image.Manifest,
@@ -81,7 +81,7 @@ func TestWarmOwnerRevalidatesBeforeReuseButAllowsStaleDiscard(t *testing.T) {
 		name   string
 		change func(*database.Sandbox)
 	}{
-		{"policy changed", func(s *database.Sandbox) { s.Security = &sandbox.SecurityPolicy{Version: 2} }},
+		{"policy changed", func(s *database.Sandbox) { s.Security = testsupport.CompatiblePolicy() }},
 		{"manifest changed", func(s *database.Sandbox) { s.ImageManifest = "different" }},
 		{"published ports", func(s *database.Sandbox) { s.Ports = database.JSONMap{"80/tcp": "1234"} }},
 		{"deadline missing", func(s *database.Sandbox) { s.ExpiresAt = nil }},

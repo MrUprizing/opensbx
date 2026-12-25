@@ -51,7 +51,6 @@ func (c *Client) reconcile(ctx context.Context, op database.Operation) error {
 		return err
 	}
 	id := op.NativeID
-	defer c.changed(id)
 	var m *instance
 	deleting := op.Kind == "delete" || op.Kind == "create"
 	if !deleting {

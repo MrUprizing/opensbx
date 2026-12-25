@@ -16,7 +16,7 @@ type SecurityOptions struct {
 	NoNewPrivileges     *bool  `json:"no_new_privileges,omitempty"`
 }
 
-// SecurityPolicy describes enforced creation settings, absent for legacy rows.
+// SecurityPolicy describes the enforced creation settings.
 type SecurityPolicy struct {
 	Version             int    `json:"version"`
 	Profile             string `json:"profile"`

@@ -55,16 +55,14 @@ func appleStep(t *testing.T) (context.Context, context.CancelFunc) {
 	return context.WithTimeout(context.Background(), appleIntegrationStepTimeout)
 }
 
-func startAppleSingleListener(t *testing.T, app *service.Service, runtimeClient *Client, repo *database.Repository) (*http.Client, *net.TCPAddr) {
+func startAppleSingleListener(t *testing.T, app *service.Service) (*http.Client, *net.TCPAddr) {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	app.SetAddress(listener.Addr())
-	proxyServer := proxy.New(repo)
-	proxyServer.SetResolver(app.Route)
-	runtimeClient.SetCacheInvalidator(proxyServer.InvalidateCache)
+	proxyServer := proxy.New(app.Route)
 	management := gin.New()
 	handler := api.New(app)
 	handler.RegisterHealthCheck(management)
@@ -236,7 +234,7 @@ func TestAppleRuntimeEndToEnd(t *testing.T) {
 	var apiClient *http.Client
 	var apiAddress *net.TCPAddr
 	if isNode {
-		apiClient, apiAddress = startAppleSingleListener(t, client, runtimeClient, repo)
+		apiClient, apiAddress = startAppleSingleListener(t, client)
 	}
 	ctx, cancel = appleStep(t)
 	created, err := client.Create(ctx, sandbox.CreateOptions{Image: image, Ports: ports, Timeout: 600 * time.Second})
@@ -556,7 +554,7 @@ func checkOfflineImageMisses(t *testing.T, c *Client, localImage string) {
 	missing := registry.Listener.Addr().String() + "/" + id + ":missing"
 	ctx, cancel := appleStep(t)
 	defer cancel()
-	if _, err := c.Create(ctx, runtimeio.CreateSandboxRequest{Image: missing}); !errors.Is(err, sandbox.ErrImageNotFound) {
+	if _, err := c.Create(ctx, appleCreateRequest(missing)); !errors.Is(err, sandbox.ErrImageNotFound) {
 		t.Fatalf("missing workload: %v", err)
 	}
 	// Override only this invocation's init image; never change system properties.

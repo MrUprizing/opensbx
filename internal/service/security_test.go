@@ -3,10 +3,11 @@ package service
 import (
 	"testing"
 
-	"github.com/stretchr/testify/require"
 	"opensbx/internal/database"
 	"opensbx/internal/sandbox"
 	"opensbx/internal/testsupport"
+
+	"github.com/stretchr/testify/require"
 )
 
 var allControls = sandbox.SecurityCapabilities{
@@ -73,9 +74,9 @@ func TestInvalidIsolationNeverReachesCacheOrRuntime(t *testing.T) {
 	require.Empty(t, runtime.calls)
 }
 
-func TestMinimumProfileRefusesLegacyAndIncompleteRecords(t *testing.T) {
+func TestMinimumProfileRefusesWeakerPolicies(t *testing.T) {
 	app, _, _, repo, _, _, _ := openPreparedService(t, sandbox.Capabilities{Security: allControls})
-	row := database.Sandbox{ID: "sbx-existing", Name: "existing"}
+	row := database.Sandbox{NativeID: "sbx-existing", RuntimeKind: "fake", AttemptToken: "sbx-existing", Security: testsupport.CompatiblePolicy(), ID: "sbx-existing", Name: "existing"}
 	require.NoError(t, repo.Save(row))
 	require.Error(t, app.RequireProfile(t.Context(), "restricted"))
 	p, err := resolveSecurity(sandbox.SecurityOptions{}, "restricted", 0, allControls)

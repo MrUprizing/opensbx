@@ -147,7 +147,6 @@ func (c *Client) expireLocked(ctx context.Context, id string, entry *timerEntry)
 		return
 	}
 	c.cancelTimer(id)
-	c.invalidateCache(id)
 }
 
 // getTimerEntry returns the timer entry for a sandbox, or nil if not tracked.

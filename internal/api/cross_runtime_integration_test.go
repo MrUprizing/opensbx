@@ -46,10 +46,6 @@ func (d *deniedRegistryTransport) RoundTrip(*http.Request) (*http.Response, erro
 	return nil, errors.New("unexpected registry request in prepared-store integration")
 }
 
-type cacheInvalidator interface {
-	SetCacheInvalidator(func(string))
-}
-
 type runtimeStack struct {
 	app          *service.Service
 	repo         *database.Repository
@@ -113,7 +109,7 @@ func TestIntegration_ManagedOCIImagePortability(t *testing.T) {
 		t.Fatalf("resolve already-installed Apple Container CLI: %v", err)
 	}
 	appleClient := applecontainer.New(appleRepo, appleRunner, nil)
-	appleStack := newRuntimeStack(t, appleClient, appleClient, appleRepo, store, nil)
+	appleStack := newRuntimeStack(t, appleClient, appleClient, appleRepo, store)
 
 	for name, stack := range map[string]*runtimeStack{"Docker": dockerStack, "Apple": appleStack} {
 		pingCtx, pingCancel := context.WithTimeout(context.Background(), 20*time.Second)
@@ -171,7 +167,7 @@ func TestIntegration_ManagedOCIImagePortability(t *testing.T) {
 		return appleRunner.Run(deleteCtx, []string{"image", "delete", "--force", appleCacheRef}, nil, io.Discard, io.Discard)
 	}
 
-	dockerListener := startCrossRuntimeListener(t, dockerStack.app, dockerClient, dockerRepo)
+	dockerListener := startCrossRuntimeListener(t, dockerStack.app)
 	dockerDiagnostics := func() string {
 		return inspectDockerTestArtifact(dockerClient, privateDockerTag, configName.String())
 	}
@@ -258,20 +254,17 @@ func crossRuntimeRepository(t *testing.T, name string) *database.Repository {
 
 func newDockerRuntimeStack(t *testing.T, client *docker.Client, repo *database.Repository, store *images.Store) *runtimeStack {
 	t.Helper()
-	stack := newRuntimeStack(t, client, client, repo, store, client)
+	stack := newRuntimeStack(t, client, client, repo, store)
 	stack.engine = client
 	return stack
 }
 
-func newRuntimeStack(t *testing.T, engine runtimeio.Engine, cache runtimeio.NativeCache, repo *database.Repository, store *images.Store, invalidator cacheInvalidator) *runtimeStack {
+func newRuntimeStack(t *testing.T, engine runtimeio.Engine, cache runtimeio.NativeCache, repo *database.Repository, store *images.Store) *runtimeStack {
 	t.Helper()
 	adapter := runtimeio.New(engine, cache, repo)
 	app, err := service.New(context.Background(), adapter, adapter, store, repo)
 	if err != nil {
 		t.Fatalf("construct runtime-neutral service: %v", err)
-	}
-	if invalidator != nil {
-		invalidator.SetCacheInvalidator(nil)
 	}
 	caps, err := cache.Capabilities(context.Background())
 	if err != nil {
@@ -313,16 +306,14 @@ func runtimeLabel(cache runtimeio.NativeCache) string {
 	return "runtime"
 }
 
-func startCrossRuntimeListener(t *testing.T, app *service.Service, invalidator cacheInvalidator, repo *database.Repository) *net.TCPAddr {
+func startCrossRuntimeListener(t *testing.T, app *service.Service) *net.TCPAddr {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("listen for sandbox Host routing test: %v", err)
 	}
 	app.SetAddress(listener.Addr())
-	proxyServer := proxy.New(repo)
-	proxyServer.SetResolver(app.Route)
-	invalidator.SetCacheInvalidator(proxyServer.InvalidateCache)
+	proxyServer := proxy.New(app.Route)
 	management := gin.New()
 	handler := api.New(app)
 	handler.RegisterHealthCheck(management)

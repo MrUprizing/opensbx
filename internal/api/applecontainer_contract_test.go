@@ -6,6 +6,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"opensbx/internal/sandbox"
+	"opensbx/internal/testsupport"
 	"reflect"
 	"strings"
 	"testing"
@@ -52,7 +54,7 @@ func TestInjectedAppleBackendKeepsRESTAndMCPFileReadContracts(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = sqlDB.Close() })
 	repo := database.NewRepository(db)
-	if err := repo.Save(database.Sandbox{ID: id, Name: "fixture", Image: "node:24"}); err != nil {
+	if err := repo.Save(database.Sandbox{NativeID: id, RuntimeKind: "container", AttemptToken: id, Security: testsupport.CompatiblePolicy(), ID: id, Name: "fixture", ImageRoot: "node:24"}); err != nil {
 		t.Fatal(err)
 	}
 	backend := applecontainer.New(repo, &appleContractRunner{t: t}, nil)
@@ -104,7 +106,7 @@ func TestInjectedAppleBackendKeepsRESTAndMCPFileReadContracts(t *testing.T) {
 		require.True(t, result.IsError)
 		require.Contains(t, result.Content[0].(*mcp.TextContent).Text, `"BAD_REQUEST"`)
 	}
-	rows, err := repo.FindCommandsBySandbox(id)
+	rows, _, err := repo.FindCommandPage(id, sandbox.CommandPage{Limit: sandbox.DefaultCommandPageSize})
 	require.NoError(t, err)
 	require.Empty(t, rows)
 }

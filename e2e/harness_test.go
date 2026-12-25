@@ -126,8 +126,8 @@ func (h *harness) start(t *testing.T, options ...string) {
 	t.Helper()
 	h.log = &lockedLog{}
 	h.logs = append(h.logs, h.log)
-	h.cmd = exec.Command(h.bin, "-runtime", h.runtime, "-addr", "127.0.0.1:0", "-data-dir", h.data,
-		"-log-file", filepath.Join(h.root, "server.log"))
+	h.cmd = exec.Command(h.bin, "--runtime", h.runtime, "--addr", "127.0.0.1:0", "--data-dir", h.data,
+		"--log-file", filepath.Join(h.root, "server.log"))
 	h.cmd.Args = append(h.cmd.Args, options...)
 	h.cmd.Dir = h.root
 	h.cmd.Env = append(cleanEnv(), "API_KEY="+h.key, "GIN_MODE=release", "GORACE="+childRaceDetectorOptions)

@@ -4,25 +4,53 @@ import (
 	"context"
 	"errors"
 	"io"
+	"opensbx/internal/testsupport"
 	"reflect"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"opensbx/internal/database"
+	"opensbx/internal/runtimeio"
+
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
-	"opensbx/internal/database"
 )
 
-const fixtureID = "opensbx-0123456789abcdef0123456789abcdef"
+const (
+	fixtureID        = "opensbx-0123456789abcdef0123456789abcdef"
+	fixturePublicID  = "sbx-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	fixtureImageRoot = "sha256:root"
+)
+
+func appleOwner(id string) database.Sandbox {
+	return database.Sandbox{
+		ID: id, Name: id, NativeID: id, RuntimeKind: "container", AttemptToken: id,
+		ImageRoot: fixtureImageRoot, Security: testsupport.CompatiblePolicy(),
+	}
+}
 
 // A public ID distinct from the native ID exercises both repository views.
 func fixtureOwner() database.Sandbox {
-	return database.Sandbox{
-		ID: "sbx-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", Name: "fixture", NativeID: fixtureID,
-		RuntimeKind: "container", AttemptToken: fixtureID, Image: "node:24",
-	}
+	row := appleOwner(fixtureID)
+	row.ID, row.Name = fixturePublicID, "fixture"
+	return row
+}
+
+func appleCreateRequest(image string) runtimeio.CreateSandboxRequest {
+	return runtimeio.CreateSandboxRequest{PublicID: fixturePublicID, ImageRoot: fixtureImageRoot, Image: image, Security: *testsupport.CompatiblePolicy()}
+}
+
+func adoptAppleCreation(t *testing.T, c *Client, nativeID string) *database.Sandbox {
+	t.Helper()
+	row, err := c.repo.FindByNativeID(nativeID)
+	require.NoError(t, err)
+	require.NotNil(t, row)
+	require.Equal(t, fixturePublicID, row.ID)
+	require.Equal(t, fixtureImageRoot, row.ImageRoot)
+	require.NoError(t, c.AdoptCreation(t.Context(), *row))
+	return row
 }
 
 func lifecycleFixture(t *testing.T, runner Runner) (*Client, *database.Repository, *gorm.DB) {

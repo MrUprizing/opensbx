@@ -7,9 +7,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stretchr/testify/require"
 	"opensbx/internal/runtimeio"
 	"opensbx/internal/sandbox"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestInspectAndListIncludeOwnedTimingAndRejectInvalidInventory(t *testing.T) {
@@ -113,9 +114,8 @@ func TestFileOperationsRejectInvalidGuestPathsBeforeInventory(t *testing.T) {
 
 func TestExportRejectsStaleTokenAndRedactsTransportErrors(t *testing.T) {
 	list := inventoryStep(listJSON(fixtureID, "stopped", "[]"))
-	c, repo := testClient(t, expectCLI(t, list, list, cliStep{argv: "export " + fixtureID, err: errors.New("/private/host/path")}))
+	c, repo := testClient(t, expectCLI(t, list, cliStep{argv: "export " + fixtureID, err: errors.New("/private/host/path")}))
 	row := fixtureOwner()
-	row.Security = &sandbox.SecurityPolicy{}
 	row.AttemptToken = "stale"
 	require.NoError(t, repo.CreateOwnership(row))
 	_, err := c.ExportRootFS(t.Context(), fixtureID, io.Discard)

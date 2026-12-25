@@ -90,7 +90,7 @@ The `none` sandbox has loopback only. The second command should print
 `128`. The control channel uses vsock, so exec and file operations still
 work with no NIC. Use `--minimum-profile restricted` at daemon startup
 to require all [restricted controls](security.md#runtime-support).
-`--isolation gvisor`, `--legacy-db`, fractional CPUs and writable-layer
+`--isolation gvisor`, fractional CPUs and writable-layer
 quotas are rejected. Choose 1–4 vCPUs and 128–8192 MiB RAM.
 
 ## Boot performance

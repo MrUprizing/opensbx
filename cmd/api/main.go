@@ -61,11 +61,7 @@ func main() {
 	}
 }
 
-func runServer(args []string) (result error) {
-	cfg, err := config.Parse(args)
-	if err != nil {
-		return err
-	}
+func runServer(cfg *config.Config) (result error) {
 	logFileCloser, err := logging.Setup(cfg.LogFile)
 	if err != nil {
 		return fmt.Errorf("logging setup failed: %w", err)
@@ -159,9 +155,7 @@ func runServer(args []string) (result error) {
 	if err := app.OpenSnapshots(ctx, dbPath+".snapshots"); err != nil {
 		return fmt.Errorf("snapshot recovery: %w", err)
 	}
-	proxyServer := proxy.New(repo)
-	proxyServer.SetResolver(app.Route)
-	dc.SetCacheInvalidator(proxyServer.InvalidateCache)
+	proxyServer := proxy.New(app.Route)
 	// Recovery is intentionally not a constructor side effect. Runtime validation,
 	// process/database locks and image-store initialization have all succeeded.
 	err = dc.Recover(ctx)
@@ -286,7 +280,7 @@ func shutdownHTTP(ctx context.Context, srv *http.Server) {
 
 func listenError(addr string, err error) error {
 	if isAddressInUse(err) {
-		return fmt.Errorf("address %s is already in use; choose another loopback port with -addr 127.0.0.1:18090", addr)
+		return fmt.Errorf("address %s is already in use; choose another loopback port with --addr 127.0.0.1:18090", addr)
 	}
 	return fmt.Errorf("cannot listen on %s: %w", addr, err)
 }

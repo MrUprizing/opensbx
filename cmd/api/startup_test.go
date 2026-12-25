@@ -45,45 +45,58 @@ func isolatedConfig(t *testing.T) *config.Config {
 	t.Helper()
 	dir := t.TempDir()
 	t.Chdir(dir)
-	for _, key := range []string{"BASE_DOMAIN", "PROXY_ADDR"} {
-		t.Setenv(key, "")
-		require.NoError(t, os.Unsetenv(key))
-	}
 	t.Setenv("ADDR", "127.0.0.1:0")
 	t.Setenv("LOG_FILE", filepath.Join(dir, "server.log"))
 	t.Setenv("OPENSBX_DATA_DIR", filepath.Join(dir, "data"))
-	cfg, err := config.Parse(nil)
-	require.NoError(t, err)
-	return cfg
+	return config.Defaults()
+}
+
+func TestChildArgsPreserveSelectedRuntimeAndServerOptions(t *testing.T) {
+	t.Setenv("API_KEY", "inherited-secret")
+	cfg := isolatedConfig(t)
+	cfg.DataDir, cfg.LogFile = "--", "server logs/daemon.log"
+	cfg.MinimumProfile, cfg.Isolation, cfg.Prewarm = "restricted", "gvisor", true
+	args := childArgs(cfg, "docker")
+	require.NotContains(t, strings.Join(args, " "), cfg.APIKey)
+	require.Equal(t, 1, strings.Count(strings.Join(args, " "), "--runtime"))
+	var got *config.Config
+	hooks := cli.ServerHooks{Foreground: func(child *config.Config, _ io.Writer) error {
+		got = child
+		return nil
+	}}
+	require.NoError(t, cli.Execute(t.Context(), args, nil, io.Discard, io.Discard, hooks))
+	want := *cfg
+	want.Runtime = "docker"
+	require.Equal(t, &want, got)
 }
 
 func TestServerCommandPreflight(t *testing.T) {
 	cfg := isolatedConfig(t)
 	t.Setenv("PATH", t.TempDir())
-	invalid := []string{"-addr", "0.0.0.0:1234"}
-	require.ErrorContains(t, startServer(t.Context(), invalid, io.Discard), "invalid start options")
-	require.ErrorContains(t, stopServer(invalid, io.Discard), "invalid stop options")
-	require.ErrorContains(t, runServer(invalid), "listen address")
-	require.ErrorContains(t, runServer([]string{"-log-file", t.TempDir()}), "logging setup failed")
-	require.ErrorContains(t, startServer(t.Context(), []string{"-runtime", "unknown"}, io.Discard), "could not select a runtime")
-	require.ErrorContains(t, startServer(t.Context(), []string{"-runtime", "container"}, io.Discard), "Apple Container is not ready")
-	require.ErrorContains(t, stopServer(nil, io.Discard), "not running")
+	run := func(args ...string) error { return runCLIContext(t.Context(), args, io.Discard) }
+	require.ErrorContains(t, run("start", "--addr", "0.0.0.0:1234"), "invalid start options")
+	require.ErrorContains(t, run("stop", "--addr", "0.0.0.0:1234"), "invalid stop options")
+	require.ErrorContains(t, run("--addr", "0.0.0.0:1234"), "listen address")
+	require.ErrorContains(t, run("--log-file", t.TempDir()), "logging setup failed")
+	require.ErrorContains(t, run("start", "--runtime", "unknown"), "could not select a runtime")
+	require.ErrorContains(t, run("start", "--runtime", "container"), "Apple Container is not ready")
+	require.ErrorContains(t, run("stop"), "not running")
 
-	args := []string{"-runtime", "docker"}
+	start := func(args ...string) error { return run(append([]string{"start", "--runtime", "docker"}, args...)...) }
 	engine := dockerFixture(t, "linux")
-	require.ErrorContains(t, startServer(t.Context(), append(args, "-addr", engine.Listener.Addr().String()), io.Discard), "already in use")
+	require.ErrorContains(t, start("--addr", engine.Listener.Addr().String()), "already in use")
 	file := filepath.Join(t.TempDir(), "file")
 	require.NoError(t, os.WriteFile(file, nil, 0600))
-	require.ErrorContains(t, startServer(t.Context(), append(args, "-data-dir", file), io.Discard), "not a directory")
-	require.ErrorContains(t, startServer(t.Context(), append(args, "-log-file", filepath.Join(file, "log")), io.Discard), "prepare log directory")
-	require.ErrorContains(t, startServer(t.Context(), append(args, "-log-file", t.TempDir()), io.Discard), "open log file")
+	require.ErrorContains(t, start("--data-dir", file), "not a directory")
+	require.ErrorContains(t, start("--log-file", filepath.Join(file, "log")), "prepare log directory")
+	require.ErrorContains(t, start("--log-file", t.TempDir()), "open log file")
 	lock, err := processctl.Acquire(cfg.DataDir)
 	require.NoError(t, err)
 	defer lock.Close()
-	require.ErrorContains(t, startServer(t.Context(), args, io.Discard), "already starting")
-	require.ErrorContains(t, stopServer(nil, io.Discard), "is starting")
+	require.ErrorContains(t, start(), "already starting")
+	require.ErrorContains(t, run("stop"), "is starting")
 	require.NoError(t, lock.Publish(os.Getpid()))
-	require.ErrorContains(t, startServer(t.Context(), args, io.Discard), fmt.Sprintf("already running (PID %d)", os.Getpid()))
+	require.ErrorContains(t, start(), fmt.Sprintf("already running (PID %d)", os.Getpid()))
 	require.NoFileExists(t, cfg.LogFile)
 }
 
@@ -118,7 +131,7 @@ func TestCanceledBackgroundStartReapsChildBeforeReadiness(t *testing.T) {
 		}
 	}))
 	defer engine.Close()
-	cmd := mainCommand(t, filepath.Dir(cfg.LogFile), engine, "-runtime", "docker", "-addr", cfg.Addr, "-log-file", cfg.LogFile)
+	cmd := mainCommand(t, filepath.Dir(cfg.LogFile), engine, childArgs(cfg, "docker")...)
 	var out bytes.Buffer
 	err := startBackground(ctx, cmd, cfg, &out, 12*time.Second)
 	require.ErrorIs(t, err, context.Canceled)
@@ -133,7 +146,7 @@ func TestBackgroundServerLifecycle(t *testing.T) {
 	cfg := isolatedConfig(t)
 	engine := dockerFixture(t, "linux")
 	dir := filepath.Dir(cfg.LogFile)
-	cmd := mainCommand(t, dir, engine, "-runtime", "docker", "-addr", cfg.Addr, "-log-file", cfg.LogFile)
+	cmd := mainCommand(t, dir, engine, childArgs(cfg, "docker")...)
 	var out bytes.Buffer
 	err := startBackground(t.Context(), cmd, cfg, &out, 10*time.Second)
 	if cmd.Process != nil {
@@ -151,7 +164,7 @@ func TestBackgroundServerLifecycle(t *testing.T) {
 	defer cancel()
 	require.NoError(t, waitForAPIReady(ctx, addr))
 	out.Reset()
-	require.NoError(t, stopServer(nil, &out))
+	require.NoError(t, stopServer(cfg, &out))
 	require.Equal(t, fmt.Sprintf("OpenSBX stopped (PID %d).\n", pid), out.String())
 	assertListenerReleased(t, addr)
 	require.NoFileExists(t, filepath.Join(cfg.DataDir, "opensbx.pid"))
@@ -172,7 +185,7 @@ func TestBackgroundLaunchFailures(t *testing.T) {
 		return err
 	}
 	require.ErrorContains(t, launch(exec.Command(filepath.Join(dir, "missing")), time.Second), "start OpenSBX process")
-	cmd := mainCommand(t, dir, engine, "-runtime", "docker", "--isolation", "gvisor", "-addr", cfg.Addr, "-log-file", cfg.LogFile)
+	cmd := mainCommand(t, dir, engine, "--runtime", "docker", "--isolation", "gvisor", "--addr", cfg.Addr, "--log-file", cfg.LogFile)
 	err := launch(cmd, 10*time.Second)
 	require.ErrorContains(t, err, "runsc")
 	require.NotContains(t, err.Error(), "stale error")
@@ -182,12 +195,12 @@ func TestBackgroundLaunchFailures(t *testing.T) {
 	require.NoError(t, err)
 	defer lock.Close()
 	require.NoError(t, lock.Publish(os.Getpid()))
-	err = launch(mainCommand(t, dir, engine, "-runtime", "docker", "-addr", cfg.Addr), 10*time.Second)
+	err = launch(mainCommand(t, dir, engine, childArgs(cfg, "docker")...), 10*time.Second)
 	require.NoError(t, lock.Close())
 	require.ErrorContains(t, err, fmt.Sprintf("already running (PID %d)", os.Getpid()))
 
 	// Expire the deadline immediately, before the child can report readiness.
-	cmd = mainCommand(t, dir, engine, "-runtime", "docker", "-addr", cfg.Addr)
+	cmd = mainCommand(t, dir, engine, childArgs(cfg, "docker")...)
 	require.ErrorContains(t, launch(cmd, 0), "did not become ready")
 	cfg.DataDir = cfg.LogFile
 	require.ErrorContains(t, launch(mainCommand(t, dir, engine, "-h"), time.Second), "not a directory")

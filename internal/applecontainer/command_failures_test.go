@@ -10,10 +10,11 @@ import (
 	"testing"
 	"testing/synctest"
 
-	"github.com/stretchr/testify/require"
 	"opensbx/internal/database"
 	"opensbx/internal/runtimeio"
 	"opensbx/internal/sandbox"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestCommandStartFailureRetainsHistoryAndEvictsOnlyOldestFinishedLogs(t *testing.T) {
@@ -40,7 +41,7 @@ func TestCommandStartFailureRetainsHistoryAndEvictsOnlyOldestFinishedLogs(t *tes
 	require.Contains(t, c.commands, "cmd_0")
 	require.NotContains(t, c.commands, "cmd_1")
 	require.Contains(t, c.commands, "cmd_2")
-	history, _, err := c.ListCommands(t.Context(), fixtureID, nil)
+	history, _, err := c.ListCommands(t.Context(), fixtureID, sandbox.CommandPage{Limit: 50})
 	require.NoError(t, err)
 	require.Len(t, history, 1)
 	id := history[0].ID
@@ -63,7 +64,7 @@ func TestCommandHistoryRequiresReadableOwnership(t *testing.T) {
 	pool, err := db.DB()
 	require.NoError(t, err)
 	require.NoError(t, pool.Close())
-	history, _, err := c.ListCommands(t.Context(), fixtureID, nil)
+	history, _, err := c.ListCommands(t.Context(), fixtureID, sandbox.CommandPage{Limit: 50})
 	require.ErrorContains(t, err, "database is closed")
 	require.Nil(t, history)
 }
@@ -85,7 +86,7 @@ func TestCommandLookupAndSignalRefuseUnconfirmedIdentity(t *testing.T) {
 	detail, err := c.GetCommand(ctx, fixtureID, "cmd")
 	require.NoError(t, err)
 	require.True(t, detail.Unobserved)
-	history, _, err := c.ListCommands(ctx, fixtureID, nil)
+	history, _, err := c.ListCommands(ctx, fixtureID, sandbox.CommandPage{Limit: 50})
 	require.NoError(t, err)
 	require.Equal(t, []runtimeio.CommandDetail{detail}, history)
 	kill := func(signal int) error {
@@ -97,7 +98,7 @@ func TestCommandLookupAndSignalRefuseUnconfirmedIdentity(t *testing.T) {
 	require.ErrorContains(t, kill(15), "not tracked")
 	cmd := &runningCommand{sandboxID: fixtureID, done: make(chan struct{}), detail: runtimeio.CommandDetail{ID: "cmd", Name: "sleep"}}
 	c.commands["cmd"] = cmd
-	history, _, err = c.ListCommands(ctx, fixtureID, nil)
+	history, _, err = c.ListCommands(ctx, fixtureID, sandbox.CommandPage{Limit: 50})
 	require.NoError(t, err)
 	require.Equal(t, []runtimeio.CommandDetail{cmd.detail}, history)
 	require.ErrorContains(t, kill(15), "identity is not ready")
@@ -117,7 +118,7 @@ func TestCommandLookupAndSignalRefuseUnconfirmedIdentity(t *testing.T) {
 	require.ErrorIs(t, kill(15), sandbox.ErrCommandFinished)
 	_, err = c.GetCommandLogs(ctx, fixtureID, "cmd")
 	require.ErrorIs(t, err, cmd.persistErr)
-	_, _, err = c.ListCommands(ctx, fixtureID, nil)
+	_, _, err = c.ListCommands(ctx, fixtureID, sandbox.CommandPage{Limit: 50})
 	require.ErrorIs(t, err, cmd.persistErr)
 }
 
@@ -135,7 +136,7 @@ func TestCommandHistoryUnavailablePreventsLaunchAndPropagatesReadErrors(t *testi
 	require.Empty(t, c.commands)
 	_, err = c.GetCommand(t.Context(), fixtureID, "cmd")
 	require.ErrorContains(t, err, "no such table")
-	_, _, err = c.ListCommands(t.Context(), fixtureID, nil)
+	_, _, err = c.ListCommands(t.Context(), fixtureID, sandbox.CommandPage{Limit: 50})
 	require.ErrorContains(t, err, "no such table")
 }
 
@@ -176,7 +177,7 @@ func TestHandshakeFailsClosedOnReservedPIDOrBrokenInput(t *testing.T) {
 				require.ErrorContains(t, err, tc.message)
 				// Wait for the process waiter and completion write.
 				synctest.Wait()
-				history, _, err := c.ListCommands(t.Context(), fixtureID, nil)
+				history, _, err := c.ListCommands(t.Context(), fixtureID, sandbox.CommandPage{Limit: 50})
 				require.NoError(t, err)
 				require.Len(t, history, 1)
 				require.NotNil(t, history[0].FinishedAt)

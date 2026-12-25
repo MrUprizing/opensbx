@@ -2,19 +2,20 @@ package docker
 
 import (
 	"context"
-	"io"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
-	moby "github.com/moby/moby/client"
-	"github.com/stretchr/testify/require"
 	"opensbx/internal/database"
 	"opensbx/internal/runtimeio"
 	"opensbx/internal/sandbox"
 	"opensbx/internal/testsupport"
+
+	moby "github.com/moby/moby/client"
+	"github.com/stretchr/testify/require"
 )
 
 func TestBlockedExecSerializesRemoveButAllowsIndependentRenewal(t *testing.T) {
@@ -22,7 +23,7 @@ func TestBlockedExecSerializesRemoveButAllowsIndependentRenewal(t *testing.T) {
 	f.probeBlock = true
 	f.probeAttachEntered = make(chan struct{})
 	seedDockerLifecycleOwner(t, c, "container-1")
-	require.NoError(t, c.repo.CreateOwnership(database.Sandbox{ID: "container-2", Name: "second"}))
+	require.NoError(t, c.repo.CreateOwnership(fixtureOwner("public-2", "container-2", "second")))
 	defer c.cancelTimer("container-2")
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
@@ -87,7 +88,9 @@ func TestRecoveryDoesNotExpireRestartAgainstOldDeadline(t *testing.T) {
 	c, f := newDockerFixture(t)
 	old := time.Now().Add(-time.Hour)
 	next := time.Now().Add(time.Hour)
-	require.NoError(t, c.repo.CreateOwnership(database.Sandbox{ID: "container-1", RuntimeKind: "docker", ExpiresAt: &old}))
+	row := fixtureOwner("public", f.containerID, "demo")
+	row.ExpiresAt = &old
+	require.NoError(t, c.repo.CreateOwnership(row))
 	_, err := c.repo.BeginOperation("docker", "container-1", "restart", &next)
 	require.NoError(t, err)
 	require.NoError(t, c.Recover(t.Context()))
@@ -109,7 +112,8 @@ func renewalClient(t testing.TB, ids []string, inspect func(string)) *Client {
 		}
 		inspect(r.URL.Path)
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, `{"State":{"Running":true}}`)
+		id := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/v1.53/containers/"), "/json")
+		_, _ = fmt.Fprintf(w, `{"Id":%q,"Config":{"Labels":{%q:%q}},"State":{"Running":true}}`, id, ownerLabel, "attempt-"+id)
 	}))
 	t.Cleanup(server.Close)
 	cli, err := moby.New(moby.WithHost("tcp://"+server.Listener.Addr().String()), moby.WithScheme("http"), moby.WithAPIVersion("1.53"))
@@ -120,9 +124,9 @@ func renewalClient(t testing.TB, ids []string, inspect func(string)) *Client {
 	require.NoError(t, err)
 	pool.SetMaxOpenConns(1)
 	t.Cleanup(func() { _ = pool.Close() })
-	c := &Client{cli: cli, repo: database.NewRepository(db)}
+	c := &Client{cli: cli, repo: database.NewRepository(db).NativeView()}
 	for _, id := range ids {
-		require.NoError(t, c.repo.CreateOwnership(database.Sandbox{ID: id, Name: id}))
+		require.NoError(t, c.repo.CreateOwnership(fixtureOwner("public-"+id, id, id)))
 		t.Cleanup(func() { c.cancelTimer(id) })
 	}
 	return c

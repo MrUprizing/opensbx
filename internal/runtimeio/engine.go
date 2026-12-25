@@ -3,6 +3,7 @@ package runtimeio
 import (
 	"context"
 	"io"
+	"opensbx/internal/database"
 	"opensbx/internal/sandbox"
 )
 
@@ -10,6 +11,8 @@ import (
 type Engine interface {
 	Ping(context.Context) error
 	Create(context.Context, CreateSandboxRequest) (CreateSandboxResponse, error)
+	AdoptCreation(context.Context, database.Sandbox) error
+	CreationFailed(string)
 	// DiscardCreated owns native compensation and transactional metadata cleanup.
 	// Failed compensation must retain its durable operation for startup recovery.
 	DiscardCreated(context.Context, string) error
@@ -27,7 +30,7 @@ type Engine interface {
 	Stats(context.Context, string) (SandboxStats, error)
 	ExecCommand(context.Context, string, ExecCommandRequest) (CommandDetail, error)
 	GetCommand(context.Context, string, string) (CommandDetail, error)
-	ListCommands(context.Context, string, *sandbox.CommandPage) ([]CommandDetail, *sandbox.CommandCursor, error)
+	ListCommands(context.Context, string, sandbox.CommandPage) ([]CommandDetail, *sandbox.CommandCursor, error)
 	KillCommand(context.Context, string, string, int) (CommandDetail, error)
 	WaitCommand(context.Context, string, string) (CommandDetail, error)
 	StreamCommandLogs(context.Context, string, string) (io.ReadCloser, io.ReadCloser, error)
@@ -46,7 +49,6 @@ type NativeCache interface {
 type Backend interface {
 	Engine
 	NativeCache
-	SetCacheInvalidator(func(string))
 	Shutdown(context.Context)
 	Recover(context.Context) error
 }

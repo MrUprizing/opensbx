@@ -9,7 +9,6 @@ import (
 	"runtime"
 	"strings"
 
-	"opensbx/internal/clicompat"
 	"opensbx/internal/terminaltext"
 
 	v1 "github.com/google/go-containerregistry/pkg/v1"
@@ -102,27 +101,6 @@ func NewCommand(dataDir string) *cobra.Command {
 		return target.Help()
 	}})
 	return cmd
-}
-
-// CLI preserves the standalone Go entrypoint while delegating tree/parsing/help
-// entirely to Cobra. The binary mounts the same image subtree in its main tree.
-func CLI(ctx context.Context, args []string, dataDir string, out io.Writer) error {
-	root := &cobra.Command{Use: "opensbx", SilenceUsage: true, SilenceErrors: true}
-	root.AddCommand(NewCommand(dataDir))
-	output := &clicompat.Output{Writer: out}
-	root.SetOut(output)
-	root.SetErr(out)
-	root.SetUsageTemplate("Usage: {{.UseLine}}\n{{if .HasAvailableSubCommands}}\nCommands:\n{{range .Commands}}{{if .IsAvailableCommand}}  {{.Name}}\t{{.Short}}\n{{end}}{{end}}{{end}}{{if .HasAvailableInheritedFlags}}\nOptions:\n{{.InheritedFlags.FlagUsages}}{{end}}{{if .HasAvailableLocalFlags}}{{.LocalFlags.FlagUsages}}{{end}}")
-	call := append([]string{"image"}, args...)
-	normalized, err := clicompat.Args(root, call)
-	if err != nil {
-		return err
-	}
-	root.SetArgs(normalized)
-	if err := root.ExecuteContext(ctx); err != nil {
-		return err
-	}
-	return output.Err
 }
 
 func runImage(ctx context.Context, action string, args []string, o *imageOptions, out io.Writer) error {

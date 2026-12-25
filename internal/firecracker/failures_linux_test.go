@@ -10,11 +10,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stretchr/testify/require"
 	"opensbx/internal/database"
 	gp "opensbx/internal/guestprotocol"
 	"opensbx/internal/runtimeio"
 	"opensbx/internal/sandbox"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestCanceledOperationsDoNotReachGuestOrMutateState(t *testing.T) {
@@ -49,14 +50,14 @@ func TestCanceledOperationsDoNotReachGuestOrMutateState(t *testing.T) {
 	require.ErrorIs(t, err, context.Canceled)
 	_, err = c.GetCommand(ctx, id, "cmd")
 	require.ErrorIs(t, err, context.Canceled)
-	_, _, err = c.ListCommands(ctx, id, nil)
+	_, _, err = c.ListCommands(ctx, id, sandbox.CommandPage{Limit: 50})
 	require.ErrorIs(t, err, context.Canceled)
 	g, peer := guestPipe(t, t.Context())
 	_, err = c.registerCommand(ctx, g, id, p)
 	require.ErrorIs(t, err, context.Canceled)
 	_, err = gp.Read(peer)
 	require.ErrorIs(t, err, io.EOF)
-	rows, _, err := c.ListCommands(t.Context(), id, nil)
+	rows, _, err := c.ListCommands(t.Context(), id, sandbox.CommandPage{Limit: 50})
 	require.NoError(t, err)
 	require.Empty(t, rows)
 	d, err := c.Inspect(t.Context(), id)
@@ -88,9 +89,7 @@ func TestUnknownSandboxCannotAccessRuntime(t *testing.T) {
 func TestMetadataAndNativeIdentityGateAccess(t *testing.T) {
 	c, v := testClient(t)
 	ctx := t.Context()
-	created, err := c.Create(ctx, testRequest())
-	require.NoError(t, err)
-	id := created.ID
+	id := createTestSandbox(t, c, testRequest()).ID
 	row, err := c.owned(id)
 	require.NoError(t, err)
 	m, err := c.load(row)
@@ -157,14 +156,14 @@ func TestMetadataSyncFailurePreservesPreviousBoot(t *testing.T) {
 
 func TestWarmOwnershipRevalidationAndDiscard(t *testing.T) {
 	c, v := testClient(t)
-	ctx := sandbox.WithCreationID(t.Context(), "reserve")
+	ctx := t.Context()
 	req := testRequest()
+	req.PublicID = "reserve"
 	req.Ports, req.Warm, req.Ephemeral = nil, true, true
-	created, err := c.Create(ctx, req)
-	require.NoError(t, err)
-	id := created.ID
+	id := createTestSandbox(t, c, req).ID
 	limits := sandbox.ResourceLimits{}.WithDefaults()
-	action := runtimeio.WarmAction{ID: "reserve", Claim: true, TTL: time.Minute, Image: sandbox.WarmImage{Policy: req.Security, Resources: limits}, Resources: limits}
+	action := runtimeio.WarmAction{ID: "reserve", Claim: true, TTL: time.Minute, Resources: limits,
+		Image: sandbox.WarmImage{Root: req.ImageRoot, Manifest: "manifest", Policy: req.Security, Resources: limits}}
 	token := v.tokens[id]
 	v.tokens[id] = randomID()
 	require.ErrorContains(t, c.HandleWarm(ctx, id, action), "foreign VMM")
@@ -227,27 +226,29 @@ func blockWrites(t *testing.T, v *testMachine, event string) func() {
 
 func TestCreationFailuresReleaseOnlyTheirOwnAttempt(t *testing.T) {
 	c, v := testClient(t)
-	ctx := sandbox.WithCreationID(t.Context(), "fixed")
+	ctx := t.Context()
+	req := testRequest()
+	req.PublicID = "fixed"
 	instances := filepath.Join(c.dir, "instances")
 	require.NoError(t, os.Remove(instances))
-	_, err := c.Create(ctx, testRequest())
+	_, err := c.Create(ctx, req)
 	require.ErrorIs(t, err, os.ErrNotExist)
 	require.NoError(t, os.Mkdir(instances, 0700))
 	v.startError = errors.New("launch failed")
-	_, err = c.Create(ctx, testRequest())
+	_, err = c.Create(ctx, req)
 	require.ErrorIs(t, err, v.startError)
 	v.startError = nil
 	allow := blockWrites(t, v, "INSERT ON sandboxes")
-	_, err = c.Create(ctx, testRequest())
+	_, err = c.Create(ctx, req)
 	require.ErrorContains(t, err, "write blocked")
 	allow()
 	dirs, err := os.ReadDir(instances)
 	require.NoError(t, err)
 	require.Empty(t, dirs)
 	require.Empty(t, v.tokens)
-	created, err := c.Create(ctx, testRequest())
-	require.NoError(t, err)
-	_, err = c.Create(ctx, testRequest())
+	created := createTestSandbox(t, c, req)
+	req.Name = "another-name"
+	_, err = c.Create(ctx, req)
 	require.ErrorContains(t, err, "already has ownership")
 	require.Contains(t, v.tokens, created.ID)
 	require.NoError(t, c.repo.RequireIdle(kind, created.ID))
@@ -289,9 +290,7 @@ func TestRestartRollbackAtNativeBoundaries(t *testing.T) {
 		t.Run(stage, func(t *testing.T) {
 			c, v := testClient(t)
 			ctx := t.Context()
-			created, err := c.Create(ctx, testRequest())
-			require.NoError(t, err)
-			id := created.ID
+			id := createTestSandbox(t, c, testRequest()).ID
 			disk := c.disk(id)
 			injected := errors.New("host error")
 			switch stage {
@@ -306,7 +305,7 @@ func TestRestartRollbackAtNativeBoundaries(t *testing.T) {
 			case "configure":
 				v.bootError = injected
 			}
-			_, err = c.Restart(ctx, id)
+			_, err := c.Restart(ctx, id)
 			switch stage {
 			case "revoke":
 				require.ErrorContains(t, err, "private Firecracker disk")
@@ -335,11 +334,9 @@ func TestRestartRollbackAtNativeBoundaries(t *testing.T) {
 func TestOperationCommitFailuresRetainRecovery(t *testing.T) {
 	c, v := testClient(t)
 	ctx := t.Context()
-	created, err := c.Create(ctx, testRequest())
-	require.NoError(t, err)
-	id := created.ID
+	id := createTestSandbox(t, c, testRequest()).ID
 	allow := blockWrites(t, v, "DELETE ON operations")
-	_, err = c.Restart(ctx, id)
+	_, err := c.Restart(ctx, id)
 	require.ErrorContains(t, err, "write blocked")
 	op, err := c.repo.Pending(kind, id)
 	require.NoError(t, err)
@@ -374,9 +371,7 @@ func TestOperationCommitFailuresRetainRecovery(t *testing.T) {
 func TestReconcileRequiresCurrentIntentAndValidMetadata(t *testing.T) {
 	c, v := testClient(t)
 	ctx := t.Context()
-	created, err := c.Create(ctx, testRequest())
-	require.NoError(t, err)
-	id := created.ID
+	id := createTestSandbox(t, c, testRequest()).ID
 	row, err := c.owned(id)
 	require.NoError(t, err)
 	m, err := c.load(row)
@@ -405,27 +400,29 @@ func TestReconcileRequiresCurrentIntentAndValidMetadata(t *testing.T) {
 	require.NoError(t, c.repo.RequireIdle(kind, id))
 }
 
-func TestReconcileRejectsLegacyRowWithoutNativeBinding(t *testing.T) {
+func TestDatabaseRejectsLegacyRowWithoutNativeBinding(t *testing.T) {
 	c, v := testClient(t)
 	id, token := randomID(), randomID()
-	require.NoError(t, c.repo.Save(database.Sandbox{ID: id, AttemptToken: token}))
+	req := testRequest()
+	err := c.repo.CreateOwnership(database.Sandbox{ID: id, AttemptToken: token, RuntimeKind: kind,
+		Security: &req.Security, ImageRoot: req.ImageRoot, NativeImage: req.Image})
+	require.ErrorContains(t, err, "native_id")
 	v.tokens[id] = token
-	op, err := c.repo.BeginOperation(kind, id, "stop", nil)
-	require.NoError(t, err)
-	require.ErrorIs(t, c.reconcile(t.Context(), *op), sandbox.ErrNotFound)
+	_, err = c.repo.BeginOperation(kind, id, "stop", nil)
+	require.ErrorIs(t, err, sandbox.ErrNotFound)
+	require.ErrorIs(t, c.Stop(t.Context(), id), sandbox.ErrNotFound)
 	require.Equal(t, token, v.tokens[id])
 }
 
 func TestShutdownDrainsPendingWorkAndKeepsOtherRuntimes(t *testing.T) {
 	c, v := testClient(t)
 	ctx := t.Context()
-	require.NoError(t, c.repo.Save(database.Sandbox{ID: "foreign", RuntimeKind: "docker"}))
 	req := testRequest()
-	persistent, err := c.Create(ctx, req)
-	require.NoError(t, err)
+	require.NoError(t, c.repo.CreateOwnership(database.Sandbox{ID: "foreign", NativeID: randomID(), RuntimeKind: "docker",
+		Isolation: "default", AttemptToken: randomID(), Security: &req.Security, ImageRoot: req.ImageRoot, NativeImage: req.Image}))
+	persistent := createTestSandbox(t, c, testRequest())
 	req.Ephemeral = true
-	run, err := c.Create(ctx, req)
-	require.NoError(t, err)
+	run := createTestSandbox(t, c, req)
 	items, err := c.List(ctx)
 	require.NoError(t, err)
 	require.Len(t, items, 2)
@@ -447,7 +444,7 @@ func TestShutdownDrainsPendingWorkAndKeepsOtherRuntimes(t *testing.T) {
 	require.NoDirExists(t, c.path(run.ID))
 	require.FileExists(t, c.disk(persistent.ID))
 	require.NoError(t, c.repo.RequireIdle(kind, persistent.ID))
-	other, err := c.repo.FindByID("foreign")
+	other, err := c.repo.PublicView().FindByID("foreign")
 	require.NoError(t, err)
 	require.NotNil(t, other)
 }
@@ -455,8 +452,7 @@ func TestShutdownDrainsPendingWorkAndKeepsOtherRuntimes(t *testing.T) {
 func TestShutdownWithUnavailableHostAndStore(t *testing.T) {
 	c, v := testClient(t)
 	ctx := t.Context()
-	created, err := c.Create(ctx, testRequest())
-	require.NoError(t, err)
+	created := createTestSandbox(t, c, testRequest())
 	v.removeError = errors.New("host unavailable")
 	c.Shutdown(ctx)
 	op, err := c.repo.Pending(kind, created.ID)

@@ -5,19 +5,21 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"opensbx/internal/testsupport"
 	"strings"
 	"testing"
+
+	"opensbx/internal/applecontainer"
+	"opensbx/internal/database"
+	"opensbx/internal/runtimeio"
+	"opensbx/internal/service"
+	"opensbx/models"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/require"
-	"opensbx/internal/applecontainer"
-	"opensbx/internal/database"
-	"opensbx/internal/runtimeio"
-	"opensbx/internal/service"
-	"opensbx/models"
 )
 
 func TestMCPCommandListLimitSchema(t *testing.T) {
@@ -59,7 +61,7 @@ func TestCommandHistoryPagesAcrossRESTAndMCP(t *testing.T) {
 	t.Cleanup(func() { _ = pool.Close() })
 	repo := database.NewRepository(db)
 	const native = "opensbx-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-	require.NoError(t, repo.CreateOwnership(database.Sandbox{ID: "public", NativeID: native}))
+	require.NoError(t, repo.CreateOwnership(database.Sandbox{RuntimeKind: "container", AttemptToken: native, Security: testsupport.CompatiblePolicy(), ID: "public", NativeID: native}))
 	// Insert tied timestamps in reverse order, with a second sandbox interleaved.
 	for i := 53; i >= 0; i-- {
 		require.NoError(t, repo.SaveCommand(database.Command{
@@ -90,7 +92,7 @@ func TestCommandHistoryPagesAcrossRESTAndMCP(t *testing.T) {
 		return result
 	}
 
-	all := get("public", "", 200)
+	all := get("public", "?limit=200", 200)
 	require.Len(t, all.Commands, 54)
 	require.Empty(t, all.NextCursor)
 	for i, cmd := range all.Commands {
@@ -113,7 +115,10 @@ func TestCommandHistoryPagesAcrossRESTAndMCP(t *testing.T) {
 	last := get("public", "?limit=2&cursor="+middle.NextCursor, 200)
 	require.Equal(t, all.Commands[52:], last.Commands)
 	require.Empty(t, last.NextCursor)
-	require.Equal(t, all, get("public", "?limit=200", 200))
+	defaultPage := get("public", "", 200)
+	require.Equal(t, all.Commands[:50], defaultPage.Commands)
+	require.NotEmpty(t, defaultPage.NextCursor)
+	require.Equal(t, all.Commands[50:], get("public", "?cursor="+defaultPage.NextCursor, 200).Commands)
 
 	for _, q := range []string{"limit=0", "limit=-1", "limit=201", "limit=1.5", "limit=", "limit=2&limit=3",
 		"cursor=", "cursor=a&cursor=b", "cursor=%ZZ", "cursor=v1.bad", "cursor=v1." + strings.Repeat("x", 2048)} {

@@ -105,7 +105,7 @@ func TestFileOperationsUseLiteralGuestArgumentsAndPropagateFailures(t *testing.T
 		return nil
 	}
 	c, repo := testClient(t, r)
-	if err := repo.Save(database.Sandbox{ID: id, Name: id, Image: "node:24"}); err != nil {
+	if err := repo.Save(appleOwner(id)); err != nil {
 		t.Fatal(err)
 	}
 	if err := c.WriteFile(context.Background(), id, "-strange;$(touch nope)", ""); err != nil {
@@ -131,7 +131,7 @@ func TestLookupEnforcesRepositoryOwnershipAndExactCLIID(t *testing.T) {
 		return nil
 	}
 	c, repo := testClient(t, r)
-	if err := repo.Save(database.Sandbox{ID: id, Name: id}); err != nil {
+	if err := repo.Save(appleOwner(id)); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := c.Inspect(context.Background(), id); !errors.Is(err, sandbox.ErrNotFound) {

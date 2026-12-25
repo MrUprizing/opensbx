@@ -22,7 +22,7 @@ func (a *Adapter) ExportRootFS(ctx context.Context, id sandbox.SandboxID, dst io
 	if err != nil {
 		return sandbox.ResourceLimits{}, err
 	}
-	return exporter.ExportRootFS(ctx, row.RuntimeID(), dst)
+	return exporter.ExportRootFS(ctx, row.NativeID, dst)
 }
 
 // SnapshotOwner must run under the native lifecycle lock. A pending operation

@@ -8,12 +8,13 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/moby/moby/api/types/container"
-	"github.com/stretchr/testify/require"
-	"gorm.io/gorm"
 	"opensbx/internal/database"
 	"opensbx/internal/runtimeio"
 	"opensbx/internal/sandbox"
+
+	"github.com/moby/moby/api/types/container"
+	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 func TestDockerWorkingDirectoryLinks(t *testing.T) {
@@ -83,7 +84,7 @@ func TestDockerRejectsBadWorkingDirectoryBeforeProbeOrPayload(t *testing.T) {
 				require.NotContains(t, got.Error(), f.containerID)
 			}
 			require.Empty(t, f.execCreates)
-			history, err := c.repo.FindCommandsBySandbox(f.containerID)
+			history, _, err := c.repo.FindCommandPage(f.containerID, sandbox.CommandPage{Limit: 50})
 			require.NoError(t, err)
 			require.Empty(t, history)
 		})
@@ -98,7 +99,7 @@ func TestDockerCommandObservedAsSoonAsHistoryIsVisible(t *testing.T) {
 		if tx.Statement.Table != "commands" || tx.Error != nil {
 			return
 		}
-		rows, err := c.repo.FindCommandsBySandbox(f.containerID)
+		rows, _, err := c.repo.FindCommandPage(f.containerID, sandbox.CommandPage{Limit: 50})
 		require.NoError(t, err)
 		require.Len(t, rows, 1)
 		initial = rows[0]

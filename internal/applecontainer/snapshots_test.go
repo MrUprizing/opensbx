@@ -3,6 +3,7 @@ package applecontainer
 import (
 	"bytes"
 	"io"
+	"opensbx/internal/testsupport"
 	"strings"
 	"testing"
 
@@ -25,7 +26,7 @@ func TestSnapshotOnlyExportsStoppedOwnedFilesystem(t *testing.T) {
 			r := &scriptedRunner{t: t}
 			c, repo := testClient(t, r)
 			require.NoError(t, repo.CreateOwnership(database.Sandbox{
-				ID: "public", NativeID: id, RuntimeKind: "container", AttemptToken: id, Security: &sandbox.SecurityPolicy{},
+				ID: "public", NativeID: id, RuntimeKind: "container", AttemptToken: id, Security: testsupport.CompatiblePolicy(),
 			}))
 			r.run = func(args []string, _ io.Reader, out, _ io.Writer) error {
 				if args[0] == "list" {

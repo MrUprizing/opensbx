@@ -26,7 +26,7 @@ func (c *Client) Shutdown(ctx context.Context) {
 		return
 	}
 	for _, row := range rows {
-		if row.RuntimeKind != "" && row.RuntimeKind != "container" {
+		if row.RuntimeKind != "container" {
 			continue
 		}
 		if ctx.Err() != nil {

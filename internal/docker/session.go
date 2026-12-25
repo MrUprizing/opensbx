@@ -34,14 +34,14 @@ func (c *Client) attachSession(ctx context.Context, id string, opts moby.ExecCre
 		return "", empty, wrapNotFound(err)
 	}
 	native := info.Container
-	if row == nil || native.ID != id || row.AttemptToken != "" && (native.Config == nil || native.Config.Labels[ownerLabel] != row.AttemptToken) {
+	if row == nil {
 		return "", empty, sandbox.ErrNotFound
-	}
-	if native.State == nil || !native.State.Running || native.State.Paused {
-		return "", empty, sandbox.ErrNotRunning
 	}
 	if err := c.verifyOwnerSecurity(row, native); err != nil {
 		return "", empty, err
+	}
+	if native.State == nil || !native.State.Running || native.State.Paused {
+		return "", empty, sandbox.ErrNotRunning
 	}
 	if err := c.checkWorkingDir(ctx, id, opts.WorkingDir); err != nil {
 		return "", empty, err

@@ -1,59 +1,39 @@
 package database
 
 import (
+	"database/sql"
 	"errors"
+	"opensbx/internal/testsupport"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
 
-	"github.com/glebarez/sqlite"
+	"opensbx/internal/sandbox"
+
+	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
 
-func TestLegacySandboxRowsMigrateWithoutAdoptionOrMetadataLoss(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "legacy.db")
-	db, err := gorm.Open(sqlite.Open(path), &gorm.Config{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := db.Exec(`CREATE TABLE sandboxes (
-		id text PRIMARY KEY, native_id text, image_root text, image_manifest text,
-		native_image text, cache_version text, recovery_error text, name text,
-		image text, ports text, port text
-	)`).Error; err != nil {
-		t.Fatal(err)
-	}
-	if err := db.Exec(`INSERT INTO sandboxes (id, native_id, name, image, ports, port)
-		VALUES (?, '', ?, ?, ?, ?)`, "legacy-id", "legacy-name", "node:20", `{"3000/tcp":"32768"}`, "3000/tcp").Error; err != nil {
-		t.Fatal(err)
-	}
-	sqlDB, err := db.DB()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := sqlDB.Close(); err != nil {
-		t.Fatal(err)
-	}
-
-	migrated := New(path)
-	migratedSQL, err := migrated.DB()
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = migratedSQL.Close() })
-	row, err := NewRepository(migrated).FindByID("legacy-id")
-	if err != nil || row == nil {
-		t.Fatalf("legacy row after migration=%+v err=%v", row, err)
-	}
-	if row.ID != "legacy-id" || row.NativeID != "" || row.Name != "legacy-name" || row.Image != "node:20" || row.Ports["3000/tcp"] != "32768" {
-		t.Fatalf("migration changed legacy metadata: %+v", row)
-	}
-	if row.RuntimeKind != "" || row.AttemptToken != "" || row.ExpiresAt != nil || row.Security != nil {
-		t.Fatalf("migration implicitly adopted legacy ownership: %+v", row)
-	}
-	ops, err := NewRepository(migrated).Operations("docker")
-	if err != nil || len(ops) != 0 {
-		t.Fatalf("legacy migration created lifecycle intents: %+v err=%v", ops, err)
+func TestRejectIncompatibleSchemasWithoutModifyingState(t *testing.T) {
+	for _, setup := range []string{
+		"CREATE TABLE sandboxes (id text PRIMARY KEY); INSERT INTO sandboxes VALUES ('old')",
+		"PRAGMA user_version = 99",
+		"PRAGMA application_id = 42; PRAGMA user_version = 1",
+	} {
+		path := filepath.Join(t.TempDir(), "sandbox.db")
+		db, err := sql.Open("sqlite", path)
+		require.NoError(t, err)
+		_, err = db.Exec(setup)
+		require.NoError(t, err)
+		require.NoError(t, db.Close())
+		before, err := os.ReadFile(path)
+		require.NoError(t, err)
+		_, err = Open(path)
+		require.ErrorContains(t, err, "fresh --data-dir")
+		after, err := os.ReadFile(path)
+		require.NoError(t, err)
+		require.Equal(t, before, after)
 	}
 }
 
@@ -66,9 +46,9 @@ func TestSandboxDeadlineAndOperationSurviveSQLiteReopen(t *testing.T) {
 		t.Fatal(err)
 	}
 	repo := NewRepository(db)
-	if err := repo.CreateOwnership(Sandbox{
+	if err := repo.CreateOwnership(Sandbox{Isolation: "default", Security: testsupport.CompatiblePolicy(),
 		ID: "public-id", NativeID: "native-id", RuntimeKind: "docker", AttemptToken: "owner-token",
-		ExpiresAt: &deadline, Name: "durable", Image: "node:25",
+		ExpiresAt: &deadline, Name: "durable", ImageRoot: "node:25",
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -108,7 +88,7 @@ func TestDeleteOperationRollsBackHistoryOwnershipAndIntentTogether(t *testing.T)
 	}
 	t.Cleanup(func() { _ = sqlDB.Close() })
 	repo := NewRepository(db)
-	if err := repo.CreateOwnership(Sandbox{ID: "public-id", NativeID: "native-id", RuntimeKind: "docker", AttemptToken: "token"}); err != nil {
+	if err := repo.CreateOwnership(Sandbox{Isolation: "default", Security: testsupport.CompatiblePolicy(), ID: "public-id", NativeID: "native-id", RuntimeKind: "docker", AttemptToken: "token"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := repo.SaveCommand(Command{ID: "command-id", SandboxID: "public-id", Name: "echo"}); err != nil {
@@ -135,7 +115,7 @@ func TestDeleteOperationRollsBackHistoryOwnershipAndIntentTogether(t *testing.T)
 		if err != nil || (row != nil) != wantPresent {
 			t.Errorf("owner present=%t want=%t row=%+v err=%v", row != nil, wantPresent, row, err)
 		}
-		commands, err := repo.FindCommandsBySandbox("public-id")
+		commands, _, err := repo.FindCommandPage("public-id", sandbox.CommandPage{Limit: sandbox.DefaultCommandPageSize})
 		if err != nil || (len(commands) == 1) != wantPresent {
 			t.Errorf("history count=%d wantPresent=%t err=%v", len(commands), wantPresent, err)
 		}

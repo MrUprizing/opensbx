@@ -1,17 +1,15 @@
 package applecontainer
 
 import (
-	"context"
 	"errors"
 	"io"
 	"reflect"
 	"strings"
 	"testing"
 
-	"gorm.io/gorm"
 	"opensbx/internal/database"
-	"opensbx/internal/runtimeio"
-	"opensbx/internal/sandbox"
+
+	"gorm.io/gorm"
 )
 
 func TestCreateOwnershipFailureAndRollbackFailureAttemptRecoveryPersistence(t *testing.T) {
@@ -46,7 +44,7 @@ func TestCreateOwnershipFailureAndRollbackFailureAttemptRecoveryPersistence(t *t
 			}
 
 			const imageRef = "opensbx.invalid/cache@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
-			const publicID = sandbox.SandboxID("sbx-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+			const publicID = fixturePublicID
 			const imageRoot = "sha256:root-artifact"
 			nativeID := ""
 			rollbackErr := errors.New("native delete failed")
@@ -80,12 +78,13 @@ func TestCreateOwnershipFailureAndRollbackFailureAttemptRecoveryPersistence(t *t
 				return nil
 			}
 			client := New(repo, runner, nil)
-			ctx := sandbox.WithCreationImage(sandbox.WithCreationID(context.Background(), publicID), imageRoot)
-			_, err = client.Create(ctx, runtimeio.CreateSandboxRequest{Image: imageRef})
+			req := appleCreateRequest(imageRef)
+			req.PublicID, req.ImageRoot = publicID, imageRoot
+			_, err = client.Create(t.Context(), req)
 			if err == nil || !strings.Contains(err.Error(), "transient ownership insert failure") || !strings.Contains(err.Error(), "CLI execution failed") {
 				t.Fatalf("Create() did not preserve ownership and rollback errors: %v", err)
 			}
-			row, findErr := repo.FindByID(string(publicID))
+			row, findErr := repo.FindByID(publicID)
 			if tc.persistent {
 				if ownershipAttempts != 2 || !strings.Contains(err.Error(), "recovery record insert failure") {
 					t.Fatalf("persistent recovery write was not attempted/joined: writes=%d err=%v calls=%v", ownershipAttempts, err, runner.calls)
@@ -98,8 +97,8 @@ func TestCreateOwnershipFailureAndRollbackFailureAttemptRecoveryPersistence(t *t
 			if nativeID == "" || ownershipAttempts != 2 || findErr != nil || row == nil {
 				t.Fatalf("transient CreateOwnership + rollback failure did not attempt/persist recovery ownership: writes=%d nativeID=%q row=%+v lookupErr=%v createErr=%v calls=%v", ownershipAttempts, nativeID, row, findErr, err, runner.calls)
 			}
-			if row.ID != string(publicID) || row.NativeID != nativeID || row.Image != imageRoot {
-				t.Fatalf("recovery identity lost public/native/artifact identity: %+v", row)
+			if row.ID != publicID || row.NativeID != nativeID || row.AttemptToken != nativeID {
+				t.Fatalf("recovery identity lost public/native/attempt identity: %+v", row)
 			}
 			if row.ImageRoot != imageRoot || row.ImageManifest != "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" || row.NativeImage != imageRef {
 				t.Fatalf("recovery provenance is incomplete: %+v", row)

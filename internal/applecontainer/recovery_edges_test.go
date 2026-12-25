@@ -7,10 +7,11 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/stretchr/testify/require"
 	"opensbx/internal/database"
 	"opensbx/internal/runtimeio"
 	"opensbx/internal/sandbox"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestStartupAndLiveRecoveryRejectInvalidIntentsBeforeInventory(t *testing.T) {
@@ -76,7 +77,7 @@ func TestReconcileStartUsesObservedStateAndRetainsUnsettledIntent(t *testing.T) 
 			row := fixtureOwner()
 			steps := []cliStep{inventoryStep(tc.inventory)}
 			if tc.name == "isolation drift" {
-				row.Security = &sandbox.SecurityPolicy{ReadOnly: true}
+				row.Security.ReadOnly = true
 				steps = append(steps, cliStep{argv: "stop " + fixtureID, err: errors.New("unavailable")})
 			}
 			c, repo, _ := lifecycleFixture(t, expectCLI(t, steps...))
@@ -152,7 +153,7 @@ func TestFailedCreationWaitsForExplicitRecovery(t *testing.T) {
 	op := database.Operation{ID: "container:" + fixtureID, Kind: "create", PublicID: row.ID, PublicName: row.Name,
 		NativeID: fixtureID, Token: fixtureID, RuntimeKind: "container"}
 	require.NoError(t, repo.BeginCreate(op))
-	require.NoError(t, repo.CommitCreation(op, row, true))
+	require.NoError(t, repo.CommitCreation(op, row))
 	c.createAttempts.Store(fixtureID, op)
 	require.True(t, runtimeio.IsDeferredRecovery(c.reconcileResource(t.Context(), fixtureID)))
 	c.CreationFailed(fixtureID)

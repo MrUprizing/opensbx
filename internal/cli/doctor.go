@@ -26,24 +26,21 @@ func newDoctorCommand(streams streams) *cobra.Command {
 	}
 	cmd.Flags().String("runtime", "docker", "Expected runtime: "+runtimeChoices)
 	cmd.Flags().String("data-dir", config.DefaultDataDir(), "Local image catalog and server state")
-	cmd.Flags().String("legacy-db", "", "Explicit legacy execution database to inspect (Docker or Apple Container only)")
 	_ = cmd.RegisterFlagCompletionFunc("runtime", completeRuntime)
 	_ = cmd.MarkFlagDirname("data-dir")
-	_ = cmd.MarkFlagFilename("legacy-db")
 	cmd.RunE = func(cmd *cobra.Command, _ []string) error {
 		if quiet, _ := cmd.Flags().GetBool("quiet"); quiet {
 			return fmt.Errorf("--quiet is not supported for doctor")
 		}
 		runtimeName, _ := cmd.Flags().GetString("runtime")
 		dataDir, _ := cmd.Flags().GetString("data-dir")
-		legacyDB, _ := cmd.Flags().GetString("legacy-db")
 		addr, _ := cmd.Flags().GetString("addr")
 		asJSON, _ := cmd.Flags().GetBool("json")
 		version := "dev"
 		if info, ok := debug.ReadBuildInfo(); ok && info.Main.Version != "" {
 			version = info.Main.Version
 		}
-		report := doctor.Local(cmd.Context(), doctor.Options{Runtime: runtimeName, DataDir: dataDir, LegacyDB: legacyDB, Version: version})
+		report := doctor.Local(cmd.Context(), doctor.Options{Runtime: runtimeName, DataDir: dataDir, Version: version})
 		appendServerChecks(cmd.Context(), &report, addr, dataDir, runtimeName)
 		var err error
 		if asJSON {

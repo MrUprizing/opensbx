@@ -102,8 +102,8 @@ match. `sandbox_get` includes current tags. `sandbox_set_tags` takes `id` and
 - Start `command_list` with `{"id":"SANDBOX_ID","limit":50}`. To continue,
   pass `next_cursor` as `cursor` with the same `id` until `next_cursor` is
   absent. Results are ordered by start time and command ID, oldest first.
-  `limit` accepts 1–200; `cursor` alone uses 50. Omitting both returns the
-  entire history. `tools/list` declares both bounds in the input schema.
+  Every call returns at most 50 commands by default. `limit` accepts 1–200.
+  `tools/list` declares both bounds in the input schema.
   Out-of-range limits return JSON-RPC `-32602`; invalid cursors return
   the tool error `BAD_REQUEST`.
 - Tool failures set `isError: true` and return a JSON text block such as

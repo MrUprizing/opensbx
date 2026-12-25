@@ -41,7 +41,6 @@ func (c *Client) Start(ctx context.Context, id string) (runtimeio.RestartRespons
 	if err := c.checkOwnership(ctx, *op); err != nil {
 		return runtimeio.RestartResponse{}, err
 	}
-	defer c.invalidateCache(id)
 	if _, err := c.cli.ContainerStart(ctx, id, moby.ContainerStartOptions{}); err != nil {
 		return runtimeio.RestartResponse{}, wrapNotFound(err)
 	}
@@ -95,7 +94,6 @@ func (c *Client) stopLocked(ctx context.Context, id string) error {
 	if err := c.checkOwnership(ctx, *op); err != nil {
 		return err
 	}
-	defer c.invalidateCache(id)
 	info, err := c.cli.ContainerInspect(ctx, id, moby.ContainerInspectOptions{})
 	if err != nil {
 		if errdefs.IsNotFound(err) {
@@ -142,8 +140,6 @@ func (c *Client) Restart(ctx context.Context, id string) (runtimeio.RestartRespo
 	if err := c.checkOwnership(ctx, *op); err != nil {
 		return runtimeio.RestartResponse{}, err
 	}
-	defer c.invalidateCache(id)
-
 	if _, err := c.cli.ContainerRestart(ctx, id, moby.ContainerRestartOptions{}); err != nil {
 		return runtimeio.RestartResponse{}, wrapNotFound(err)
 	}
@@ -217,7 +213,6 @@ func (c *Client) removeLocked(ctx context.Context, id string) error {
 		return err
 	}
 	c.cancelTimer(id)
-	c.invalidateCache(id)
 
 	// Kill all running commands for this sandbox.
 	c.clearCommands(id)

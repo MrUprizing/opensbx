@@ -46,7 +46,7 @@ func TestAmbiguousStartAndRestartScheduleSameProcessRecovery(t *testing.T) {
 				t.Fatal(opErr)
 			} else if len(ops) == 1 && ops[0].Deadline != nil {
 				expected = *ops[0].Deadline
-			} else if row, rowErr := database.NewRepository(db).FindByID("container-1"); rowErr == nil && row != nil && row.ExpiresAt != nil {
+			} else if row, rowErr := dc.repo.FindByNativeID("container-1"); rowErr == nil && row != nil && row.ExpiresAt != nil {
 				expected = *row.ExpiresAt
 			}
 			if expected.IsZero() {
@@ -64,7 +64,7 @@ func TestAmbiguousStartAndRestartScheduleSameProcessRecovery(t *testing.T) {
 			if err != nil || len(ops) != 0 {
 				t.Fatalf("same-process worker did not reconcile the intent: ops=%+v err=%v", ops, err)
 			}
-			row, err := database.NewRepository(db).FindByID("container-1")
+			row, err := dc.repo.FindByNativeID("container-1")
 			if err != nil || row == nil || row.ExpiresAt == nil || !row.ExpiresAt.Equal(expected) {
 				t.Fatalf("same-process recovery changed deadline: row=%+v err=%v", row, err)
 			}

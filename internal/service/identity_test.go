@@ -16,17 +16,18 @@ import (
 	"testing"
 	"time"
 
+	"opensbx/internal/database"
+	"opensbx/internal/images"
+	"opensbx/internal/runtimeio"
+	"opensbx/internal/sandbox"
+	"opensbx/internal/testsupport"
+
 	"github.com/google/go-containerregistry/pkg/name"
 	"github.com/google/go-containerregistry/pkg/registry"
 	v1 "github.com/google/go-containerregistry/pkg/v1"
 	"github.com/google/go-containerregistry/pkg/v1/mutate"
 	"github.com/google/go-containerregistry/pkg/v1/random"
 	"github.com/google/go-containerregistry/pkg/v1/remote"
-	"opensbx/internal/database"
-	"opensbx/internal/images"
-	"opensbx/internal/runtimeio"
-	"opensbx/internal/sandbox"
-	"opensbx/internal/testsupport"
 )
 
 type cacheFake struct {
@@ -83,8 +84,7 @@ func (r *runtimeEngineFake) record(op, id string) {
 }
 func (r *runtimeEngineFake) Ping(context.Context) error { r.record("ping", ""); return nil }
 func (r *runtimeEngineFake) Create(ctx context.Context, req runtimeio.CreateSandboxRequest) (runtimeio.CreateSandboxResponse, error) {
-	publicID := sandbox.CreationID(ctx, r.nativeID)
-	root := sandbox.CreationImage(ctx, req.Image)
+	publicID := req.PublicID
 	r.createdPublicID = publicID
 	if r.createErr != nil {
 		r.record("create", req.Image)
@@ -95,7 +95,7 @@ func (r *runtimeEngineFake) Create(ctx context.Context, req runtimeio.CreateSand
 		if r.savedNativeID != "" {
 			nativeID = r.savedNativeID
 		}
-		row := database.Sandbox{ID: publicID, NativeID: nativeID, Name: "fixture", Image: root, ImageRoot: root, NativeImage: req.Image, Port: "3000/tcp", Ports: database.JSONMap{"3000/tcp": "39001"}}
+		row := database.Sandbox{RuntimeKind: "fake", AttemptToken: nativeID, ID: publicID, NativeID: nativeID, Name: "fixture", ImageRoot: req.ImageRoot, NativeImage: req.Image, Port: "3000/tcp", Ports: database.JSONMap{"3000/tcp": "39001"}, Security: &req.Security}
 		if err := r.repo.CreateOwnership(row); err != nil {
 			return runtimeio.CreateSandboxResponse{}, err
 		}
@@ -106,6 +106,10 @@ func (r *runtimeEngineFake) Create(ctx context.Context, req runtimeio.CreateSand
 		resultID = r.resultNativeID
 	}
 	return runtimeio.CreateSandboxResponse{ID: resultID, Name: "native-name", Ports: []string{"3000/tcp"}}, nil
+}
+func (r *runtimeEngineFake) CreationFailed(string) {}
+func (r *runtimeEngineFake) AdoptCreation(ctx context.Context, row database.Sandbox) error {
+	return r.repo.WithContext(ctx).UpdateProvenance(row, true)
 }
 func (r *runtimeEngineFake) DiscardCreated(_ context.Context, id string) error {
 	r.record("discard-created", id)
@@ -213,7 +217,7 @@ func (r *runtimeEngineFake) GetCommand(_ context.Context, id, cmd string) (runti
 	r.record("get-command", id)
 	return runtimeio.CommandDetail{ID: cmd, SandboxID: id}, nil
 }
-func (r *runtimeEngineFake) ListCommands(_ context.Context, id string, _ *sandbox.CommandPage) ([]runtimeio.CommandDetail, *sandbox.CommandCursor, error) {
+func (r *runtimeEngineFake) ListCommands(_ context.Context, id string, _ sandbox.CommandPage) ([]runtimeio.CommandDetail, *sandbox.CommandCursor, error) {
 	r.record("list-commands", id)
 	return []runtimeio.CommandDetail{{ID: "cmd-1", SandboxID: id}}, nil, nil
 }
@@ -379,7 +383,7 @@ func TestCreateSeparatesPublicAndNativeIdentityAndTranslatesRuntimeOperations(t 
 			return err
 		},
 		func() error {
-			got, _, err := app.ListCommands(ctx, created.ID, nil)
+			got, _, err := app.ListCommands(ctx, created.ID, sandbox.CommandPage{Limit: 50})
 			if err == nil && (len(got) != 1 || got[0].SandboxID != created.ID) {
 				t.Errorf("ListCommands leaked native ID: %+v", got)
 			}
@@ -419,7 +423,7 @@ func TestCreateSeparatesPublicAndNativeIdentityAndTranslatesRuntimeOperations(t 
 			t.Fatal(err)
 		}
 	}
-	commands, err := repo.FindCommandsBySandbox(string(created.ID))
+	commands, _, err := repo.FindCommandPage(string(created.ID), sandbox.CommandPage{Limit: sandbox.DefaultCommandPageSize})
 	if err != nil || len(commands) == 0 {
 		t.Fatalf("public command history=%+v err=%v", commands, err)
 	}
@@ -428,7 +432,7 @@ func TestCreateSeparatesPublicAndNativeIdentityAndTranslatesRuntimeOperations(t 
 			t.Errorf("public history leaked native ID: %+v", command)
 		}
 	}
-	nativeCommands, err := repo.NativeView().FindCommandsBySandbox(runtime.nativeID)
+	nativeCommands, _, err := repo.NativeView().FindCommandPage(runtime.nativeID, sandbox.CommandPage{Limit: sandbox.DefaultCommandPageSize})
 	if err != nil || len(nativeCommands) == 0 || nativeCommands[0].SandboxID != runtime.nativeID {
 		t.Fatalf("adapter command view=%+v err=%v", nativeCommands, err)
 	}
@@ -953,28 +957,6 @@ func TestCreateForPreparedImageDoesNotWaitForConcurrentRegistryPull(t *testing.T
 	pullDone <- nil
 }
 
-func TestLegacySandboxIDRemainsPublicAndServesAsNativeFallback(t *testing.T) {
-	app, runtime, _, repo, _, _, _ := openPreparedService(t, sandbox.Capabilities{Runtime: "fake", Version: "1"})
-	const legacyID = "legacy-native-container-42"
-	if err := repo.Save(database.Sandbox{ID: legacyID, Name: "legacy"}); err != nil {
-		t.Fatal(err)
-	}
-	detail, err := app.Inspect(context.Background(), sandbox.SandboxID(legacyID))
-	if err != nil || detail.ID != legacyID {
-		t.Fatalf("legacy inspect=%+v err=%v", detail, err)
-	}
-	if _, err := app.Start(context.Background(), sandbox.SandboxID(legacyID)); err != nil {
-		t.Fatal(err)
-	}
-	if len(runtime.calls) != 2 || runtime.calls[0].id != legacyID || runtime.calls[1].id != legacyID {
-		t.Fatalf("legacy public ID was not passed as native fallback: %+v", runtime.calls)
-	}
-	stored, err := repo.FindByID(legacyID)
-	if err != nil || stored == nil || stored.ID != legacyID || stored.NativeID != "" {
-		t.Fatalf("legacy primary key/identity changed: row=%+v err=%v", stored, err)
-	}
-}
-
 func TestEveryRuntimeOperationRejectsUnknownPublicIDBeforeBackendMutation(t *testing.T) {
 	app, runtime, _, _, _, _, _ := openPreparedService(t, sandbox.Capabilities{Runtime: "fake", Version: "1", Pause: true})
 	ctx := context.Background()
@@ -996,7 +978,10 @@ func TestEveryRuntimeOperationRejectsUnknownPublicIDBeforeBackendMutation(t *tes
 			return err
 		}},
 		{"get command", func() error { _, err := app.GetCommand(ctx, sandbox.SandboxID("native-alias"), "cmd"); return err }},
-		{"list commands", func() error { _, _, err := app.ListCommands(ctx, sandbox.SandboxID("native-alias"), nil); return err }},
+		{"list commands", func() error {
+			_, _, err := app.ListCommands(ctx, sandbox.SandboxID("native-alias"), sandbox.CommandPage{Limit: 50})
+			return err
+		}},
 		{"kill", func() error { _, err := app.KillCommand(ctx, sandbox.SandboxID("native-alias"), "cmd", 9); return err }},
 		{"wait", func() error { _, err := app.WaitCommand(ctx, sandbox.SandboxID("native-alias"), "cmd"); return err }},
 		{"logs", func() error { _, err := app.GetCommandLogs(ctx, sandbox.SandboxID("native-alias"), "cmd"); return err }},
@@ -1028,12 +1013,12 @@ func TestRouteRejectsMissingStoppedAndNonTCPSandboxes(t *testing.T) {
 	}{
 		{name: "missing public ownership", prepare: func(*database.Repository, *runtimeEngineFake) {}},
 		{name: "stopped", prepare: func(repo *database.Repository, runtime *runtimeEngineFake) {
-			_ = repo.Save(database.Sandbox{ID: "sbx-owned", NativeID: runtime.nativeID, Name: "fixture"})
+			_ = repo.Save(database.Sandbox{RuntimeKind: "fake", AttemptToken: runtime.nativeID, Security: testsupport.CompatiblePolicy(), ID: "sbx-owned", NativeID: runtime.nativeID, Name: "fixture"})
 			stopped := false
 			runtime.running = &stopped
 		}},
 		{name: "UDP main port", prepare: func(repo *database.Repository, runtime *runtimeEngineFake) {
-			_ = repo.Save(database.Sandbox{ID: "sbx-owned", NativeID: runtime.nativeID, Name: "fixture"})
+			_ = repo.Save(database.Sandbox{RuntimeKind: "fake", AttemptToken: runtime.nativeID, Security: testsupport.CompatiblePolicy(), ID: "sbx-owned", NativeID: runtime.nativeID, Name: "fixture"})
 			runtime.routeValue = &runtimeio.RoutingState{Running: true, Network: runtimeio.SandboxNetwork{MainPort: "53/udp", PortsMap: map[string]string{"53/udp": "39001"}}}
 		}},
 	} {
@@ -1077,15 +1062,15 @@ func TestRoutePropagatesRuntimeErrorsAndRejectsInvalidNetworkData(t *testing.T) 
 		prepare   func(*database.Repository, *runtimeEngineFake)
 	}{
 		{name: "inspect error", prepare: func(repo *database.Repository, r *runtimeEngineFake) {
-			_ = repo.Save(database.Sandbox{ID: "sbx-owned", NativeID: r.nativeID, Name: "fixture"})
+			_ = repo.Save(database.Sandbox{RuntimeKind: "fake", AttemptToken: r.nativeID, Security: testsupport.CompatiblePolicy(), ID: "sbx-owned", NativeID: r.nativeID, Name: "fixture"})
 			r.routingErr = errors.New("inspect unavailable")
 		}},
 		{name: "network error", prepare: func(repo *database.Repository, r *runtimeEngineFake) {
-			_ = repo.Save(database.Sandbox{ID: "sbx-owned", NativeID: r.nativeID, Name: "fixture"})
+			_ = repo.Save(database.Sandbox{RuntimeKind: "fake", AttemptToken: r.nativeID, Security: testsupport.CompatiblePolicy(), ID: "sbx-owned", NativeID: r.nativeID, Name: "fixture"})
 			r.routingErr = errors.New("network unavailable")
 		}},
 		{name: "missing published main port", wantEmpty: true, prepare: func(repo *database.Repository, r *runtimeEngineFake) {
-			_ = repo.Save(database.Sandbox{ID: "sbx-owned", NativeID: r.nativeID, Name: "fixture"})
+			_ = repo.Save(database.Sandbox{RuntimeKind: "fake", AttemptToken: r.nativeID, Security: testsupport.CompatiblePolicy(), ID: "sbx-owned", NativeID: r.nativeID, Name: "fixture"})
 			r.routeValue = &runtimeio.RoutingState{Running: true, Network: runtimeio.SandboxNetwork{MainPort: "3000/tcp", PortsMap: map[string]string{}}}
 		}},
 	} {
@@ -1108,7 +1093,7 @@ func TestRoutePropagatesRuntimeErrorsAndRejectsInvalidNetworkData(t *testing.T) 
 
 func TestRouteUsesOneCoherentBackendSnapshotAndDoesNotCachePublishedPorts(t *testing.T) {
 	app, runtime, _, repo, _, _, _ := openPreparedService(t, sandbox.Capabilities{Runtime: "fixture", Version: "1"})
-	if err := repo.Save(database.Sandbox{ID: "sbx-route", NativeID: runtime.nativeID, Name: "fixture"}); err != nil {
+	if err := repo.Save(database.Sandbox{RuntimeKind: app.caps.Runtime, AttemptToken: runtime.nativeID, Security: testsupport.CompatiblePolicy(), ID: "sbx-route", NativeID: runtime.nativeID, Name: "fixture"}); err != nil {
 		t.Fatal(err)
 	}
 	runtime.routeValue = &runtimeio.RoutingState{Running: true, Network: runtimeio.SandboxNetwork{MainPort: "3000/tcp", PortsMap: map[string]string{"3000/tcp": "39001"}}}
@@ -1134,7 +1119,7 @@ func TestRouteUsesOneCoherentBackendSnapshotAndDoesNotCachePublishedPorts(t *tes
 
 func TestConcurrentRouteLookupsCoalesceInflightSnapshotWithoutCachingResult(t *testing.T) {
 	app, engine, _, repo, _, _, _ := openPreparedService(t, sandbox.Capabilities{Runtime: "fixture", Version: "1"})
-	if err := repo.Save(database.Sandbox{ID: "sbx-route", NativeID: engine.nativeID, Name: "fixture"}); err != nil {
+	if err := repo.Save(database.Sandbox{RuntimeKind: app.caps.Runtime, AttemptToken: engine.nativeID, Security: testsupport.CompatiblePolicy(), ID: "sbx-route", NativeID: engine.nativeID, Name: "fixture"}); err != nil {
 		t.Fatal(err)
 	}
 	block, entered := make(chan struct{}), make(chan struct{})
@@ -1197,7 +1182,7 @@ func TestConcurrentRouteLookupsCoalesceInflightSnapshotWithoutCachingResult(t *t
 
 func TestRouteCancellationStopsOnlyTheWaitingCaller(t *testing.T) {
 	app, runtime, _, repo, _, _, _ := openPreparedService(t, sandbox.Capabilities{Runtime: "fixture", Version: "1"})
-	if err := repo.Save(database.Sandbox{ID: "sbx-cancel-route", NativeID: runtime.nativeID, Name: "fixture"}); err != nil {
+	if err := repo.Save(database.Sandbox{RuntimeKind: app.caps.Runtime, AttemptToken: runtime.nativeID, Security: testsupport.CompatiblePolicy(), ID: "sbx-cancel-route", NativeID: runtime.nativeID, Name: "fixture"}); err != nil {
 		t.Fatal(err)
 	}
 	block, entered := make(chan struct{}), make(chan struct{})
@@ -1255,7 +1240,7 @@ func TestServicePropagatesRepositoryReadFailures(t *testing.T) {
 
 func TestPauseResumeUnsupportedCapabilitiesDoNotReachRuntime(t *testing.T) {
 	app, runtime, _, repo, _, _, _ := openPreparedService(t, sandbox.Capabilities{Runtime: "fake", Version: "1", Pause: false})
-	if err := repo.Save(database.Sandbox{ID: "sbx-pause", NativeID: runtime.nativeID, Name: "fixture"}); err != nil {
+	if err := repo.Save(database.Sandbox{RuntimeKind: "fake", AttemptToken: runtime.nativeID, Security: testsupport.CompatiblePolicy(), ID: "sbx-pause", NativeID: runtime.nativeID, Name: "fixture"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := app.Pause(context.Background(), sandbox.SandboxID("sbx-pause")); !errors.Is(err, sandbox.ErrUnsupported) {
@@ -1282,7 +1267,7 @@ func TestListAndInspectRejectMissingRuntimeOwnershipAndPropagateRuntimeFailures(
 		t.Fatalf("List() error=%v want runtime error", err)
 	}
 	runtime.listErr = nil
-	if err := repo.Save(database.Sandbox{ID: "sbx-owned", NativeID: runtime.nativeID, Name: "fixture"}); err != nil {
+	if err := repo.Save(database.Sandbox{RuntimeKind: "fake", AttemptToken: runtime.nativeID, Security: testsupport.CompatiblePolicy(), ID: "sbx-owned", NativeID: runtime.nativeID, Name: "fixture"}); err != nil {
 		t.Fatal(err)
 	}
 	inspectErr := errors.New("runtime inspect failure")

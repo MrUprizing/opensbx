@@ -23,6 +23,9 @@ func matchesLimits(h *container.HostConfig, limits sandbox.DockerLimits) bool {
 // Applies optional resource limits and schedules auto-stop with a default TTL of 15 minutes.
 // Returns ErrImageNotFound if the image does not exist locally.
 func (c *Client) Create(ctx context.Context, req runtimeio.CreateSandboxRequest) (response runtimeio.CreateSandboxResponse, createErr error) {
+	if err := req.ValidateIdentity(); err != nil {
+		return response, err
+	}
 	leave, err := c.lifecycle.BeginCreate(ctx)
 	if err != nil {
 		return response, err
@@ -75,7 +78,7 @@ func (c *Client) Create(ctx context.Context, req runtimeio.CreateSandboxRequest)
 	nativeName := "opensbx-" + token
 	cfg.Labels = map[string]string{ownerLabel: token}
 	deadline := time.Now().Add(req.TTL())
-	op := database.Operation{ID: "docker:" + token, RuntimeKind: "docker", PublicID: sandbox.CreationID(ctx, ""), NativeName: nativeName, Token: token, Kind: "create", Deadline: &deadline}
+	op := database.Operation{ID: "docker:" + token, RuntimeKind: "docker", PublicID: req.PublicID, NativeName: nativeName, Token: token, Kind: "create", Deadline: &deadline}
 	// The intent reserves the public name until adoption or confirmed cleanup.
 	// Only generated names may be retried on collision.
 	repo := c.repo.WithContext(ctx)
@@ -117,7 +120,7 @@ func (c *Client) Create(ctx context.Context, req runtimeio.CreateSandboxRequest)
 		defer cancel()
 		if _, err := c.cli.ContainerRemove(cleanupCtx, result.ID, moby.ContainerRemoveOptions{Force: true}); err != nil && !errdefs.IsNotFound(err) {
 			// Retain ownership if a newly created resource could not be rolled back.
-			saveErr := c.repo.CreateOwnership(database.Sandbox{Warm: req.Warm, Ephemeral: req.Warm, ID: sandbox.CreationID(ctx, result.ID), NativeID: result.ID, Name: name, Image: sandbox.CreationImage(ctx, req.Image), Port: mainPort, RuntimeKind: "docker", Isolation: isolation, AttemptToken: token, ExpiresAt: &deadline, Security: &req.Security})
+			saveErr := c.repo.CreateOwnership(database.Sandbox{Warm: req.Warm, Ephemeral: req.Warm, ID: op.PublicID, NativeID: result.ID, Name: name, ImageRoot: req.ImageRoot, Port: mainPort, RuntimeKind: "docker", Isolation: isolation, AttemptToken: token, ExpiresAt: &deadline, Security: &req.Security})
 			createErr = errors.Join(createErr, fmt.Errorf("rollback sandbox %s: %w", result.ID, err), saveErr)
 		} else {
 			createErr = errors.Join(createErr, c.repo.DeleteOperation(op))
@@ -173,20 +176,18 @@ func (c *Client) Create(ctx context.Context, req runtimeio.CreateSandboxRequest)
 		Warm: req.Warm, Ephemeral: req.Ephemeral, ImageRef: req.ImageRef,
 		Security:    &req.Security,
 		Isolation:   isolation,
-		ID:          sandbox.CreationID(ctx, result.ID),
+		ID:          op.PublicID,
 		NativeID:    result.ID,
 		Name:        name,
 		Tags:        req.Tags,
-		Image:       sandbox.CreationImage(ctx, req.Image),
+		ImageRoot:   req.ImageRoot,
 		Ports:       database.JSONMap(assignedPorts),
 		Port:        mainPort,
 		RuntimeKind: "docker", AttemptToken: token, ExpiresAt: &deadline,
-	}, runtimeio.AwaitAdoption(ctx)); err != nil {
+	}); err != nil {
 		return runtimeio.CreateSandboxResponse{}, err
 	}
-	if runtimeio.AwaitAdoption(ctx) {
-		c.createAttempts.Store(result.ID, op)
-	}
+	c.createAttempts.Store(result.ID, op)
 	committed = true
 	c.scheduleDeadline(result.ID, deadline, time.Until(deadline))
 

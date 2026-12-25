@@ -3,6 +3,7 @@ package database
 import (
 	"context"
 	"fmt"
+	"opensbx/internal/testsupport"
 	"sync"
 	"testing"
 	"time"
@@ -16,16 +17,15 @@ import (
 func TestListTaggedPinsInventoryAndReturnsAllTagsOfExactMatches(t *testing.T) {
 	r := executionRepo(t, ":memory:")
 	const value = `a = b, c' OR 1=1 --`
-	want := Sandbox{ID: "public", NativeID: "native", RuntimeKind: "docker", Tags: map[string]string{"env": value, "empty": "", "extra": "yes"}}
+	want := Sandbox{AttemptToken: "native", Isolation: "default", Security: testsupport.CompatiblePolicy(), ID: "public", NativeID: "native", RuntimeKind: "docker", Tags: map[string]string{"env": value, "empty": "", "extra": "yes"}}
 	for _, row := range []Sandbox{
 		want,
-		{ID: "missing-key", RuntimeKind: "docker", Tags: map[string]string{"env": value}},
-		{ID: "different-case", RuntimeKind: "docker", Tags: map[string]string{"ENV": value, "empty": ""}},
-		{ID: "wrong-value", RuntimeKind: "docker", Tags: map[string]string{"env": "dev", "empty": ""}},
-		{ID: "untagged", RuntimeKind: "docker"},
-		{ID: "legacy"},
-		{ID: "hidden", RuntimeKind: "docker", Tags: want.Tags, Warm: true},
-		{ID: "foreign", RuntimeKind: "container", Tags: want.Tags},
+		{NativeID: "missing-key", AttemptToken: "missing-key", Isolation: "default", Security: testsupport.CompatiblePolicy(), ID: "missing-key", RuntimeKind: "docker", Tags: map[string]string{"env": value}},
+		{NativeID: "different-case", AttemptToken: "different-case", Isolation: "default", Security: testsupport.CompatiblePolicy(), ID: "different-case", RuntimeKind: "docker", Tags: map[string]string{"ENV": value, "empty": ""}},
+		{NativeID: "wrong-value", AttemptToken: "wrong-value", Isolation: "default", Security: testsupport.CompatiblePolicy(), ID: "wrong-value", RuntimeKind: "docker", Tags: map[string]string{"env": "dev", "empty": ""}},
+		{NativeID: "untagged", AttemptToken: "untagged", Isolation: "default", Security: testsupport.CompatiblePolicy(), ID: "untagged", RuntimeKind: "docker"},
+		{NativeID: "hidden", AttemptToken: "hidden", Isolation: "default", Security: testsupport.CompatiblePolicy(), ID: "hidden", RuntimeKind: "docker", Tags: want.Tags, Warm: true},
+		{NativeID: "foreign", AttemptToken: "foreign", Security: testsupport.CompatiblePolicy(), ID: "foreign", RuntimeKind: "container", Tags: want.Tags},
 	} {
 		require.NoError(t, r.CreateOwnership(row))
 	}
@@ -49,9 +49,10 @@ func TestListTaggedPinsInventoryAndReturnsAllTagsOfExactMatches(t *testing.T) {
 	for _, filters := range []map[string]string{nil, {}} {
 		_, all, err := r.ListTagged(t.Context(), "docker", filters)
 		require.NoError(t, err)
-		require.Len(t, all, 5)
-		require.Contains(t, all, Sandbox{ID: "legacy"})
-		require.Contains(t, all, Sandbox{ID: want.ID, NativeID: want.NativeID, RuntimeKind: "docker", Tags: map[string]string{"new": "value"}})
+		require.Len(t, all, 4)
+		updated := want
+		updated.Tags = map[string]string{"new": "value"}
+		require.Contains(t, all, updated)
 	}
 	_, rows, err = r.ListTagged(t.Context(), "docker", map[string]string{"extra": "yes"})
 	require.NoError(t, err)
@@ -67,8 +68,8 @@ func TestListTaggedPinsInventoryAndReturnsAllTagsOfExactMatches(t *testing.T) {
 func TestTagsCheckOwnerAndPendingWork(t *testing.T) {
 	r := executionRepo(t, ":memory:")
 	for _, row := range []Sandbox{
-		{ID: "warm", Warm: true}, {ID: "run", Ephemeral: true}, {ID: "failed", RecoveryError: "rollback failed"},
-		{ID: "unbound", AttemptToken: "token"}, {ID: "present", NativeID: "native"},
+		{NativeID: "warm", RuntimeKind: "docker", AttemptToken: "warm", Isolation: "default", Security: testsupport.CompatiblePolicy(), ID: "warm", Warm: true}, {NativeID: "run", RuntimeKind: "docker", AttemptToken: "run", Isolation: "default", Security: testsupport.CompatiblePolicy(), ID: "run", Ephemeral: true}, {NativeID: "failed", RuntimeKind: "docker", AttemptToken: "failed", Isolation: "default", Security: testsupport.CompatiblePolicy(), ID: "failed", RecoveryError: "rollback failed"},
+		{NativeID: "unbound", RuntimeKind: "docker", Isolation: "default", Security: testsupport.CompatiblePolicy(), ID: "unbound", AttemptToken: "token"}, {RuntimeKind: "docker", AttemptToken: "native", Isolation: "default", Security: testsupport.CompatiblePolicy(), ID: "present", NativeID: "native"},
 	} {
 		row.Name, row.RuntimeKind = row.ID, "docker"
 		require.NoError(t, r.CreateOwnership(row))
@@ -92,19 +93,19 @@ func TestTagWritesAndWarmClaimsRollbackWithOwnership(t *testing.T) {
 	r := executionRepo(t, ":memory:")
 	now := time.Now().UTC()
 	expires, deadline := now.Add(time.Hour), now.Add(time.Minute)
-	warm := Sandbox{ID: "reserve", NativeID: "private", Name: "reserve", AttemptToken: "warm", RuntimeKind: "docker",
+	warm := Sandbox{Isolation: "default", Security: testsupport.CompatiblePolicy(), ID: "reserve", NativeID: "private", Name: "reserve", AttemptToken: "warm", RuntimeKind: "docker",
 		Warm: true, Ephemeral: true, ExpiresAt: &expires, Tags: map[string]string{"old": "value"}}
 	require.NoError(t, r.CreateOwnership(warm))
 	user := warm
 	user.Name, user.Tags = "web", map[string]string{"env": "prod"}
 	op := namedAttempt("create", user.Name)
 	op.NativeID, op.PublicID = "native", "public"
-	row := Sandbox{ID: op.PublicID, NativeID: op.NativeID, Name: user.Name, AttemptToken: op.Token, RuntimeKind: op.RuntimeKind, Tags: user.Tags}
+	row := Sandbox{Isolation: "default", Security: testsupport.CompatiblePolicy(), ID: op.PublicID, NativeID: op.NativeID, Name: user.Name, AttemptToken: op.Token, RuntimeKind: op.RuntimeKind, Tags: user.Tags}
 	require.NoError(t, r.BeginCreate(op))
 	require.ErrorIs(t, r.ClaimWarm(user, false, now, deadline), sandbox.ErrConflict)
 	require.NoError(t, r.db.Exec(`CREATE TRIGGER fail_tags BEFORE INSERT ON sandbox_tags
 		BEGIN SELECT RAISE(ABORT,'tag write failed'); END`).Error)
-	require.ErrorContains(t, r.CommitCreation(op, row, false), "tag write failed")
+	require.ErrorContains(t, r.CommitCreation(op, row), "tag write failed")
 	missing, err := r.FindByID(row.ID)
 	require.NoError(t, err)
 	require.Nil(t, missing)
@@ -140,9 +141,9 @@ func TestTagWritesAndWarmClaimsRollbackWithOwnership(t *testing.T) {
 
 func TestTagReplacementAndDeletionByPublicKey(t *testing.T) {
 	r := executionRepo(t, ":memory:")
-	row := Sandbox{ID: "public", NativeID: "native", RuntimeKind: "docker", Tags: map[string]string{"one": "1", "two": "2"}}
+	row := Sandbox{AttemptToken: "native", Isolation: "default", Security: testsupport.CompatiblePolicy(), ID: "public", NativeID: "native", RuntimeKind: "docker", Tags: map[string]string{"one": "1", "two": "2"}}
 	require.NoError(t, r.Save(row))
-	require.NoError(t, r.CreateOwnership(Sandbox{ID: "native", NativeID: "other", RuntimeKind: "docker", Tags: row.Tags}))
+	require.NoError(t, r.CreateOwnership(Sandbox{AttemptToken: "other", Isolation: "default", Security: testsupport.CompatiblePolicy(), ID: "native", NativeID: "other", RuntimeKind: "docker", Tags: row.Tags}))
 	require.NoError(t, r.db.Exec(`CREATE TRIGGER fail_replace BEFORE INSERT ON sandbox_tags
 		BEGIN SELECT RAISE(ABORT, 'no replace'); END`).Error)
 	next := map[string]string{"two": "changed"}
@@ -166,7 +167,7 @@ func TestTagReplacementAndDeletionByPublicKey(t *testing.T) {
 
 func TestConcurrentTagReadersNeverSeePartialReplacements(t *testing.T) {
 	r := executionRepo(t, ":memory:")
-	row := Sandbox{ID: "id", RuntimeKind: "docker", Tags: map[string]string{"key": "initial", "value": "initial"}}
+	row := Sandbox{NativeID: "id", AttemptToken: "id", Isolation: "default", Security: testsupport.CompatiblePolicy(), ID: "id", RuntimeKind: "docker", Tags: map[string]string{"key": "initial", "value": "initial"}}
 	require.NoError(t, r.CreateOwnership(row))
 	var wg sync.WaitGroup
 	for i := range 8 {
@@ -192,7 +193,7 @@ func TestUnreadableMetadataNeverLooksLikeAnIdleOrUntaggedOwner(t *testing.T) {
 	for _, table := range []string{"sandbox_tags", "operations", "sandboxes"} {
 		t.Run(table, func(t *testing.T) {
 			r := executionRepo(t, ":memory:")
-			row := Sandbox{ID: "public", Name: "web", RuntimeKind: "docker", Tags: map[string]string{"env": "prod"}}
+			row := Sandbox{NativeID: "public", AttemptToken: "public", Isolation: "default", Security: testsupport.CompatiblePolicy(), ID: "public", Name: "web", RuntimeKind: "docker", Tags: map[string]string{"env": "prod"}}
 			require.NoError(t, r.CreateOwnership(row))
 			require.NoError(t, r.db.Exec("DROP TABLE "+table).Error)
 			owner, err := r.NamedOwner("docker", row.Name)

@@ -14,7 +14,7 @@ import (
 	"opensbx/internal/sandbox"
 )
 
-func TestLifecycleTransitionsInvalidateCacheAndNeverRecreateOnRestart(t *testing.T) {
+func TestLifecycleTransitionsNeverRecreateOnRestart(t *testing.T) {
 	id := "opensbx-eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
 	var mu sync.Mutex
 	state := "stopped"
@@ -40,11 +40,11 @@ func TestLifecycleTransitionsInvalidateCacheAndNeverRecreateOnRestart(t *testing
 		return nil
 	}
 	c, repo := testClient(t, r)
-	if err := repo.Save(database.Sandbox{ID: id, Name: id, Image: "node:24", Port: "3000/tcp", Ports: database.JSONMap{"3000/tcp": "23456"}}); err != nil {
+	owner := appleOwner(id)
+	owner.Port, owner.Ports = "3000/tcp", database.JSONMap{"3000/tcp": "23456"}
+	if err := repo.Save(owner); err != nil {
 		t.Fatal(err)
 	}
-	var invalidated []string
-	c.SetCacheInvalidator(func(name string) { invalidated = append(invalidated, name) })
 	if _, err := c.Start(context.Background(), id); err != nil {
 		t.Fatal(err)
 	}
@@ -59,9 +59,6 @@ func TestLifecycleTransitionsInvalidateCacheAndNeverRecreateOnRestart(t *testing
 	}
 	if !reflect.DeepEqual(mutations, []string{"start", "stop", "start", "delete"}) {
 		t.Fatalf("runtime mutations = %v", mutations)
-	}
-	if !reflect.DeepEqual(invalidated, []string{id, id, id, id, id}) {
-		t.Fatalf("cache invalidations = %v", invalidated)
 	}
 	row, err := repo.FindByID(id)
 	if err != nil || row != nil {
@@ -85,7 +82,7 @@ func TestLifecycleErrorsAndUnsupportedPauseResumeDoNotMutateRuntime(t *testing.T
 		return nil
 	}
 	c, repo := testClient(t, r)
-	if err := repo.Save(database.Sandbox{ID: id, Name: id}); err != nil {
+	if err := repo.Save(appleOwner(id)); err != nil {
 		t.Fatal(err)
 	}
 	if err := c.Pause(context.Background(), id); err == nil || !strings.Contains(err.Error(), "unsupported") {
@@ -136,7 +133,7 @@ func TestExpirationTimerStopsOwnedSandboxAndShutdownCancelsTimers(t *testing.T) 
 		return nil
 	}
 	c, repo := testClient(t, r)
-	if err := repo.Save(database.Sandbox{ID: id, Name: id}); err != nil {
+	if err := repo.Save(appleOwner(id)); err != nil {
 		t.Fatal(err)
 	}
 	c.scheduleLocked(id, 1)
@@ -174,10 +171,14 @@ func TestListNetworkAndRenewExpirationReflectOwnedState(t *testing.T) {
 		return nil
 	}
 	c, repo := testClient(t, r)
-	if err := repo.Save(database.Sandbox{ID: id, Name: "web", Image: "node:24", Port: "8080/tcp", Ports: database.JSONMap{"8080/tcp": "43210"}}); err != nil {
+	web := appleOwner(id)
+	web.Name, web.Port, web.Ports = "web", "8080/tcp", database.JSONMap{"8080/tcp": "43210"}
+	if err := repo.Save(web); err != nil {
 		t.Fatal(err)
 	}
-	if err := repo.Save(database.Sandbox{ID: missing, Name: "gone", Image: "node:20"}); err != nil {
+	gone := appleOwner(missing)
+	gone.Name, gone.ImageRoot = "gone", "sha256:missing"
+	if err := repo.Save(gone); err != nil {
 		t.Fatal(err)
 	}
 	network, err := c.GetNetwork(context.Background(), id)

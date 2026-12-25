@@ -8,9 +8,9 @@ import (
 	"syscall"
 	"testing"
 
-	"github.com/stretchr/testify/require"
-	"opensbx/internal/runtimeio"
 	"opensbx/internal/sandbox"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestPortReservationFailureAbortsBeforeIntentAndNativeCreate(t *testing.T) {
@@ -29,7 +29,8 @@ func TestPortReservationFailureAbortsBeforeIntentAndNativeCreate(t *testing.T) {
 				}
 				return nil
 			}
-			req := runtimeio.CreateSandboxRequest{Image: "node:24", Ports: []string{"80/tcp", "53/udp"}}
+			req := appleCreateRequest("node:24")
+			req.Ports = []string{"80/tcp", "53/udp"}
 			_, err := c.Create(t.Context(), req)
 			require.ErrorIs(t, err, denied)
 			require.Len(t, r.calls, 1)

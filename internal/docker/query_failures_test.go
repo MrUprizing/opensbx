@@ -3,10 +3,11 @@ package docker
 import (
 	"testing"
 
-	"github.com/stretchr/testify/require"
 	"opensbx/internal/database"
 	"opensbx/internal/runtimeio"
 	"opensbx/internal/sandbox"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestRoutingUsesLiveMappingAndPersistedPreference(t *testing.T) {
@@ -48,7 +49,7 @@ func TestQueriesDistinguishMissingOwnerAndRemovedContainer(t *testing.T) {
 	require.Equal(t, "removed", items[0].Status)
 	_, err = c.Routing(t.Context(), f.containerID)
 	require.ErrorIs(t, err, sandbox.ErrNotFound)
-	_, _, err = c.ListCommands(t.Context(), f.containerID, nil)
+	_, _, err = c.ListCommands(t.Context(), f.containerID, sandbox.CommandPage{Limit: 50})
 	require.ErrorIs(t, err, sandbox.ErrNotFound)
 	_, err = c.Stats(t.Context(), f.containerID)
 	require.ErrorIs(t, err, sandbox.ErrNotFound)
@@ -78,9 +79,25 @@ func TestQueriesFailClosedWhenOwnerStorageUnavailable(t *testing.T) {
 	require.ErrorContains(t, err, "database is closed")
 	_, err = c.KillCommand(t.Context(), id, "cmd", 15)
 	require.ErrorContains(t, err, "database is closed")
-	_, _, err = c.ListCommands(t.Context(), id, nil)
+	_, _, err = c.ListCommands(t.Context(), id, sandbox.CommandPage{Limit: 50})
 	require.ErrorContains(t, err, "database is closed")
 	require.Equal(t, []string{"GET /containers/container-1/json"}, f.requests)
+}
+
+func TestNativeOwnershipRequiredForLiveQueries(t *testing.T) {
+	c, f := newOwnedFixture(t)
+	for _, label := range []string{"", "unrelated-attempt"} {
+		f.containerLabels[ownerLabel] = label
+		_, err := c.Routing(t.Context(), f.containerID)
+		require.ErrorIs(t, err, sandbox.ErrNotFound)
+		_, err = c.GetNetwork(t.Context(), f.containerID)
+		require.ErrorIs(t, err, sandbox.ErrNotFound)
+		_, err = c.Inspect(t.Context(), f.containerID)
+		require.ErrorIs(t, err, sandbox.ErrNotFound)
+		_, err = c.ReadFile(t.Context(), f.containerID, "/etc/os-release")
+		require.ErrorIs(t, err, sandbox.ErrNotFound)
+	}
+	require.Empty(t, f.execCreates)
 }
 
 func TestIsolationMismatchPreventsNetworkAndShellAccess(t *testing.T) {
@@ -97,7 +114,7 @@ func TestCommandRegistrationRequiresEnvironmentAndDurableRecord(t *testing.T) {
 	for _, tc := range []struct {
 		name, want string
 	}{
-		{"no config", "original command environment"},
+		{"no config", sandbox.ErrNotFound.Error()},
 		{"probe inspect", "fixture error"},
 		{"probe still running", "before confirmed completion"},
 		{"payload create", "fixture error"},
@@ -125,7 +142,7 @@ func TestCommandRegistrationRequiresEnvironmentAndDurableRecord(t *testing.T) {
 				t.Errorf("failed registration retained observer %v", key)
 				return true
 			})
-			items, err := c.repo.FindCommandsBySandbox(f.containerID)
+			items, _, err := c.repo.FindCommandPage(f.containerID, sandbox.CommandPage{Limit: 50})
 			require.NoError(t, err)
 			require.Empty(t, items)
 		})

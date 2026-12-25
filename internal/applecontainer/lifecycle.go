@@ -42,7 +42,6 @@ func (c *Client) stopLocked(ctx context.Context, id string) error {
 				return err
 			}
 			c.clearTimer(id)
-			c.changed(id)
 			return sandbox.ErrNotFound
 		}
 		return err
@@ -52,7 +51,6 @@ func (c *Client) stopLocked(ctx context.Context, id string) error {
 			return err
 		}
 		c.clearTimer(id)
-		c.changed(id)
 		return sandbox.ErrAlreadyStopped
 	}
 	if err := c.stopNative(ctx, id); err != nil {
@@ -65,7 +63,6 @@ func (c *Client) stopLocked(ctx context.Context, id string) error {
 	c.mu.Lock()
 	c.finished[id] = c.now().UTC().Format(time.RFC3339Nano)
 	c.mu.Unlock()
-	c.changed(id)
 	return nil
 }
 func (c *Client) Stop(ctx context.Context, id string) error {
@@ -99,7 +96,6 @@ func (c *Client) finishStart(ctx context.Context, id string, op database.Operati
 	}
 	c.clearFinished(id)
 	c.scheduleDeadline(id, *op.Deadline, op.Deadline.Sub(c.now()))
-	c.changed(id)
 	info, err := c.lookup(ctx, id)
 	if err != nil {
 		return runtimeio.RestartResponse{}, err
@@ -142,7 +138,6 @@ func (c *Client) Restart(ctx context.Context, id string) (runtimeio.RestartRespo
 			return runtimeio.RestartResponse{}, err
 		}
 	}
-	c.changed(id)
 	// Never recreate an existing sandbox to repair a port collision.
 	result, err := c.finishStart(ctx, id, *op)
 	if err == nil {

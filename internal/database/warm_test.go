@@ -1,6 +1,7 @@
 package database
 
 import (
+	"opensbx/internal/testsupport"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -39,7 +40,7 @@ func TestWarmClaimFailureKeepsReservePrivate(t *testing.T) {
 	r := executionRepo(t, ":memory:")
 	now := time.Now().UTC()
 	expires := now.Add(time.Hour)
-	row := Sandbox{ID: "public", NativeID: "native", RuntimeKind: "docker", AttemptToken: "token",
+	row := Sandbox{Isolation: "default", Security: testsupport.CompatiblePolicy(), ID: "public", NativeID: "native", RuntimeKind: "docker", AttemptToken: "token",
 		Ephemeral: true, Warm: true, ExpiresAt: &expires}
 	require.NoError(t, r.CreateOwnership(row))
 	_, err := r.BeginOperation("docker", row.NativeID, "restart", nil)
@@ -59,7 +60,7 @@ func TestWarmClaimIsExclusiveAndResetsDeadline(t *testing.T) {
 	repo := executionRepo(t, ":memory:")
 	now := time.Now()
 	expires := now.Add(time.Hour)
-	row := Sandbox{ID: "public", NativeID: "native", RuntimeKind: "docker", AttemptToken: "token",
+	row := Sandbox{Isolation: "default", Security: testsupport.CompatiblePolicy(), ID: "public", NativeID: "native", RuntimeKind: "docker", AttemptToken: "token",
 		Warm: true, Ephemeral: true, ImageRoot: "root", ImageManifest: "manifest", ExpiresAt: &expires}
 	require.NoError(t, repo.CreateOwnership(row))
 	_, list, err := repo.ListInventory(t.Context())

@@ -28,7 +28,7 @@ func TestCommandTrackingRejects129thActiveCommand(t *testing.T) {
 		return nil
 	}}
 	c, repo := testClient(t, r)
-	if err := repo.Save(database.Sandbox{ID: id, Name: id}); err != nil {
+	if err := repo.Save(appleOwner(id)); err != nil {
 		t.Fatal(err)
 	}
 	for n := 0; n < maxTrackedCommands; n++ {
@@ -54,7 +54,7 @@ func TestCommandLogAPIReturnsNewest256KiBPerStream(t *testing.T) {
 	id := "opensbx-13131313131313131313131313131313"
 	commandID := "cmd_bounded"
 	c, repo := testClient(t, &synchronizedRunner{t: t})
-	if err := repo.Save(database.Sandbox{ID: id, Name: id}); err != nil {
+	if err := repo.Save(appleOwner(id)); err != nil {
 		t.Fatal(err)
 	}
 	if err := repo.SaveCommand(database.Command{ID: commandID, SandboxID: id, Name: "writer", Args: "[]"}); err != nil {
@@ -94,7 +94,7 @@ func TestRemoveKillsAttachedCLIWaitAndDoesNotRunGuestCleanupAfterSandboxDeletion
 	const sandbox = "opensbx-14141414141414141414141414141414"
 	r, process, cleanup := activeCommandRunner(t, sandbox)
 	c, repo := testClient(t, r)
-	if err := repo.Save(database.Sandbox{ID: sandbox, Name: sandbox}); err != nil {
+	if err := repo.Save(appleOwner(sandbox)); err != nil {
 		t.Fatal(err)
 	}
 	command, err := c.ExecCommand(context.Background(), sandbox, runtimeio.ExecCommandRequest{Command: "sleep"})
@@ -146,7 +146,7 @@ func TestRemoveDoesNotLeaveCommandHistoryWhenSandboxDeletionFails(t *testing.T) 
 	t.Cleanup(func() { _ = sqlDB.Close() })
 	repo := database.NewRepository(db)
 	c := New(repo, r, time.Now)
-	if err := repo.Save(database.Sandbox{ID: id, Name: id}); err != nil {
+	if err := repo.Save(appleOwner(id)); err != nil {
 		t.Fatal(err)
 	}
 	if err := repo.SaveCommand(database.Command{ID: "cmd-1", SandboxID: id, Name: "echo"}); err != nil {
@@ -167,7 +167,7 @@ func TestRemoveDoesNotLeaveCommandHistoryWhenSandboxDeletionFails(t *testing.T) 
 	if err != nil || row == nil {
 		t.Fatalf("sandbox ownership after failed metadata deletion = %+v, %v; want row retained", row, err)
 	}
-	commands, err := repo.FindCommandsBySandbox(id)
+	commands, _, err := repo.FindCommandPage(id, sandbox.CommandPage{Limit: 50})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -197,7 +197,7 @@ func TestShutdownStopsSandboxAndKillsAttachedCLIWithoutGuestCleanup(t *testing.T
 	const sandbox = "opensbx-15151515151515151515151515151515"
 	r, process, cleanup := activeCommandRunner(t, sandbox)
 	c, repo := testClient(t, r)
-	if err := repo.Save(database.Sandbox{ID: sandbox, Name: sandbox}); err != nil {
+	if err := repo.Save(appleOwner(sandbox)); err != nil {
 		t.Fatal(err)
 	}
 	command, err := c.ExecCommand(context.Background(), sandbox, runtimeio.ExecCommandRequest{Command: "sleep"})

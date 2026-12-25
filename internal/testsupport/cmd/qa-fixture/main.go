@@ -14,7 +14,6 @@ import (
 	"syscall"
 	"time"
 
-	"opensbx/internal/database"
 	"opensbx/internal/proxy"
 )
 
@@ -58,15 +57,7 @@ func startFixture(listen func(string, string) (net.Listener, error)) (*http.Serv
 		_, _ = fmt.Fprint(w, "document.body.dataset.fixture = 'loaded';")
 	})
 
-	db := database.New(":memory:")
-	sqlDB, err := db.DB()
-	if err != nil {
-		cleanupUpstream()
-		return nil, nil, nil, err
-	}
-	cleanupDB := func() { _ = sqlDB.Close() }
-	proxyServer := proxy.New(database.NewRepository(db))
-	proxyServer.SetResolver(func(_ context.Context, sandboxName string) (string, error) {
+	proxyServer := proxy.New(func(_ context.Context, sandboxName string) (string, error) {
 		if sandboxName != "qa" {
 			return "", errors.New("synthetic sandbox not found")
 		}
@@ -74,14 +65,12 @@ func startFixture(listen func(string, string) (net.Listener, error)) (*http.Serv
 	})
 	listener, err := listen("tcp", "127.0.0.1:0")
 	if err != nil {
-		cleanupDB()
 		cleanupUpstream()
 		return nil, nil, nil, err
 	}
 	router := proxy.LocalHandler(listener.Addr(), management, proxyServer.Handler())
 	server := &http.Server{Handler: router, ReadHeaderTimeout: 5 * time.Second}
-	cleanup := func() { cleanupDB(); cleanupUpstream() }
-	return server, listener, cleanup, nil
+	return server, listener, cleanupUpstream, nil
 }
 
 func main() {

@@ -17,9 +17,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stretchr/testify/require"
 	gp "opensbx/internal/guestprotocol"
 	"opensbx/internal/sandbox"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestGuestHandshakeRetriesOnlyBeforeAdmission(t *testing.T) {
@@ -155,11 +156,8 @@ func TestGuestLogTerminalStates(t *testing.T) {
 
 func TestGuestCommandObserverAndOwnership(t *testing.T) {
 	c, _ := testClient(t)
-	created, err := c.Create(sandbox.WithCreationID(t.Context(), "sbx-observer"), testRequest())
-	require.NoError(t, err)
-	id := created.ID
-	other, err := c.Create(sandbox.WithCreationID(t.Context(), "sbx-other"), testRequest())
-	require.NoError(t, err)
+	id := createTestSandbox(t, c, testRequest()).ID
+	other := createTestSandbox(t, c, testRequest())
 	for _, lost := range []bool{false, true} {
 		ctx, cancel := context.WithCancel(t.Context())
 		g, peer := guestPipe(t, ctx)

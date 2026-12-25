@@ -12,7 +12,6 @@ import (
 	"testing"
 	"time"
 
-	"opensbx/internal/database"
 	"opensbx/internal/runtimeio"
 	"opensbx/internal/sandbox"
 )
@@ -132,13 +131,10 @@ func TestDockerProbeDirectFallbackRequiresConfirmedCapabilityAbsence(t *testing.
 		{"explicit shell-sensitive variable skips probe", nil, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			dc, fixture := newDockerFixture(t)
+			dc, fixture := newOwnedFixture(t)
 			fixture.containerEnv = []string{"PATH=/usr/bin:/bin"}
 			if tc.config != nil {
 				tc.config(fixture)
-			}
-			if err := dc.repo.Save(database.Sandbox{ID: "container-1", Name: "demo"}); err != nil {
-				t.Fatal(err)
 			}
 			currentRequest := request
 			if !tc.probeBefore {
@@ -188,12 +184,9 @@ func TestDockerProbeDirectFallbackRequiresConfirmedCapabilityAbsence(t *testing.
 }
 
 func TestDockerProbeNativeFailureDoesNotRetryPayloadDirectly(t *testing.T) {
-	dc, fixture := newDockerFixture(t)
+	dc, fixture := newOwnedFixture(t)
 	fixture.probeCreateStatus = http.StatusInternalServerError
 	fixture.probeCreateError = "permission denied while starting helper"
-	if err := dc.repo.Save(database.Sandbox{ID: "container-1", Name: "demo"}); err != nil {
-		t.Fatal(err)
-	}
 	if _, err := dc.ExecCommand(context.Background(), "container-1", runtimeio.ExecCommandRequest{Command: "node", Args: []string{"script.js"}}); err == nil || !strings.Contains(err.Error(), "permission denied") {
 		t.Fatalf("probe native failure = %v; want propagated helper failure", err)
 	}
@@ -216,11 +209,8 @@ func TestDockerProbeMalformedSuccessDoesNotRetryPayloadDirectly(t *testing.T) {
 		{"bounded probe output overflow", func(f *dockerAPIFixture) { f.probeStdout = strings.Repeat("x", identityPreambleLimit+1) }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			dc, fixture := newDockerFixture(t)
+			dc, fixture := newOwnedFixture(t)
 			tc.config(fixture)
-			if err := dc.repo.Save(database.Sandbox{ID: "container-1", Name: "demo"}); err != nil {
-				t.Fatal(err)
-			}
 			if _, err := dc.ExecCommand(context.Background(), "container-1", runtimeio.ExecCommandRequest{Command: "node"}); err == nil {
 				t.Fatal("invalid probe response was accepted")
 			}
@@ -235,12 +225,9 @@ func TestDockerProbeMalformedSuccessDoesNotRetryPayloadDirectly(t *testing.T) {
 }
 
 func TestDockerProbeCancellationNeverFallsBackToDirectPayload(t *testing.T) {
-	dc, fixture := newDockerFixture(t)
+	dc, fixture := newOwnedFixture(t)
 	fixture.probeBlock = true
 	fixture.probeAttachEntered = make(chan struct{})
-	if err := dc.repo.Save(database.Sandbox{ID: "container-1", Name: "demo"}); err != nil {
-		t.Fatal(err)
-	}
 	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 	defer cancel()
 	result := make(chan error, 1)

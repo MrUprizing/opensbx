@@ -3,15 +3,17 @@ package runtimeio
 import (
 	"context"
 	"errors"
+	"opensbx/internal/testsupport"
 	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
 
-	"github.com/stretchr/testify/require"
-	"gorm.io/gorm"
 	"opensbx/internal/database"
 	"opensbx/internal/sandbox"
+
+	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 func runtimeRepository(t *testing.T) (*database.Repository, *gorm.DB) {
@@ -26,7 +28,7 @@ func runtimeRepository(t *testing.T) (*database.Repository, *gorm.DB) {
 func TestStartupConvertsInterruptedRunToVerifiedDelete(t *testing.T) {
 	r, _ := runtimeRepository(t)
 	future := time.Now().Add(time.Hour)
-	row := database.Sandbox{ID: "run", NativeID: "native", RuntimeKind: "docker", Ephemeral: true,
+	row := database.Sandbox{Isolation: "default", Security: testsupport.CompatiblePolicy(), ID: "run", NativeID: "native", RuntimeKind: "docker", Ephemeral: true,
 		AttemptToken: "token", ExpiresAt: &future}
 	require.NoError(t, r.CreateOwnership(row))
 	var registered database.Operation
@@ -57,9 +59,9 @@ func TestStartupRejectsIncompleteOrChangedOwnershipBeforeRetry(t *testing.T) {
 	var lifecycle Lifecycle
 	startup := StartupRecovery{Runtime: "docker"}
 	run := func() error { return startup.Run(t.Context(), &lifecycle, r) }
-	row := database.Sandbox{ID: "public", NativeID: "native", RuntimeKind: "docker", Ephemeral: true}
-	require.NoError(t, r.CreateOwnership(row))
-	require.ErrorContains(t, run(), "lacks native ownership")
+	row := database.Sandbox{AttemptToken: "native", Isolation: "default", Security: testsupport.CompatiblePolicy(), ID: "public", NativeID: "native", RuntimeKind: "docker", Ephemeral: true}
+	row.AttemptToken = ""
+	require.Error(t, r.CreateOwnership(row))
 	row.AttemptToken = "original"
 	require.NoError(t, r.Save(row))
 	op, err := r.BeginOperation("docker", "native", "delete", nil)
@@ -88,7 +90,7 @@ func TestStartupStopsOnFailedInventoryOrDeadlineRecheck(t *testing.T) {
 			t.Run(phase+"/"+table, func(t *testing.T) {
 				r, db := runtimeRepository(t)
 				past := time.Now().Add(-time.Minute)
-				require.NoError(t, r.CreateOwnership(database.Sandbox{ID: "due", RuntimeKind: "docker", ExpiresAt: &past}))
+				require.NoError(t, r.CreateOwnership(database.Sandbox{NativeID: "due", AttemptToken: "due", Isolation: "default", Security: testsupport.CompatiblePolicy(), ID: "due", RuntimeKind: "docker", ExpiresAt: &past}))
 				drop := func() { require.NoError(t, db.Migrator().DropTable(table)) }
 				if phase == "inventory" {
 					drop()
@@ -111,7 +113,7 @@ func TestStartupRechecksRenewedDeadlineAndClassifiesStopFailures(t *testing.T) {
 	r, _ := runtimeRepository(t)
 	past, future := time.Now().Add(-time.Minute), time.Now().Add(time.Hour)
 	for _, id := range []string{"renewed", "overdue"} {
-		require.NoError(t, r.CreateOwnership(database.Sandbox{ID: id, RuntimeKind: "docker", ExpiresAt: &past}))
+		require.NoError(t, r.CreateOwnership(database.Sandbox{NativeID: id, AttemptToken: id, Isolation: "default", Security: testsupport.CompatiblePolicy(), ID: id, RuntimeKind: "docker", ExpiresAt: &past}))
 	}
 	_, err := r.BeginOperation("docker", "renewed", "restart", &future)
 	require.NoError(t, err)
@@ -146,9 +148,9 @@ func TestStartupWarmupTimeoutLeavesAllWorkRegistered(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r, _ := runtimeRepository(t)
 		past := time.Now().Add(-time.Minute)
-		require.NoError(t, r.CreateOwnership(database.Sandbox{ID: "overdue", RuntimeKind: "docker", ExpiresAt: &past}))
+		require.NoError(t, r.CreateOwnership(database.Sandbox{NativeID: "overdue", AttemptToken: "overdue", Isolation: "default", Security: testsupport.CompatiblePolicy(), ID: "overdue", RuntimeKind: "docker", ExpiresAt: &past}))
 		for _, id := range []string{"a", "b"} {
-			require.NoError(t, r.BeginCreate(database.Operation{ID: id, Kind: "create", RuntimeKind: "docker", Token: id}))
+			require.NoError(t, r.BeginCreate(database.Operation{PublicID: "public-" + id, ID: id, Kind: "create", RuntimeKind: "docker", Token: id}))
 		}
 		var retries, timers, reconciled []string
 		startup := StartupRecovery{
@@ -176,7 +178,7 @@ func TestRecoverySkipsIntentAlreadyCompletedByLiveOperation(t *testing.T) {
 	r, _ := runtimeRepository(t)
 	var queue RecoveryQueue
 	defer queue.Stop()
-	op := database.Operation{ID: "attempt", Kind: "create", RuntimeKind: "docker", Token: "token"}
+	op := database.Operation{PublicID: "public-" + "attempt", ID: "attempt", Kind: "create", RuntimeKind: "docker", Token: "token"}
 	require.NoError(t, r.BeginCreate(op))
 	queue.ScheduleOperation(op, &Lifecycle{}, r, func(context.Context, database.Operation) error {
 		t.Error("replayed an already completed operation")
@@ -192,11 +194,10 @@ func TestStartupRegistersDeadlinesBeforeNativeWorkAndSkipsPendingOwners(t *testi
 	now := time.Now().UTC()
 	old, future := now.Add(-time.Minute), now.Add(time.Hour)
 	for _, row := range []database.Sandbox{
-		{ID: "busy", RuntimeKind: "docker", ExpiresAt: &old},
-		{ID: "due", RuntimeKind: "docker", ExpiresAt: &old},
-		{ID: "future", RuntimeKind: "docker", ExpiresAt: &future},
-		{ID: "other", RuntimeKind: "container", ExpiresAt: &old},
-		{ID: "legacy", ExpiresAt: &old},
+		{NativeID: "busy", AttemptToken: "busy", Isolation: "default", Security: testsupport.CompatiblePolicy(), ID: "busy", RuntimeKind: "docker", ExpiresAt: &old},
+		{NativeID: "due", AttemptToken: "due", Isolation: "default", Security: testsupport.CompatiblePolicy(), ID: "due", RuntimeKind: "docker", ExpiresAt: &old},
+		{NativeID: "future", AttemptToken: "future", Isolation: "default", Security: testsupport.CompatiblePolicy(), ID: "future", RuntimeKind: "docker", ExpiresAt: &future},
+		{NativeID: "other", AttemptToken: "other", Security: testsupport.CompatiblePolicy(), ID: "other", RuntimeKind: "container", ExpiresAt: &old},
 	} {
 		require.NoError(t, repo.CreateOwnership(row))
 	}
@@ -237,7 +238,7 @@ func TestRecoveryReloadsIntentAfterWaitingForOwnership(t *testing.T) {
 	var attempts sync.Map
 	var queue RecoveryQueue
 	defer queue.Stop()
-	op := database.Operation{ID: "create", Token: "first", RuntimeKind: "docker", Kind: "create", NativeID: "native"}
+	op := database.Operation{PublicID: "public-" + "create", ID: "create", Token: "first", RuntimeKind: "docker", Kind: "create", NativeID: "native"}
 	require.NoError(t, repo.BeginCreate(op))
 	unlock, err := lifecycle.Lock(t.Context(), op.NativeID)
 	require.NoError(t, err)
@@ -263,7 +264,7 @@ func TestRecoveryDiscoversLostCreateOnlyAfterDrainingLiveCreations(t *testing.T)
 	var attempts sync.Map
 	var queue RecoveryQueue
 	defer queue.Stop()
-	op := database.Operation{ID: "unbound", RuntimeKind: "docker", Kind: "create", Token: "owner"}
+	op := database.Operation{PublicID: "public-" + "unbound", ID: "unbound", RuntimeKind: "docker", Kind: "create", Token: "owner"}
 	require.NoError(t, repo.BeginCreate(op))
 	queue.ScheduleOperation(op, &lifecycle, repo, func(_ context.Context, current database.Operation) error {
 		return repo.ClearOperation(current)

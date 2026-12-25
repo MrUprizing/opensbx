@@ -13,11 +13,12 @@ import (
 	"testing/synctest"
 	"time"
 
+	"opensbx/internal/runtimeio"
+	"opensbx/internal/sandbox"
+
 	moby "github.com/moby/moby/client"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
-	"opensbx/internal/runtimeio"
-	"opensbx/internal/sandbox"
 )
 
 func TestFinishedCommandLogsExpireWithoutInterruptingOpenReaders(t *testing.T) {
@@ -382,7 +383,7 @@ func TestCommandResultRequiresDurableWrite(t *testing.T) {
 				require.ErrorIs(t, err, failure)
 				_, err = c.GetCommand(t.Context(), f.containerID, cmd.ID)
 				require.ErrorIs(t, err, failure)
-				_, _, err = c.ListCommands(t.Context(), f.containerID, nil)
+				_, _, err = c.ListCommands(t.Context(), f.containerID, sandbox.CommandPage{Limit: 50})
 				require.ErrorIs(t, err, failure)
 				return
 			}
@@ -407,7 +408,7 @@ func TestCommandStreamEOFDoesNotProveProcessExit(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, detail.Unobserved)
 	c.commands.Delete(cmd.ID)
-	history, _, err := c.ListCommands(t.Context(), f.containerID, nil)
+	history, _, err := c.ListCommands(t.Context(), f.containerID, sandbox.CommandPage{Limit: 50})
 	require.NoError(t, err)
 	require.Equal(t, []runtimeio.CommandDetail{detail}, history)
 	record, err := c.repo.FindCommandByID(cmd.ID)

@@ -50,11 +50,11 @@ func (h *Handler) execCommand(c *gin.Context) {
 
 // listCommands handles GET /v1/sandboxes/:id/cmd.
 // @Summary      List commands
-// @Description  Returns commands in ascending start time and command ID order. Omit limit and cursor for the full history. Pass next_cursor as cursor to continue; its absence marks the last page.
+// @Description  Returns one page of commands in ascending start time and command ID order. Pass next_cursor as cursor to continue; its absence marks the last page.
 // @Tags         commands
 // @Produce      json
 // @Param        id   path      string  true  "Sandbox ID"
-// @Param        limit query    int     false "Page size (50 when only cursor is supplied)" minimum(1) maximum(200)
+// @Param        limit query    int     false "Page size (default 50)" minimum(1) maximum(200) default(50)
 // @Param        cursor query   string  false "Opaque next_cursor from a previous page for this sandbox"
 // @Success      200  {object}  models.CommandListResponse
 // @Failure      400  {object}  ErrorResponse

@@ -1,9 +1,7 @@
 package config
 
 import (
-	"flag"
 	"fmt"
-	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -22,7 +20,6 @@ type Config struct {
 	APIKey         string
 	LogFile        string
 	DataDir        string
-	LegacyDB       string
 }
 
 func DefaultDataDir() string {
@@ -36,64 +33,38 @@ func DefaultDataDir() string {
 	return filepath.Join(home, ".local", "share", "opensbx")
 }
 
-func Load() *Config {
-	cfg, err := Parse(os.Args[1:])
-	if err != nil {
-		panic(err)
+func Defaults() *Config {
+	return &Config{
+		Addr:           envOrDefault("ADDR", DefaultAddr),
+		APIKey:         os.Getenv("API_KEY"),
+		LogFile:        envOrDefault("LOG_FILE", "opensbx.log"),
+		DataDir:        DefaultDataDir(),
+		Isolation:      "default",
+		MinimumProfile: "compatible",
 	}
-	return cfg
 }
 
-// Parse reads server options without mutating the process-global flag set.
-func Parse(args []string) (*Config, error) {
-	for _, key := range []string{"PROXY_ADDR", "BASE_DOMAIN"} {
-		if _, set := os.LookupEnv(key); set {
-			return nil, fmt.Errorf("%s is no longer supported: use ADDR=%s; sandbox URLs share that port", key, DefaultAddr)
-		}
+// Validate checks the parsed server options and normalizes the log path and runtime.
+func (c *Config) Validate() error {
+	if err := ValidateAddr(c.Addr); err != nil {
+		return err
 	}
-	for _, arg := range args {
-		key := strings.SplitN(strings.TrimLeft(arg, "-"), "=", 2)[0]
-		if key == "proxy-addr" || key == "base-domain" {
-			return nil, fmt.Errorf("legacy proxy/domain options were removed: use -addr %s", DefaultAddr)
-		}
+	if c.MinimumProfile != "compatible" && c.MinimumProfile != "restricted" {
+		return fmt.Errorf("--minimum-profile must be compatible or restricted")
 	}
-	fs := flag.NewFlagSet("opensbx", flag.ContinueOnError)
-	fs.SetOutput(io.Discard)
-	addr := fs.String("addr", envOrDefault("ADDR", DefaultAddr), "Loopback HTTP address for API, MCP and sandbox URLs")
-	logFile := fs.String("log-file", envOrDefault("LOG_FILE", "opensbx.log"), "Path to log file")
-	runtime := fs.String("runtime", "", "Sandbox runtime: docker, container or firecracker")
-	prewarm := fs.Bool("prewarm", false, "Prepare single-use sandboxes for recently used local images")
-	isolation := fs.String("isolation", "default", "Sandbox isolation: default or gvisor (Docker only)")
-	minimum := fs.String("minimum-profile", "compatible", "Minimum sandbox isolation profile")
-	dataDir := fs.String("data-dir", DefaultDataDir(), "OpenSBX local data directory")
-	legacyDB := fs.String("legacy-db", "", "Explicit legacy execution database path; back it up first and select its original runtime")
-	if err := fs.Parse(args); err != nil {
-		return nil, err
-	}
-	if fs.NArg() != 0 {
-		return nil, fmt.Errorf("unexpected argument %q; run opensbx -h for available commands", fs.Arg(0))
-	}
-	if err := ValidateAddr(*addr); err != nil {
-		return nil, err
-	}
-	if *minimum != "compatible" && *minimum != "restricted" {
-		return nil, fmt.Errorf("--minimum-profile must be compatible or restricted")
-	}
-	if *runtime == "firecracker" && *legacyDB != "" {
-		return nil, errFirecrackerLegacyDB
-	}
-	switch *isolation {
+	switch c.Isolation {
 	case "default":
 	case "gvisor":
-		if *runtime != "" && *runtime != "docker" {
-			return nil, fmt.Errorf("--isolation gvisor requires --runtime docker")
+		if c.Runtime != "" && c.Runtime != "docker" {
+			return fmt.Errorf("--isolation gvisor requires --runtime docker")
 		}
 		// Docker is the only possible choice, including on interactive macOS.
-		*runtime = "docker"
+		c.Runtime = "docker"
 	default:
-		return nil, fmt.Errorf("--isolation must be default or gvisor")
+		return fmt.Errorf("--isolation must be default or gvisor")
 	}
-	return &Config{Prewarm: *prewarm, MinimumProfile: *minimum, Isolation: *isolation, Runtime: *runtime, Addr: *addr, APIKey: os.Getenv("API_KEY"), LogFile: normalizeLogFile(*logFile), DataDir: *dataDir, LegacyDB: *legacyDB}, nil
+	c.LogFile = normalizeLogFile(c.LogFile)
+	return nil
 }
 
 func ValidateAddr(addr string) error {
@@ -115,6 +86,7 @@ func envOrDefault(key, fallback string) string {
 	}
 	return fallback
 }
+
 func normalizeLogFile(raw string) string {
 	if v := strings.TrimSpace(raw); v != "" {
 		return v

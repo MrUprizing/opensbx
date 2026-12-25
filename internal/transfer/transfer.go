@@ -383,26 +383,6 @@ func extractStage(src io.Reader, stage string, download *downloadRoot) error {
 	return cmp.Or(extractInto(src, root, download), root.Close())
 }
 
-// ExtractTar extracts into a private sibling stage and publishes only after the
-// archive, including its end markers and trailing bytes, has been validated.
-func ExtractTar(src io.Reader, destination string) error {
-	parent := filepath.Dir(destination)
-	stage, err := os.MkdirTemp(parent, ".opensbx-transfer-*")
-	if err != nil {
-		return err
-	}
-	defer os.RemoveAll(stage)
-	if err := extractStage(src, stage, nil); err != nil {
-		return err
-	}
-	return publishEntry(stage, destination)
-}
-
-// ExtractTarExact publishes the sole top-level tar entry at destination.
-func ExtractTarExact(srcPath, destination string) error {
-	return ExtractDownload(srcPath, destination, "")
-}
-
 // ExtractDownload publishes one tree, treating only the requested guest
 // basename as a transport label when it is not portable.
 func ExtractDownload(srcPath, destination, guest string) error {

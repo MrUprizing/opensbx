@@ -96,7 +96,7 @@ func bindOptions(cmd *cobra.Command, spec commandSpec) *options {
 		fs.BoolVarP(&o.follow, "follow", "f", false, "Follow retained logs until stream closes")
 	}
 	if spec.group == "command" && spec.name == "list" {
-		fs.StringVar(&o.limit, "limit", "", "Return one page of 1-200 commands (all commands without pagination)")
+		fs.StringVar(&o.limit, "limit", "", "Commands per page (1-200, default 50)")
 		fs.StringVar(&o.cursor, "cursor", "", "Continue from next_cursor (50 commands unless --limit is set)")
 	}
 	if spec.group == "file" && spec.name == "write" {

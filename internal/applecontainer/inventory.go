@@ -57,7 +57,7 @@ func (c *Client) owned(id string) (*database.Sandbox, error) {
 	if sb == nil {
 		return nil, sandbox.ErrNotFound
 	}
-	if sb.RuntimeKind != "" && sb.RuntimeKind != "container" {
+	if sb.RuntimeKind != "container" || sb.AttemptToken != id {
 		return nil, sandbox.ErrNotFound
 	}
 	return sb, nil
@@ -91,7 +91,7 @@ func (c *Client) lookupOwned(ctx context.Context, id string, enforce bool) (cont
 		return containerInfo{}, err
 	}
 	info, err := ownedInventoryEntry(inventory, id)
-	if err == nil && enforce && row.Security != nil {
+	if err == nil && enforce {
 		err = verifySecurity(info, *row.Security)
 	}
 	return info, err
@@ -170,7 +170,7 @@ func sandboxDetail(sb database.Sandbox, info containerInfo, timing sandboxTiming
 	if err != nil {
 		return runtimeio.SandboxDetail{}, err
 	}
-	d := runtimeio.SandboxDetail{ID: sb.ID, Name: sb.Name, Image: sb.Image, Status: info.Status.State, Running: info.Status.State == "running", Ports: keys(ports), Resources: runtimeio.ResourceLimits{CPUs: info.Configuration.Resources.CPUs, Memory: info.Configuration.Resources.MemoryInBytes / (1024 * 1024)}, StartedAt: dateString(info.Status.StartedDate), FinishedAt: timing.finishedAt, ExpiresAt: timing.expiresAt}
+	d := runtimeio.SandboxDetail{ID: sb.ID, Name: sb.Name, Image: sb.ImageRoot, Status: info.Status.State, Running: info.Status.State == "running", Ports: keys(ports), Resources: runtimeio.ResourceLimits{CPUs: info.Configuration.Resources.CPUs, Memory: info.Configuration.Resources.MemoryInBytes / (1024 * 1024)}, StartedAt: dateString(info.Status.StartedDate), FinishedAt: timing.finishedAt, ExpiresAt: timing.expiresAt}
 	return d, nil
 }
 
@@ -214,14 +214,14 @@ func (c *Client) List(ctx context.Context) ([]runtimeio.SandboxSummary, error) {
 	timings := make(map[string]sandboxTiming, len(rows))
 	c.mu.Lock()
 	for _, row := range rows {
-		timings[row.RuntimeID()] = c.timingLocked(row.RuntimeID())
+		timings[row.NativeID] = c.timingLocked(row.NativeID)
 	}
 	c.mu.Unlock()
 	for _, row := range rows {
-		row.ID = row.RuntimeID()
+		row.ID = row.NativeID
 		info, err := ownedInventoryEntry(inventory, row.ID)
 		if errors.Is(err, sandbox.ErrNotFound) {
-			result = append(result, runtimeio.SandboxSummary{ID: row.ID, Name: row.Name, Image: row.Image, Status: "removed", State: "removed", Ports: keys(row.Ports)})
+			result = append(result, runtimeio.SandboxSummary{ID: row.ID, Name: row.Name, Image: row.ImageRoot, Status: "removed", State: "removed", Ports: keys(row.Ports)})
 			continue
 		}
 		if err != nil {

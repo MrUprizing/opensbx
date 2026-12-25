@@ -73,7 +73,7 @@ live JSON report; avoid race instrumentation when collecting timing data.
 - [SQLite benchmarks](../internal/database/performance_bench_test.go): list,
   lookup and command history with public/native views and 1/100/1000 sandbox
   rows and commands. All commands belong to one sandbox. Memory/file modes use
-  one connection. Setup, migration, seeding, validation and cleanup are outside
+  one connection. Setup, schema creation, seeding, validation and cleanup are outside
   timing. Native views use native IDs. These are repeated reads, not writes,
   durability, contention or cold-disk measurements. File mode benefits from
   SQLite/OS caches; memory mode excludes persistent-storage costs.
@@ -83,12 +83,12 @@ live JSON report; avoid race instrumentation when collecting timing data.
 `BenchmarkSQLiteScale` uses temporary files with 1,000 or 100,000 sandbox
 rows and the same number of commands belonging to the first sandbox. The
 short CI lookup benchmark always hits the first key. The scale benchmark
-also measures the last key, a miss, a name lookup and a complete native
-history. Run each workload separately so the full history uses fewer iterations:
+also measures the last key, a miss, a name lookup and the first and late
+pages of native command history:
 
 ```sh
 go test ./internal/database -run '^$' -bench '^BenchmarkSQLiteScale$/./^(native-|name-)' -benchmem -benchtime=100x -count=3
-go test ./internal/database -run '^$' -bench '^BenchmarkSQLiteScale$/./^history$' -benchmem -benchtime=3x -count=3
+go test ./internal/database -run '^$' -bench '^BenchmarkSQLiteScale$/./^history$' -benchmem -benchtime=500x -count=3
 go test ./internal/database -run '^$' -bench '^BenchmarkSQLiteScale$/./^history-page$' -benchmem -benchtime=500x -count=3
 go test ./internal/database -run '^$' -bench '^BenchmarkSQLiteScale$/./^mixed-' -benchmem -benchtime=4096x -count=3
 ```
@@ -117,12 +117,8 @@ key lost its early-exit advantage. The last key and misses improved most:
 | Missing native ID | 11.30 ms | 21.2 µs |
 | Last name | 7.71 ms | 18.1 µs |
 
-Reading 100,000 commands fell from 1.68 s to 134 ms and from 799 MB to
-89 MB allocated per operation, with three iterations per run.
-The native view now resolves the owner once and reads ordered commands
-through `(sandbox_id, started_at, id)`. A fallback from a missing native ID to
-a stored public key can require one additional lookup. The full response
-still grows with history size. The `history-page` benchmark seeks directly
+The native view resolves the owner once and reads a bounded page of commands
+through `(sandbox_id, started_at, id)`. The `history-page` benchmark seeks directly
 to the last 100 records and returns 50. Over 500 iterations per run it took
 119 µs at 1,000 rows and 115 µs at 100,000 rows, allocating about 48 kB
 per page at both sizes.
@@ -187,8 +183,7 @@ went from 115 to 79 µs/op with 1.11 ms of aggregate pool wait per operation.
 A separate local experiment with a 250 ms timeout on every connection still
 failed with four connections (1.86% rollback journal, 17.29% WAL). Single-
 connection WAL reached 39 µs/op without errors. The daemon retains the existing
-journal mode to avoid persistently switching legacy databases and introducing
-new sidecar requirements. For the read-only control benchmarks above
+journal mode to avoid introducing new sidecar requirements. For the read-only control benchmarks above
 (`-benchtime=200ms -count=3`), listing 100 records took 236 → 237 µs in
 file SQLite and 24.6 → 20.6 µs in the authenticated HTTP fixture. Allocations
 were unchanged at 4465 and 17 respectively.

@@ -37,26 +37,39 @@ func Open(path string) (*gorm.DB, error) {
 		_ = pool.Close()
 		return nil, fmt.Errorf("database: set busy timeout: %w", err)
 	}
-	err = db.AutoMigrate(&Sandbox{}, &sandboxTag{}, &Command{}, &Operation{}, &Snapshot{}, &WarmHistory{})
-	if err == nil {
-		// Preserve legacy NULL runtimes. A duplicate in a known runtime must
-		// fail migration without silently choosing or renaming an owner.
-		err = db.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_sandboxes_runtime_name
-				ON sandboxes(runtime_kind, name) WHERE name <> '';
-			CREATE UNIQUE INDEX IF NOT EXISTS idx_operations_runtime_name
-				ON operations(runtime_kind, public_name) WHERE public_name <> '';
-			CREATE TRIGGER IF NOT EXISTS delete_sandbox_tags AFTER DELETE ON sandboxes
-				BEGIN DELETE FROM sandbox_tags WHERE sandbox_id = OLD.id; END`).Error
-	}
-	if err == nil {
-		// The new history index also covers sandbox-only reads and deletes.
-		// Retire prefix indexes only after their replacement is in place.
-		err = db.Exec(`DROP INDEX IF EXISTS idx_commands_sandbox_id;
-			DROP INDEX IF EXISTS idx_commands_sandbox_started`).Error
-	}
-	if err != nil {
+	if err := db.Transaction(initialize); err != nil {
 		_ = pool.Close()
-		return nil, fmt.Errorf("database: migrate %s: %w", path, err)
+		return nil, fmt.Errorf("database: initialize %s: %w", path, err)
 	}
 	return db, nil
+}
+
+// Only an empty database may acquire the current schema. Publish the marker
+// atomically with all tables, indexes and triggers.
+const schemaVersion = 1
+const applicationID = 0x4f534258 // OSBX
+
+func initialize(tx *gorm.DB) error {
+	var app, version, objects int
+	if err := tx.Raw(`SELECT application_id, user_version, (SELECT count(*) FROM sqlite_schema)
+		FROM pragma_application_id, pragma_user_version`).Row().Scan(&app, &version, &objects); err != nil {
+		return err
+	}
+	if app == applicationID && version == schemaVersion {
+		return nil
+	}
+	if app != 0 || version != 0 || objects != 0 {
+		return fmt.Errorf("incompatible execution database (schema %d); back up the existing state and select a fresh --data-dir", version)
+	}
+	if err := tx.Migrator().CreateTable(&Sandbox{}, &sandboxTag{}, &Command{}, &Operation{}, &Snapshot{}, &WarmHistory{}); err != nil {
+		return err
+	}
+	return tx.Exec(fmt.Sprintf(`CREATE UNIQUE INDEX idx_sandboxes_runtime_name
+				ON sandboxes(runtime_kind, name) WHERE name <> '';
+			CREATE UNIQUE INDEX idx_operations_runtime_name
+				ON operations(runtime_kind, public_name) WHERE public_name <> '';
+			CREATE TRIGGER delete_sandbox_tags AFTER DELETE ON sandboxes
+				BEGIN DELETE FROM sandbox_tags WHERE sandbox_id = OLD.id; END;
+			PRAGMA application_id = %d;
+			PRAGMA user_version = %d;`, applicationID, schemaVersion)).Error
 }

@@ -36,7 +36,7 @@ func TestRecoveryWorkerRechecksMissingAndNewerAppleIntents(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "stale-worker.db")
 			db := database.New(path)
 			repo := database.NewRepository(db)
-			if err := repo.CreateOwnership(database.Sandbox{ID: id, NativeID: id, RuntimeKind: "container", AttemptToken: id, Name: "stale-worker"}); err != nil {
+			if err := repo.CreateOwnership(appleOwner(id)); err != nil {
 				t.Fatal(err)
 			}
 			client := New(repo, runner, time.Now)
@@ -104,7 +104,7 @@ func TestAmbiguousStartAndRestartScheduleSameProcessRecovery(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "ambiguous.db")
 			db := database.New(path)
 			repo := database.NewRepository(db)
-			if err := repo.CreateOwnership(database.Sandbox{ID: id, NativeID: id, RuntimeKind: "container", AttemptToken: id, Name: "ambiguous"}); err != nil {
+			if err := repo.CreateOwnership(appleOwner(id)); err != nil {
 				t.Fatal(err)
 			}
 			client := New(repo, runner, func() time.Time { return base })

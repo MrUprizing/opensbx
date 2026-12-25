@@ -9,10 +9,12 @@ import (
 	"testing"
 	"time"
 
-	"gorm.io/gorm"
 	"opensbx/internal/database"
 	"opensbx/internal/runtimeio"
 	"opensbx/internal/sandbox"
+	"opensbx/internal/testsupport"
+
+	"gorm.io/gorm"
 )
 
 func TestRecoverRestoresUnchangedPersistedDeadlineAfterSQLiteReopen(t *testing.T) {
@@ -24,7 +26,9 @@ func TestRecoverRestoresUnchangedPersistedDeadlineAfterSQLiteReopen(t *testing.T
 	}
 	repo := database.NewRepository(db)
 	deadline := time.Now().Add(45 * time.Minute).UTC().Round(0)
-	if err := repo.CreateOwnership(database.Sandbox{ID: "public-id", NativeID: "container-1", RuntimeKind: "docker", Name: "demo", ExpiresAt: &deadline}); err != nil {
+	owner := fixtureOwner("public-id", "container-1", "demo")
+	owner.ExpiresAt = &deadline
+	if err := repo.CreateOwnership(owner); err != nil {
 		t.Fatal(err)
 	}
 	if err := firstSQL.Close(); err != nil {
@@ -70,7 +74,9 @@ func TestRecoverRetriesOverdueStopWithoutChangingOriginalDeadline(t *testing.T) 
 	dc, fixture := newDockerFixture(t)
 	dc.repo = database.NewRepository(db).NativeView()
 	deadline := time.Now().Add(-time.Minute).UTC().Round(0)
-	if err := dc.repo.CreateOwnership(database.Sandbox{ID: "public-id", NativeID: "container-1", RuntimeKind: "docker", Name: "demo", ExpiresAt: &deadline}); err != nil {
+	owner := fixtureOwner("public-id", fixture.containerID, "demo")
+	owner.ExpiresAt = &deadline
+	if err := dc.repo.CreateOwnership(owner); err != nil {
 		t.Fatal(err)
 	}
 	fixture.mu.Lock()
@@ -114,7 +120,7 @@ func TestRecoverRefusesCreateIntentWithWrongNativeOwnershipLabel(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = dbSQL.Close() })
 	dc, fixture := newDockerFixture(t)
-	dc.repo = database.NewRepository(db)
+	dc.repo = database.NewRepository(db).NativeView()
 	deadline := time.Now().Add(time.Hour)
 	op := database.Operation{ID: "docker:create-attempt", RuntimeKind: "docker", PublicID: "public-id", NativeID: "container-1", NativeName: "expected-name", Token: "expected-token", Kind: "create", Deadline: &deadline}
 	if err := db.Create(&op).Error; err != nil {
@@ -143,7 +149,9 @@ func TestCreatePersistsExactIntentBeforeNativeCreateAndClearsMissingResourceOnRe
 	fixture.mu.Lock()
 	fixture.fail["POST /containers/create"] = 500
 	fixture.mu.Unlock()
-	_, err := dc.Create(context.Background(), runtimeio.CreateSandboxRequest{Image: "alpine", Name: "frontend"})
+	req := fixtureCreateRequest(t, "alpine")
+	req.Name = "frontend"
+	_, err := dc.Create(context.Background(), req)
 	if err == nil || !strings.Contains(err.Error(), "create intent") {
 		t.Fatalf("Create() failed native request error=%v; want durable intent retained", err)
 	}
@@ -151,7 +159,7 @@ func TestCreatePersistsExactIntentBeforeNativeCreateAndClearsMissingResourceOnRe
 	if err != nil || len(ops) != 1 || ops[0].Kind != "create" || ops[0].NativeID != "" || ops[0].NativeName == "" || ops[0].Token == "" || ops[0].Deadline == nil {
 		t.Fatalf("pre-native create intent=%+v err=%v", ops, err)
 	}
-	if ops[0].PublicName != "frontend" || strings.Contains(ops[0].NativeName, "frontend") {
+	if ops[0].PublicID != req.PublicID || ops[0].PublicName != "frontend" || strings.Contains(ops[0].NativeName, "frontend") {
 		t.Fatalf("public name must be reserved separately from native recovery: %+v", ops[0])
 	}
 	if err := dc.recovery.Run(context.Background(), ops[0].ID); err != nil {
@@ -205,7 +213,7 @@ func TestRecoverBindsCreationOwnershipAfterBindingWriteFailure(t *testing.T) {
 	fixture.mu.Lock()
 	fixture.fail["DELETE /containers/container-1"] = 500
 	fixture.mu.Unlock()
-	_, err := dc.Create(context.Background(), runtimeio.CreateSandboxRequest{Image: "alpine"})
+	_, err := dc.Create(context.Background(), fixtureCreateRequest(t, "alpine"))
 	if err == nil || !strings.Contains(err.Error(), "injected creation binding failure") || !strings.Contains(err.Error(), "fixture error") {
 		t.Fatalf("Create() binding/rollback failure=%v", err)
 	}
@@ -246,7 +254,7 @@ func TestAdapterCommandWithStaleOwnershipCannotStartAfterRemove(t *testing.T) {
 	t.Cleanup(func() { _ = dbSQL.Close() })
 	dc, fixture := newDockerFixture(t)
 	dc.repo = database.NewRepository(db).NativeView()
-	if err := dc.repo.CreateOwnership(database.Sandbox{ID: "public-id", NativeID: "container-1", RuntimeKind: "docker", Name: "demo"}); err != nil {
+	if err := dc.repo.CreateOwnership(fixtureOwner("public-id", fixture.containerID, "demo")); err != nil {
 		t.Fatal(err)
 	}
 	engine := &blockedExecEngine{Engine: dc, entered: make(chan struct{}), release: make(chan struct{})}
@@ -293,7 +301,7 @@ func TestDockerCreateIntentSurvivesUntilAdapterProvenanceAdoption(t *testing.T) 
 		t.Fatal(err)
 	}
 	const publicID = sandbox.SandboxID("sbx-eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee")
-	provision, err := adapter.Create(context.Background(), sandbox.RunOptions{ID: publicID, Image: prepared, Timeout: time.Minute, Resources: sandbox.ResourceLimits{MemoryMB: 256, CPUs: 1}})
+	provision, err := adapter.Create(context.Background(), sandbox.RunOptions{ID: publicID, Image: prepared, Security: *testsupport.CompatiblePolicy(), Timeout: time.Minute, Resources: sandbox.ResourceLimits{MemoryMB: 256, CPUs: 1}})
 	if err != nil {
 		t.Fatalf("Adapter.Create() = %v", err)
 	}

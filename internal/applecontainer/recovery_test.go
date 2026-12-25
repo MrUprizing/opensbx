@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"opensbx/internal/testsupport"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -29,10 +30,15 @@ func TestRecoverRestoresExactDeadlineAndIgnoresOtherRuntimeRowsAndIntents(t *tes
 	repo := database.NewRepository(db)
 	const appleID = "opensbx-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	const dockerID = "container-docker"
-	if err := repo.CreateOwnership(database.Sandbox{ID: appleID, NativeID: appleID, RuntimeKind: "container", AttemptToken: appleID, Name: "apple", ExpiresAt: &deadline}); err != nil {
+	owner := appleOwner(appleID)
+	owner.Name, owner.ExpiresAt = "apple", &deadline
+	if err := repo.CreateOwnership(owner); err != nil {
 		t.Fatal(err)
 	}
-	if err := repo.CreateOwnership(database.Sandbox{ID: "docker-public", NativeID: dockerID, RuntimeKind: "docker", AttemptToken: "docker-token", Name: "docker", ExpiresAt: timePointer(base.Add(-time.Minute))}); err != nil {
+	if err := repo.CreateOwnership(database.Sandbox{
+		ID: "docker-public", NativeID: dockerID, RuntimeKind: "docker", AttemptToken: "docker-token",
+		Name: "docker", ExpiresAt: timePointer(base.Add(-time.Minute)), Isolation: "default", Security: testsupport.CompatiblePolicy(),
+	}); err != nil {
 		t.Fatal(err)
 	}
 	foreignOp := database.Operation{ID: "docker:pending-delete", RuntimeKind: "docker", PublicID: "docker-public", NativeID: dockerID, Token: "docker-token", Kind: "delete"}
@@ -103,7 +109,9 @@ func TestRecoverRetriesOverdueStopWithOriginalDeadline(t *testing.T) {
 	}
 	db := database.New(t.TempDir() + "/overdue.db")
 	repo := database.NewRepository(db)
-	if err := repo.CreateOwnership(database.Sandbox{ID: id, NativeID: id, RuntimeKind: "container", AttemptToken: id, Name: "overdue", ExpiresAt: &deadline}); err != nil {
+	owner := appleOwner(id)
+	owner.Name, owner.ExpiresAt = "overdue", &deadline
+	if err := repo.CreateOwnership(owner); err != nil {
 		t.Fatal(err)
 	}
 	client := New(repo, runner, func() time.Time { return base })
@@ -145,7 +153,7 @@ func TestRecoverRefusesForeignLabelWithoutDeletingPendingResource(t *testing.T) 
 	const id = "opensbx-cccccccccccccccccccccccccccccccc"
 	db := database.New(t.TempDir() + "/foreign.db")
 	repo := database.NewRepository(db)
-	if err := repo.CreateOwnership(database.Sandbox{ID: id, NativeID: id, RuntimeKind: "container", AttemptToken: id, Name: "owned"}); err != nil {
+	if err := repo.CreateOwnership(appleOwner(id)); err != nil {
 		t.Fatal(err)
 	}
 	op := database.Operation{ID: "container:delete", RuntimeKind: "container", PublicID: id, NativeID: id, Token: id, Kind: "delete"}
@@ -223,7 +231,7 @@ func TestCreatePersistsIntentBeforeNativeCallAndRecoversLostResponse(t *testing.
 			_, _ = io.WriteString(out, `[{"ID":"sha256:native","Configuration":{"Name":"`+imageRef+`","Descriptor":{"Digest":"sha256:native"}},"Variants":[{"Platform":{"Architecture":"arm64","OS":"linux"},"Size":1}]}]`)
 		case len(args) > 0 && args[0] == "create":
 			ops, err := repo.Operations("container")
-			if err != nil || len(ops) != 1 || ops[0].Kind != "create" || ops[0].Token != args[4] || ops[0].NativeID != args[4] || ops[0].PublicName != "frontend" {
+			if err != nil || len(ops) != 1 || ops[0].Kind != "create" || ops[0].Token != args[4] || ops[0].NativeID != args[4] || ops[0].PublicID != fixturePublicID || ops[0].PublicName != "frontend" {
 				return fmt.Errorf("native create reached before exact durable intent: ops=%+v err=%v args=%v", ops, err, args)
 			}
 			createObservedIntent = true
@@ -249,15 +257,17 @@ func TestCreatePersistsIntentBeforeNativeCallAndRecoversLostResponse(t *testing.
 	}
 	client = New(repo, runner, func() time.Time { return time.Date(2037, 1, 2, 3, 4, 5, 0, time.UTC) })
 	cleanupAppleTestClient(t, client, db)
-	_, err := client.Create(context.Background(), runtimeio.CreateSandboxRequest{Image: imageRef, Name: "frontend"})
+	req := appleCreateRequest(imageRef)
+	req.Name = "frontend"
+	_, err := client.Create(context.Background(), req)
 	if err == nil || !strings.Contains(err.Error(), "Apple container create failed") || !strings.Contains(err.Error(), "Apple container delete failed") {
 		t.Fatalf("Create() lost-response compensation error=%v", err)
 	}
 	if !createObservedIntent || nativeID == "" {
 		t.Fatal("create did not observe its durable token-bound intent before native call")
 	}
-	row, err := repo.FindByID(nativeID)
-	if err != nil || row == nil || row.NativeID != nativeID || row.AttemptToken != nativeID || row.Name != "frontend" {
+	row, err := repo.FindByID(req.PublicID)
+	if err != nil || row == nil || row.NativeID != nativeID || row.AttemptToken != nativeID || row.Name != "frontend" || row.ImageRoot != req.ImageRoot {
 		t.Fatalf("failed rollback did not retain exact ownership: row=%+v err=%v", row, err)
 	}
 	ops, err := repo.Operations("container")
@@ -267,7 +277,7 @@ func TestCreatePersistsIntentBeforeNativeCallAndRecoversLostResponse(t *testing.
 	if err := client.recovery.Run(context.Background(), ops[0].ID); err != nil {
 		t.Fatalf("same-process recovery after create response loss = %v", err)
 	}
-	row, err = repo.FindByID(nativeID)
+	row, err = repo.FindByID(req.PublicID)
 	if err != nil || row != nil {
 		t.Fatalf("reconciled create left ownership row=%+v err=%v", row, err)
 	}
@@ -314,7 +324,7 @@ func TestCreateIntentRemainsUntilRuntimeioProvenanceAdoption(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	provision, err := adapter.Create(context.Background(), sandbox.RunOptions{ID: publicID, Image: prepared, Timeout: time.Minute, Resources: sandbox.ResourceLimits{MemoryMB: 256, CPUs: 1}})
+	provision, err := adapter.Create(context.Background(), sandbox.RunOptions{ID: publicID, Image: prepared, Security: *testsupport.CompatiblePolicy(), Timeout: time.Minute, Resources: sandbox.ResourceLimits{MemoryMB: 256, CPUs: 1}})
 	if err != nil {
 		t.Fatal(err)
 	}

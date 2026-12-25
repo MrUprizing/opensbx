@@ -6,11 +6,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
 	"opensbx/internal/database"
 	"opensbx/internal/runtimeio"
-	"opensbx/internal/sandbox"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestRecoveryRejectsMalformedIntentsBeforeNativeIO(t *testing.T) {
@@ -44,9 +44,9 @@ func TestRecoverGvisorRechecksOwnersAfterStartup(t *testing.T) {
 			c.startup.Isolation = "gvisor"
 			f.createHost.Runtime = "runsc"
 			f.fail["GET /containers/container-1/json"] = tc.status
-			require.NoError(t, c.repo.CreateOwnership(database.Sandbox{
-				ID: "public", NativeID: f.containerID, RuntimeKind: "docker", Isolation: "gvisor",
-			}))
+			owner := fixtureOwner("public", f.containerID, "demo")
+			owner.Isolation = "gvisor"
+			require.NoError(t, c.repo.CreateOwnership(owner))
 			if tc.failRead > 0 {
 				f.failSandboxQuery(tc.failRead)
 			}
@@ -74,22 +74,24 @@ func TestRecoveryRetainsUnconfirmedRestart(t *testing.T) {
 		deferred            bool
 	}{
 		{"offline", "", "fixture error", true},
-		{"different ID", `{"Id":"other"}`, "identity mismatch", false},
-		{"no state", `{"Id":"container-1"}`, "state is missing", false},
-		{"restarting", `{"Id":"container-1","State":{"Restarting":true}}`, "not settled", true},
-		{"owner read", `{"Id":"container-1","State":{"Running":true}}`, errFixtureQuery.Error(), false},
-		{"stop failed", `{"Id":"container-1","State":{"Running":true}}`, "fixture error", true},
+		{"different ID", `{"Id":"other","Config":{"Labels":{"io.opensbx.attempt":"attempt-container-1"}}}`, "identity mismatch", false},
+		{"no state", `{"Id":"container-1","Config":{"Labels":{"io.opensbx.attempt":"attempt-container-1"}}}`, "state is missing", false},
+		{"restarting", `{"Id":"container-1","Config":{"Labels":{"io.opensbx.attempt":"attempt-container-1"}},"State":{"Restarting":true}}`, "not settled", true},
+		{"owner read", "", errFixtureQuery.Error(), false},
+		{"stop failed", "", "fixture error", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c, f := newDockerFixture(t)
 			id := f.containerID
-			require.NoError(t, c.repo.CreateOwnership(database.Sandbox{ID: id, NativeID: id, RuntimeKind: "docker", Security: &sandbox.SecurityPolicy{ReadOnly: true}}))
+			owner := fixtureOwner("public", id, "demo")
+			owner.Security.ReadOnly = true
+			require.NoError(t, c.repo.CreateOwnership(owner))
 			deadline := time.Now().Add(time.Hour)
 			op, err := c.repo.BeginOperation("docker", id, "restart", &deadline)
 			require.NoError(t, err)
-			if tc.inspect == "" {
+			if tc.name == "offline" {
 				f.fail["GET /containers/container-1/json"] = 500
-			} else {
+			} else if tc.inspect != "" {
 				f.handlers["GET /containers/container-1/json"] = dockerJSON(tc.inspect)
 			}
 			if tc.name == "owner read" {
@@ -115,21 +117,25 @@ func TestLostCreateResponseResolvesNameBeforeDeleting(t *testing.T) {
 	for _, scenario := range []string{"no owner", "late owner", "foreign owner", "conflicting public ID", "attempt lookup fails", "native lookup fails"} {
 		t.Run(scenario, func(t *testing.T) {
 			c, f := newDockerFixture(t)
-			op := database.Operation{ID: "docker:attempt", Token: "attempt", NativeName: "demo-attempt", RuntimeKind: "docker", Kind: "create"}
-			row := database.Sandbox{ID: "public", NativeID: f.containerID, RuntimeKind: "docker", AttemptToken: op.Token}
+			op := database.Operation{ID: "docker:attempt", Token: "attempt", PublicID: "public", NativeName: "demo-attempt", RuntimeKind: "docker", Kind: "create"}
+			row := fixtureOwner(op.PublicID, f.containerID, "demo")
+			row.AttemptToken = op.Token
 			switch scenario {
 			case "foreign owner":
+				row.ID = "foreign"
 				row.AttemptToken = "other"
 				require.NoError(t, c.repo.CreateOwnership(row))
 			case "conflicting public ID":
 				op.PublicID = "different"
 				require.NoError(t, c.repo.CreateOwnership(row))
-			case "attempt lookup fails":
-				f.failSandboxQuery(1)
-			case "native lookup fails":
-				f.failSandboxQuery(2)
 			}
 			require.NoError(t, c.repo.BeginCreate(op))
+			switch scenario {
+			case "attempt lookup fails":
+				f.failSandboxQuery(2)
+			case "native lookup fails":
+				f.failSandboxQuery(3)
+			}
 			f.handlers["GET /containers/demo-attempt/json"] = func(w http.ResponseWriter, r *http.Request) {
 				if scenario == "late owner" {
 					assert.NoError(t, c.repo.CreateOwnership(row))
@@ -165,7 +171,8 @@ func TestExpirationRechecksOwnerAndCurrentDeadline(t *testing.T) {
 			c, f := newDockerFixture(t)
 			id := f.containerID
 			deadline := time.Now().Add(-time.Minute)
-			row := database.Sandbox{ID: id, NativeID: id, RuntimeKind: "docker", ExpiresAt: &deadline, Ephemeral: true}
+			row := fixtureOwner("public", id, "demo")
+			row.ExpiresAt, row.Ephemeral = &deadline, true
 			if scenario == "renewed" {
 				later := time.Now().Add(time.Hour)
 				row.ExpiresAt, row.Ephemeral = &later, false
@@ -198,7 +205,7 @@ func TestExpirationRechecksOwnerAndCurrentDeadline(t *testing.T) {
 				require.Same(t, entry, current)
 			case "ephemeral", "shutdown":
 				require.Nil(t, current)
-				require.Equal(t, []string{"DELETE /containers/container-1"}, f.requests)
+				require.Equal(t, []string{"GET /containers/container-1/json", "DELETE /containers/container-1"}, f.requests)
 				return
 			default:
 				require.Nil(t, current)

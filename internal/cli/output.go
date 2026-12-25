@@ -1,17 +1,17 @@
-package clicompat
+package cli
 
 import "io"
 
-// Output records write failures Cobra's help printers cannot return. Data passes
+// checkedOutput records write failures Cobra's help printers cannot return. Data passes
 // through unchanged, including raw guest output and JSON.
-type Output struct {
+type checkedOutput struct {
 	Writer io.Writer
 	Err    error
 }
 
-func (o *Output) Unwrap() io.Writer { return o.Writer }
+func (o *checkedOutput) Unwrap() io.Writer { return o.Writer }
 
-func (w *Output) Write(p []byte) (int, error) {
+func (w *checkedOutput) Write(p []byte) (int, error) {
 	if w.Err != nil {
 		return 0, w.Err
 	}

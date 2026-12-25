@@ -37,16 +37,21 @@ func TestCreatePinsLocalImageUsesWholeCPUAndRollsBackNothingOnValidation(t *test
 		return nil
 	}
 	c, _ := testClient(t, r)
-	_, err := c.Create(context.Background(), runtimeio.CreateSandboxRequest{Image: "node:24", Resources: &runtimeio.ResourceLimits{CPUs: 2, Memory: 512}})
+	req := appleCreateRequest("node:24")
+	req.Resources = &runtimeio.ResourceLimits{CPUs: 2, Memory: 512}
+	created, err := c.Create(context.Background(), req)
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer c.clearTimer(created.ID)
+	adoptAppleCreation(t, c, created.ID)
 	if len(r.calls) != 3 {
 		t.Fatalf("CLI calls = %d, want local inspect/create/start", len(r.calls))
 	}
 	before := len(r.calls)
 	for _, cpu := range []float64{1.5, 0.5, 5, -1} {
-		_, err := c.Create(context.Background(), runtimeio.CreateSandboxRequest{Image: "node:24", Resources: &runtimeio.ResourceLimits{CPUs: cpu}})
+		req.Resources = &runtimeio.ResourceLimits{CPUs: cpu}
+		_, err := c.Create(context.Background(), req)
 		if err == nil {
 			t.Errorf("fractional/out-of-range CPU %v accepted", cpu)
 		}
@@ -70,6 +75,7 @@ func TestCreateRejectsImageMissAndHostileInputBeforeMutation(t *testing.T) {
 		{Image: "-danger"}, {Image: "missing:latest"}, {Image: "node:24", Env: []string{"SECRET"}},
 		{Image: "node:24", Env: []string{"BAD KEY=value"}}, {Image: "node:24", Ports: []string{"1/tcp"}},
 	} {
+		req.PublicID, req.ImageRoot = fixturePublicID, fixtureImageRoot
 		_, err := c.Create(context.Background(), req)
 		if err == nil {
 			t.Errorf("invalid or absent local image accepted: %+v", req)
@@ -110,7 +116,7 @@ func TestCreateStopsWhenLocalIndexDisappearsBeforeRetry(t *testing.T) {
 		return nil
 	}
 	c, _ := testClient(t, r)
-	_, err := c.Create(t.Context(), runtimeio.CreateSandboxRequest{Image: ref})
+	_, err := c.Create(t.Context(), appleCreateRequest(ref))
 	if !errors.Is(err, sandbox.ErrImageNotFound) || attempts != 1 {
 		t.Fatalf("create after local index removal: attempts=%d error=%v", attempts, err)
 	}
@@ -147,7 +153,7 @@ func TestCreateFailureDeletesOnlyTheNewOwnedContainer(t *testing.T) {
 		return nil
 	}
 	c, _ := testClient(t, r)
-	if _, err := c.Create(context.Background(), runtimeio.CreateSandboxRequest{Image: "node:24"}); err == nil {
+	if _, err := c.Create(context.Background(), appleCreateRequest("node:24")); err == nil {
 		t.Fatal("create unexpectedly succeeded after start failures")
 	}
 	if len(created) != 3 {
@@ -183,13 +189,15 @@ func TestCreatePinsCanonicalOpenSBXCacheReferenceWithoutNativePull(t *testing.T)
 		return nil
 	}
 	client, _ := testClient(t, runner)
-	created, err := client.Create(context.Background(), runtimeio.CreateSandboxRequest{Image: ref})
+	created, err := client.Create(context.Background(), appleCreateRequest(ref))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if nativeID == "" || created.ID != nativeID {
 		t.Fatalf("Create response=%+v native ID=%q", created, nativeID)
 	}
+	defer client.clearTimer(created.ID)
+	adoptAppleCreation(t, client, created.ID)
 	if len(runner.calls) != 3 {
 		t.Fatalf("native calls=%v, want inventory/create/start only", runner.calls)
 	}
@@ -216,7 +224,7 @@ func TestCreateClassifiesMissingVminitOfflineAndDoesNotRetry(t *testing.T) {
 		return nil
 	}
 	client, _ := testClient(t, runner)
-	_, err := client.Create(context.Background(), runtimeio.CreateSandboxRequest{Image: imageRef})
+	_, err := client.Create(context.Background(), appleCreateRequest(imageRef))
 	if !errors.Is(err, errOfflineImageUnavailable) {
 		t.Fatalf("offline sentinel=%v want %v", err, errOfflineImageUnavailable)
 	}

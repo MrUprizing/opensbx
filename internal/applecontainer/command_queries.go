@@ -48,7 +48,7 @@ func (c *Client) observedDetail(ctx context.Context, row database.Command) (runt
 	d.Unobserved = latest.ExitCode == nil
 	return d, nil
 }
-func (c *Client) ListCommands(ctx context.Context, sandbox string, page *domain.CommandPage) ([]runtimeio.CommandDetail, *domain.CommandCursor, error) {
+func (c *Client) ListCommands(ctx context.Context, sandbox string, page domain.CommandPage) ([]runtimeio.CommandDetail, *domain.CommandCursor, error) {
 	if _, err := c.owned(sandbox); err != nil {
 		return nil, nil, err
 	}

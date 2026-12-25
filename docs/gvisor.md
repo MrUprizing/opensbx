@@ -64,7 +64,7 @@ These checks trust the local Docker daemon and the administrator's runtime
 mapping; they are not binary attestation.
 
 The execution database stores the isolation selection separately from the
-backend and profile. Legacy rows without a selection count as `default`.
+backend and profile. Every Docker owner records `default` or `gvisor`.
 Startup refuses incompatible rows in either direction. To switch, use the
 original configuration to remove unwanted sandboxes first, or stop that
 daemon and start with a separate `--data-dir`. Stopping a sandbox alone

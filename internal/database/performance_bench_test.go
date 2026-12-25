@@ -2,6 +2,7 @@ package database
 
 import (
 	"fmt"
+	"opensbx/internal/testsupport"
 	"path/filepath"
 	"slices"
 	"sync"
@@ -19,7 +20,7 @@ func BenchmarkSQLiteMixed(b *testing.B) {
 			for i := range workers {
 				id := fmt.Sprintf("sandbox-%d", i)
 				ids[i] = id
-				if err := repo.CreateOwnership(Sandbox{ID: id, Name: id}); err != nil {
+				if err := repo.CreateOwnership(Sandbox{NativeID: id, RuntimeKind: "docker", AttemptToken: id, Isolation: "default", Security: testsupport.CompatiblePolicy(), ID: id, Name: id}); err != nil {
 					b.Fatal(err)
 				}
 			}
@@ -79,9 +80,9 @@ func BenchmarkSQLiteScale(b *testing.B) {
 			db := repo.db
 			// Bulk seed outside the measurements, with sortable public IDs.
 			const series = `WITH RECURSIVE seq(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM seq WHERE i+1 < ?) `
-			if err := db.Exec(series+`INSERT INTO sandboxes (id, native_id, name, runtime_kind, image)
+			if err := db.Exec(series+`INSERT INTO sandboxes (id, native_id, name, runtime_kind, isolation, attempt_token, security, warm, image_root)
 				SELECT printf('public-%06d', i), printf('native-%06d', i), printf('sandbox-%06d', i),
-				'docker', 'node:25-alpine' FROM seq`, size).Error; err != nil {
+				'docker', 'default', printf('attempt-%06d', i), '{"Version":1,"Profile":"compatible","Network":"default"}', false, 'sha256:test' FROM seq`, size).Error; err != nil {
 				b.Fatal(err)
 			}
 			if err := db.Exec(series+`INSERT INTO commands (id, sandbox_id, name, args, started_at)
@@ -96,7 +97,9 @@ func BenchmarkSQLiteScale(b *testing.B) {
 				{"native-first", "native-000000", "native-000000", repo.FindByID},
 				{"native-last", last, last, repo.FindByID},
 				{"native-miss", "missing", "", repo.FindByID},
-				{"name-last", fmt.Sprintf("sandbox-%06d", size-1), last, repo.FindByName},
+				{"name-last", fmt.Sprintf("sandbox-%06d", size-1), fmt.Sprintf("public-%06d", size-1), func(name string) (*Sandbox, error) {
+					return repo.NamedOwner("docker", name)
+				}},
 			} {
 				b.Run(tc.label, func(b *testing.B) {
 					b.ReportAllocs()
@@ -109,18 +112,19 @@ func BenchmarkSQLiteScale(b *testing.B) {
 				})
 			}
 			b.Run("history", func(b *testing.B) {
+				page := sandbox.CommandPage{Limit: sandbox.DefaultCommandPageSize}
 				b.ReportAllocs()
 				for b.Loop() {
-					rows, err := repo.FindCommandsBySandbox("native-000000")
-					if err != nil || len(rows) != size || rows[size-1].SandboxID != "native-000000" {
-						b.Fatalf("history: rows=%d err=%v", len(rows), err)
+					rows, next, err := repo.FindCommandPage("native-000000", page)
+					if err != nil || len(rows) != page.Limit || rows[0].SandboxID != "native-000000" || next == nil || next.ID != sandbox.CommandID(rows[page.Limit-1].ID) {
+						b.Fatalf("first page: rows=%d next=%v err=%v", len(rows), next, err)
 					}
 				}
 			})
 			b.Run("history-page", func(b *testing.B) {
 				// Seek near the end without reading the preceding pages.
 				at := size - 101
-				page := &sandbox.CommandPage{Limit: 50, After: &sandbox.CommandCursor{
+				page := sandbox.CommandPage{Limit: 50, After: &sandbox.CommandCursor{
 					StartedAt: int64(at), ID: sandbox.CommandID(fmt.Sprintf("cmd-%06d", at)),
 				}}
 				b.ReportAllocs()
@@ -210,7 +214,7 @@ func BenchmarkSQLiteRepositoryCommandHistory(b *testing.B) {
 		if repo.native {
 			sandboxID = "native-000000"
 		}
-		_, err := repo.FindCommandsBySandbox(sandboxID)
+		_, _, err := repo.FindCommandPage(sandboxID, sandbox.CommandPage{Limit: sandbox.DefaultCommandPageSize})
 		return err
 	})
 }
@@ -250,7 +254,7 @@ func newPerformanceRepository(b *testing.B, mode string, size int) *Repository {
 	for i := 0; i < size; i++ {
 		publicID := fmt.Sprintf("public-%06d", i)
 		nativeID := fmt.Sprintf("native-%06d", i)
-		if err := repo.CreateOwnership(Sandbox{ID: publicID, NativeID: nativeID, RuntimeKind: "benchmark", Name: fmt.Sprintf("sandbox-%06d", i), Image: "node:25-alpine"}); err != nil {
+		if err := repo.CreateOwnership(Sandbox{AttemptToken: nativeID, Security: testsupport.CompatiblePolicy(), ID: publicID, NativeID: nativeID, RuntimeKind: "benchmark", Name: fmt.Sprintf("sandbox-%06d", i), ImageRoot: "node:25-alpine"}); err != nil {
 			b.Fatalf("seed sandbox %d: %v", i, err)
 		}
 	}
@@ -314,12 +318,13 @@ func validatePerformanceRepository(b *testing.B, repo *Repository, size int) {
 	if row.ID != publicID {
 		b.Fatalf("view lookup ID=%q, want=%q", row.ID, publicID)
 	}
-	commands, err := repo.FindCommandsBySandbox(lookupID)
+	page := sandbox.CommandPage{Limit: sandbox.DefaultCommandPageSize}
+	commands, next, err := repo.FindCommandPage(lookupID, page)
 	if err != nil {
 		b.Fatal(err)
 	}
-	if len(commands) != size {
-		b.Fatalf("command-history fixture rows=%d, want=%d", len(commands), size)
+	if len(commands) != min(size, page.Limit) || (next != nil) != (size > page.Limit) {
+		b.Fatalf("command-history fixture rows=%d, next=%v, size=%d", len(commands), next, size)
 	}
 	for i, command := range commands {
 		wantCommandID := fmt.Sprintf("cmd-%06d", i)

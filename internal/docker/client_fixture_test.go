@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"opensbx/internal/testsupport"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"opensbx/internal/database"
+	"opensbx/internal/runtimeio"
 	"opensbx/internal/sandbox"
 
 	"github.com/moby/moby/api/types/container"
@@ -166,16 +168,43 @@ func newDockerFixture(t *testing.T) (*Client, *dockerAPIFixture) {
 	return newDockerFixtureWithRoundTripper(t, nil)
 }
 
+func fixtureOwner(publicID, nativeID, name string) database.Sandbox {
+	return database.Sandbox{
+		ID: publicID, NativeID: nativeID, Name: name, RuntimeKind: "docker",
+		Isolation: "default", AttemptToken: "attempt-" + nativeID, ImageRoot: "sha256:root",
+		Security: testsupport.CompatiblePolicy(),
+	}
+}
+
+func fixtureCreateRequest(t *testing.T, image string) runtimeio.CreateSandboxRequest {
+	t.Helper()
+	id, err := sandbox.NewID()
+	require.NoError(t, err)
+	return runtimeio.CreateSandboxRequest{
+		PublicID: string(id), Image: image, ImageRoot: "sha256:root",
+		Security: *testsupport.CompatiblePolicy(),
+	}
+}
+
+func adoptFixtureCreation(t *testing.T, ctx context.Context, c *Client, id string) *database.Sandbox {
+	t.Helper()
+	row, err := c.repo.FindByNativeID(id)
+	require.NoError(t, err)
+	require.NotNil(t, row)
+	require.NoError(t, c.AdoptCreation(ctx, *row))
+	return row
+}
+
 func newOwnedFixture(t *testing.T) (*Client, *dockerAPIFixture) {
 	t.Helper()
 	c, f := newDockerFixture(t)
-	require.NoError(t, c.repo.CreateOwnership(database.Sandbox{
-		ID: "public", NativeID: f.containerID, Name: "demo", RuntimeKind: "docker", AttemptToken: "attempt",
-		Security: &sandbox.SecurityPolicy{},
-	}))
-	c.repo = c.repo.NativeView()
-	f.containerLabels = map[string]string{ownerLabel: "attempt"}
+	seedDockerLifecycleOwner(t, c, f.containerID)
 	return c, f
+}
+
+func seedDockerLifecycleOwner(t *testing.T, c *Client, id string) {
+	t.Helper()
+	require.NoError(t, c.repo.CreateOwnership(fixtureOwner("public", id, "demo")))
 }
 
 func dockerJSON(body string) http.HandlerFunc {
@@ -197,6 +226,7 @@ func (f *dockerAPIFixture) failSandboxQuery(n int32) {
 func newDockerFixtureWithRoundTripper(t *testing.T, roundTripper http.RoundTripper) (*Client, *dockerAPIFixture) {
 	t.Helper()
 	fixture := &dockerAPIFixture{t: t, fail: map[string]int{}, containerID: "container-1", running: true, stopDone: make(chan struct{}, 8), execRecords: make(map[string]dockerExecRecord), guestProcesses: make(map[int]fakeGuestProcess)}
+	fixture.containerLabels = map[string]string{ownerLabel: "attempt-" + fixture.containerID}
 	server := httptest.NewServer(http.HandlerFunc(fixture.serveHTTP))
 	t.Cleanup(server.Close)
 	dockerHost := strings.TrimPrefix(server.URL, "http://")
@@ -220,7 +250,7 @@ func newDockerFixtureWithRoundTripper(t *testing.T, roundTripper http.RoundTripp
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = sqlDB.Close() })
-	dc := &Client{cli: cli, repo: database.NewRepository(db)}
+	dc := &Client{cli: cli, repo: database.NewRepository(db).NativeView()}
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 		defer cancel()

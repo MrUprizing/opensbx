@@ -7,11 +7,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stretchr/testify/require"
-	"gorm.io/gorm"
 	"opensbx/internal/database"
 	"opensbx/internal/runtimeio"
 	"opensbx/internal/sandbox"
+
+	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 func TestCanceledLifecycleRequestsNeverReachRuntime(t *testing.T) {
@@ -30,7 +31,7 @@ func TestCanceledLifecycleRequestsNeverReachRuntime(t *testing.T) {
 	require.ErrorIs(t, err, context.Canceled)
 	_, err = c.Restart(ctx, fixtureID)
 	require.ErrorIs(t, err, context.Canceled)
-	_, err = c.Create(ctx, runtimeio.CreateSandboxRequest{Image: row.Image})
+	_, err = c.Create(ctx, appleCreateRequest("node:24"))
 	require.ErrorIs(t, err, context.Canceled)
 	_, err = c.Inspect(ctx, fixtureID)
 	require.ErrorIs(t, err, context.Canceled)
@@ -52,7 +53,7 @@ func TestCanceledLifecycleRequestsNeverReachRuntime(t *testing.T) {
 func TestForeignRuntimeRejectedBeforeNativeCalls(t *testing.T) {
 	c, repo, _ := lifecycleFixture(t, expectCLI(t))
 	row := fixtureOwner()
-	row.RuntimeKind = "docker"
+	row.RuntimeKind, row.Isolation = "docker", "default"
 	require.NoError(t, repo.CreateOwnership(row))
 	ctx := t.Context()
 	for _, call := range []func(context.Context, string) error{c.Stop, c.Remove, c.Pause, c.Resume} {
@@ -67,7 +68,7 @@ func TestForeignRuntimeRejectedBeforeNativeCalls(t *testing.T) {
 	require.ErrorIs(t, err, sandbox.ErrNotFound)
 	_, err = c.ReadFile(ctx, fixtureID, "/tmp/file")
 	require.ErrorIs(t, err, sandbox.ErrNotFound)
-	_, _, err = c.ListCommands(ctx, fixtureID, nil)
+	_, _, err = c.ListCommands(ctx, fixtureID, sandbox.CommandPage{Limit: 50})
 	require.ErrorIs(t, err, sandbox.ErrNotFound)
 	_, err = c.ExecCommand(ctx, fixtureID, runtimeio.ExecCommandRequest{Command: "true"})
 	require.ErrorIs(t, err, sandbox.ErrNotFound)
@@ -158,16 +159,13 @@ func TestLifecyclePersistenceFailureRetainsIntentForReconciliation(t *testing.T)
 	}
 }
 
-func TestStopMissingGuestClearsStaleDeadlineAndInvalidatesOnce(t *testing.T) {
+func TestStopMissingGuestClearsStaleDeadline(t *testing.T) {
 	c, repo, _ := lifecycleFixture(t, expectCLI(t, inventoryStep("[]")))
 	row := fixtureOwner()
 	row.ExpiresAt = timePointer(c.now().Add(time.Hour))
 	require.NoError(t, repo.CreateOwnership(row))
 	c.scheduleDeadline(fixtureID, *row.ExpiresAt, time.Hour)
-	var changed []string
-	c.SetCacheInvalidator(func(id string) { changed = append(changed, id) })
 	require.ErrorIs(t, c.Stop(t.Context(), fixtureID), sandbox.ErrNotFound)
-	require.Equal(t, []string{fixtureID}, changed)
 	require.Nil(t, c.getTimerEntry(fixtureID))
 	require.NoError(t, repo.RequireIdle("container", fixtureID))
 	stored, err := repo.FindByID(row.ID)
@@ -233,9 +231,9 @@ func TestShutdownSkipsUnresolvedWorkAndDeletesEphemeralGuest(t *testing.T) {
 	row, _ := warmFixture(c.now())
 	require.NoError(t, repo.CreateOwnership(row))
 	const other = "opensbx-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
-	op := database.Operation{ID: "container:" + other, PublicID: other, NativeID: other, RuntimeKind: "container", Token: other, Kind: "create"}
+	op := database.Operation{ID: "container:" + other, PublicID: other, PublicName: other, NativeID: other, RuntimeKind: "container", Token: other, Kind: "create"}
 	require.NoError(t, repo.BeginCreate(op))
-	require.NoError(t, repo.CommitCreation(op, database.Sandbox{ID: other, NativeID: other, AttemptToken: other, RuntimeKind: "container"}, true))
+	require.NoError(t, repo.CommitCreation(op, appleOwner(other)))
 	c.Shutdown(t.Context())
 	stored, err := repo.FindByID(row.ID)
 	require.NoError(t, err)

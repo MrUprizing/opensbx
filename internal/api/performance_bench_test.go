@@ -7,9 +7,10 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/gin-gonic/gin"
 	"opensbx/internal/api"
 	"opensbx/internal/sandbox"
+
+	"github.com/gin-gonic/gin"
 )
 
 const performanceAPIKey = "benchmark-only-key"
@@ -33,7 +34,11 @@ func (a *performanceApplication) Inspect(_ context.Context, id sandbox.SandboxID
 	result.Summary.ID = id
 	return result, nil
 }
-func (a *performanceApplication) ListCommands(context.Context, sandbox.SandboxID, *sandbox.CommandPage) ([]sandbox.Command, *sandbox.CommandCursor, error) {
+func (a *performanceApplication) ListCommands(_ context.Context, _ sandbox.SandboxID, page sandbox.CommandPage) ([]sandbox.Command, *sandbox.CommandCursor, error) {
+	if len(a.commands) > page.Limit {
+		last := a.commands[page.Limit-1]
+		return a.commands[:page.Limit], &sandbox.CommandCursor{StartedAt: last.StartedAt, ID: last.ID}, nil
+	}
 	return a.commands, nil, nil
 }
 

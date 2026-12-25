@@ -54,7 +54,7 @@ func newStore(t *testing.T) *Store {
 	require.NoError(t, catalog.Import(ctx, archive, ref, platform))
 	artifact, err := catalog.Resolve(ctx, ref, platform)
 	require.NoError(t, err)
-	require.NoError(t, repo.CreateOwnership(database.Sandbox{ID: "source", RuntimeKind: "docker",
+	require.NoError(t, repo.CreateOwnership(database.Sandbox{NativeID: "source", AttemptToken: "source", Isolation: "default", ID: "source", RuntimeKind: "docker",
 		ImageManifest: artifact.Manifest.Digest.String(), Security: &sandbox.SecurityPolicy{Version: 1, Profile: "compatible", Network: "none"}}))
 	require.NoError(t, catalog.Remove(ctx, ref, false))
 	store, err := Open(ctx, filepath.Join(dir, "snapshots"), repo, catalog, sandbox.Capabilities{Runtime: "docker",

@@ -31,7 +31,7 @@ func (c *Client) Inspect(ctx context.Context, id string) (runtimeio.SandboxDetai
 	if err != nil {
 		return d, err
 	}
-	return runtimeio.SandboxDetail{ID: id, Name: row.Name, Image: row.Image, Status: state, Running: state == "running",
+	return runtimeio.SandboxDetail{ID: id, Name: row.Name, Image: row.ImageRoot, Status: state, Running: state == "running",
 		Ports: m.Request.Ports, Resources: runtimeio.ResourceLimits{CPUs: float64(m.Request.CPUs), Memory: m.Request.Memory},
 		ExpiresAt: row.ExpiresAt, StartedAt: m.Started, FinishedAt: m.Finished}, nil
 }
@@ -54,7 +54,7 @@ func (c *Client) List(ctx context.Context) ([]runtimeio.SandboxSummary, error) {
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, runtimeio.SandboxSummary{ID: row.NativeID, Name: row.Name, Image: row.Image, Status: state, State: state, Ports: m.Request.Ports, ExpiresAt: row.ExpiresAt})
+		out = append(out, runtimeio.SandboxSummary{ID: row.NativeID, Name: row.Name, Image: row.ImageRoot, Status: state, State: state, Ports: m.Request.Ports, ExpiresAt: row.ExpiresAt})
 	}
 	return out, nil
 }

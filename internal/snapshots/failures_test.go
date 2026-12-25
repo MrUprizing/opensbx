@@ -61,7 +61,6 @@ func TestCaptureRejectsInvalidNamesAndIneligibleSourcesBeforeExport(t *testing.T
 		{"warm", func(row *database.Sandbox) { row.Warm = true }, sandbox.ErrNotFound},
 		{"ephemeral", func(row *database.Sandbox) { row.Ephemeral = true }, sandbox.ErrSnapshotConflict},
 		{"foreign", func(row *database.Sandbox) { row.RuntimeKind = "other" }, sandbox.ErrSnapshotConflict},
-		{"legacy", func(row *database.Sandbox) { row.Security = nil }, sandbox.ErrSnapshotConflict},
 		{"unmanaged", func(row *database.Sandbox) { row.ImageManifest = "" }, sandbox.ErrSnapshotConflict},
 		{"missing base", func(row *database.Sandbox) { row.BaseManifest = "sha256:" + strings.Repeat("0", 64) }, sandbox.ErrUnsupported},
 	} {

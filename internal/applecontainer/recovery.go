@@ -11,14 +11,14 @@ import (
 )
 
 func (c *Client) AdoptCreation(ctx context.Context, row database.Sandbox) error {
-	unlock, err := c.lifecycle.Lock(ctx, row.RuntimeID())
+	unlock, err := c.lifecycle.Lock(ctx, row.NativeID)
 	if err != nil {
 		return err
 	}
 	defer unlock()
 	err = c.repo.UpdateProvenance(row, true)
 	if err == nil {
-		c.createAttempts.Delete(row.RuntimeID())
+		c.createAttempts.Delete(row.NativeID)
 	}
 	return err
 }
@@ -110,7 +110,6 @@ func (c *Client) reconcile(ctx context.Context, op database.Operation) error {
 			}
 		}
 		c.clearCommands(op.NativeID)
-		c.changed(op.NativeID)
 		if err := repo.DeleteOperation(op); err != nil {
 			return err
 		}
@@ -127,7 +126,6 @@ func (c *Client) reconcile(ctx context.Context, op database.Operation) error {
 			return err
 		}
 		c.clearTimer(op.NativeID)
-		c.changed(op.NativeID)
 		return nil
 	case "start", "restart":
 		if found && info.Status.State != "running" && info.Status.State != "stopped" {
@@ -148,7 +146,7 @@ func (c *Client) reconcile(ctx context.Context, op database.Operation) error {
 				if row == nil {
 					return sandbox.ErrNotFound
 				}
-				if row.Security != nil && verifySecurity(info, *row.Security) != nil {
+				if verifySecurity(info, *row.Security) != nil {
 					if err := c.stopNative(ctx, op.NativeID); err != nil {
 						return runtimeio.DeferRecovery(err)
 					}
@@ -164,7 +162,6 @@ func (c *Client) reconcile(ctx context.Context, op database.Operation) error {
 		if err := repo.CompleteOperation(op, ports, deadline); err != nil {
 			return err
 		}
-		c.changed(op.NativeID)
 		if deadline != nil {
 			c.scheduleDeadline(op.NativeID, *deadline, deadline.Sub(c.now()))
 		} else {

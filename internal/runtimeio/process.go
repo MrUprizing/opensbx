@@ -18,7 +18,7 @@ func (a *Adapter) ExecCommand(ctx context.Context, id sandbox.SandboxID, req san
 	if err != nil {
 		return sandbox.Command{}, err
 	}
-	item, err := a.engine.ExecCommand(ctx, row.RuntimeID(), ExecCommandRequest{Command: req.Command, Args: req.Args, Cwd: req.Cwd, Env: req.Env})
+	item, err := a.engine.ExecCommand(ctx, row.NativeID, ExecCommandRequest{Command: req.Command, Args: req.Args, Cwd: req.Cwd, Env: req.Env})
 	return command(item, id, err)
 }
 func (a *Adapter) GetCommand(ctx context.Context, id sandbox.SandboxID, cmd sandbox.CommandID) (sandbox.Command, error) {
@@ -26,15 +26,15 @@ func (a *Adapter) GetCommand(ctx context.Context, id sandbox.SandboxID, cmd sand
 	if err != nil {
 		return sandbox.Command{}, err
 	}
-	item, err := a.engine.GetCommand(ctx, row.RuntimeID(), string(cmd))
+	item, err := a.engine.GetCommand(ctx, row.NativeID, string(cmd))
 	return command(item, id, err)
 }
-func (a *Adapter) ListCommands(ctx context.Context, id sandbox.SandboxID, page *sandbox.CommandPage) ([]sandbox.Command, *sandbox.CommandCursor, error) {
+func (a *Adapter) ListCommands(ctx context.Context, id sandbox.SandboxID, page sandbox.CommandPage) ([]sandbox.Command, *sandbox.CommandCursor, error) {
 	row, err := a.native(id)
 	if err != nil {
 		return nil, nil, err
 	}
-	items, next, err := a.engine.ListCommands(ctx, row.RuntimeID(), page)
+	items, next, err := a.engine.ListCommands(ctx, row.NativeID, page)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -50,7 +50,7 @@ func (a *Adapter) KillCommand(ctx context.Context, id sandbox.SandboxID, cmd san
 	if err != nil {
 		return sandbox.Command{}, err
 	}
-	item, err := a.engine.KillCommand(ctx, row.RuntimeID(), string(cmd), signal)
+	item, err := a.engine.KillCommand(ctx, row.NativeID, string(cmd), signal)
 	return command(item, id, err)
 }
 func (a *Adapter) WaitCommand(ctx context.Context, id sandbox.SandboxID, cmd sandbox.CommandID) (sandbox.Command, error) {
@@ -58,7 +58,7 @@ func (a *Adapter) WaitCommand(ctx context.Context, id sandbox.SandboxID, cmd san
 	if err != nil {
 		return sandbox.Command{}, err
 	}
-	item, err := a.engine.WaitCommand(ctx, row.RuntimeID(), string(cmd))
+	item, err := a.engine.WaitCommand(ctx, row.NativeID, string(cmd))
 	return command(item, id, err)
 }
 func (a *Adapter) GetCommandLogs(ctx context.Context, id sandbox.SandboxID, cmd sandbox.CommandID) (sandbox.Logs, error) {
@@ -66,7 +66,7 @@ func (a *Adapter) GetCommandLogs(ctx context.Context, id sandbox.SandboxID, cmd 
 	if err != nil {
 		return sandbox.Logs{}, err
 	}
-	item, err := a.engine.GetCommandLogs(ctx, row.RuntimeID(), string(cmd))
+	item, err := a.engine.GetCommandLogs(ctx, row.NativeID, string(cmd))
 	return sandbox.Logs{Stdout: item.Stdout, Stderr: item.Stderr, ExitCode: item.ExitCode}, err
 }
 func (a *Adapter) StreamCommandLogs(ctx context.Context, id sandbox.SandboxID, cmd sandbox.CommandID) (io.ReadCloser, io.ReadCloser, error) {
@@ -74,35 +74,35 @@ func (a *Adapter) StreamCommandLogs(ctx context.Context, id sandbox.SandboxID, c
 	if err != nil {
 		return nil, nil, err
 	}
-	return a.engine.StreamCommandLogs(ctx, row.RuntimeID(), string(cmd))
+	return a.engine.StreamCommandLogs(ctx, row.NativeID, string(cmd))
 }
 func (a *Adapter) ReadFile(ctx context.Context, id sandbox.SandboxID, path string) (string, error) {
 	row, err := a.native(id)
 	if err != nil {
 		return "", err
 	}
-	return a.engine.ReadFile(ctx, row.RuntimeID(), path)
+	return a.engine.ReadFile(ctx, row.NativeID, path)
 }
 func (a *Adapter) WriteFile(ctx context.Context, id sandbox.SandboxID, path, content string) error {
 	row, err := a.native(id)
 	if err != nil {
 		return err
 	}
-	return a.engine.WriteFile(ctx, row.RuntimeID(), path, content)
+	return a.engine.WriteFile(ctx, row.NativeID, path, content)
 }
 func (a *Adapter) DeleteFile(ctx context.Context, id sandbox.SandboxID, path string) error {
 	row, err := a.native(id)
 	if err != nil {
 		return err
 	}
-	return a.engine.DeleteFile(ctx, row.RuntimeID(), path)
+	return a.engine.DeleteFile(ctx, row.NativeID, path)
 }
 func (a *Adapter) ListDir(ctx context.Context, id sandbox.SandboxID, path string) (string, error) {
 	row, err := a.native(id)
 	if err != nil {
 		return "", err
 	}
-	return a.engine.ListDir(ctx, row.RuntimeID(), path)
+	return a.engine.ListDir(ctx, row.NativeID, path)
 }
 
 var _ sandbox.Runtime = (*Adapter)(nil)

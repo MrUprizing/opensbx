@@ -13,8 +13,7 @@ type SecurityCapabilities struct {
 	PIDs, Storage, BoundedTmp                                   bool
 }
 
-// SecurityPolicy is the resolved, immutable creation policy. A nil policy on
-// an existing sandbox means that no enforcement record is available.
+// SecurityPolicy is the resolved, immutable creation policy.
 type SecurityPolicy struct {
 	Version                                        int
 	Profile, Network                               string

@@ -8,7 +8,6 @@ import (
 	"strings"
 	"testing"
 
-	"opensbx/internal/database"
 	"opensbx/internal/sandbox"
 )
 
@@ -24,7 +23,9 @@ func TestRoutingUsesOneOwnedInventorySnapshotForStateAndPublishedPorts(t *testin
 		return nil
 	}
 	client, repo := testClient(t, runner)
-	if err := repo.Save(database.Sandbox{ID: publicID, NativeID: nativeID, Name: "demo", Port: "3000/tcp"}); err != nil {
+	owner := appleOwner(nativeID)
+	owner.ID, owner.Name, owner.Port = publicID, "demo", "3000/tcp"
+	if err := repo.Save(owner); err != nil {
 		t.Fatal(err)
 	}
 	state, err := client.Routing(context.Background(), nativeID)
@@ -61,7 +62,9 @@ func TestRoutingRejectsUnownedNativeIDAndMalformedPublishedPorts(t *testing.T) {
 			}}
 			client, repo := testClient(t, runner)
 			if tc.saveOwnership {
-				if err := repo.Save(database.Sandbox{ID: "sbx-ffffffffffffffffffffffffffffffff", NativeID: nativeID, Name: "owned", Port: "3000/tcp"}); err != nil {
+				owner := appleOwner(nativeID)
+				owner.ID, owner.Name, owner.Port = "sbx-ffffffffffffffffffffffffffffffff", "owned", "3000/tcp"
+				if err := repo.Save(owner); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -94,10 +97,12 @@ func TestDiscardCreatedTouchesOnlyExactOwnedRuntimeID(t *testing.T) {
 		return nil
 	}
 	client, repo := testClient(t, runner)
-	if err := repo.Save(database.Sandbox{ID: "sbx-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", NativeID: nativeID, Name: "created"}); err != nil {
+	owner := appleOwner(nativeID)
+	owner.ID, owner.Name = "sbx-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "created"
+	if err := repo.Save(owner); err != nil {
 		t.Fatal(err)
 	}
-	if err := repo.Save(database.Sandbox{ID: siblingID, NativeID: siblingID, Name: "sibling"}); err != nil {
+	if err := repo.Save(appleOwner(siblingID)); err != nil {
 		t.Fatal(err)
 	}
 	client.scheduleLocked(nativeID, 600)
@@ -110,7 +115,7 @@ func TestDiscardCreatedTouchesOnlyExactOwnedRuntimeID(t *testing.T) {
 	if _, ok := client.timers[nativeID]; ok {
 		t.Fatal("discard left a live TTL timer")
 	}
-	if _, err := repo.FindByID("sbx-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"); err != nil {
+	if _, err := repo.FindByID(owner.ID); err != nil {
 		t.Fatalf("adapter transaction should own DB rollback, lookup error=%v", err)
 	}
 	if row, err := repo.FindByID(siblingID); err != nil || row == nil {
@@ -129,7 +134,7 @@ func TestDiscardCreatedRejectsLabelMismatchAndNeverDeletesUnverifiedResource(t *
 		return nil
 	}
 	client, repo := testClient(t, runner)
-	if err := repo.Save(database.Sandbox{ID: id, NativeID: id, RuntimeKind: "container", AttemptToken: id, Name: "owned"}); err != nil {
+	if err := repo.Save(appleOwner(id)); err != nil {
 		t.Fatal(err)
 	}
 	if err := client.DiscardCreated(context.Background(), id); err == nil || !strings.Contains(err.Error(), "ownership label mismatch") {
@@ -155,15 +160,15 @@ func TestDiscardCreatedCancelsOnlyAttachedCommandsAndClearsOwnedTracking(t *test
 		return nil
 	}
 	client, repo := testClient(t, runner)
-	if err := repo.Save(database.Sandbox{ID: publicID, NativeID: nativeID, Name: "owned-sandbox"}); err != nil {
+	owner := appleOwner(nativeID)
+	owner.ID, owner.Name = publicID, "owned-sandbox"
+	if err := repo.Save(owner); err != nil {
 		t.Fatal(err)
 	}
 	client.scheduleLocked(nativeID, 600)
 	client.finished[nativeID] = "old-finish"
 	process := newControlledProcess()
 	client.commands["cmd-attached"] = &runningCommand{sandboxID: nativeID, process: process, done: make(chan struct{})}
-	var invalidated []string
-	client.SetCacheInvalidator(func(name string) { invalidated = append(invalidated, name) })
 	if err := client.DiscardCreated(context.Background(), nativeID); err != nil {
 		t.Fatal(err)
 	}
@@ -178,8 +183,5 @@ func TestDiscardCreatedCancelsOnlyAttachedCommandsAndClearsOwnedTracking(t *test
 	}
 	if _, ok := client.commands["cmd-attached"]; ok {
 		t.Fatal("compensation left command in ownership map")
-	}
-	if !reflect.DeepEqual(invalidated, []string{nativeID}) {
-		t.Fatalf("compensation invalidated routes for %v", invalidated)
 	}
 }

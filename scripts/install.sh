@@ -85,9 +85,6 @@ main() {
     download "https://api.github.com/repos/${REPO}/releases/latest" "$tmpdir/release.json"
     release_tag="$(sed -nE 's/.*"tag_name"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p' "$tmpdir/release.json")"
     [[ -n "$release_tag" ]] || die "Could not resolve the latest release"
-    if [[ "$release_tag" == v0.9.2 ]]; then
-      die "The latest release (v0.9.2) predates the CLI. Build from source as described in the README or set OPENSBX_VERSION=v0.9.2 for the legacy server."
-    fi
   fi
   version="${release_tag#v}"
   [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+([-+][A-Za-z0-9.+-]+)?$ ]] || die "Invalid release version"

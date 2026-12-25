@@ -133,7 +133,7 @@ func (c *Client) GetCommand(ctx context.Context, id, cmd string) (runtimeio.Comm
 	return commandDetail(row), nil
 }
 
-func (c *Client) ListCommands(ctx context.Context, id string, page *sandbox.CommandPage) ([]runtimeio.CommandDetail, *sandbox.CommandCursor, error) {
+func (c *Client) ListCommands(ctx context.Context, id string, page sandbox.CommandPage) ([]runtimeio.CommandDetail, *sandbox.CommandCursor, error) {
 	if _, err := c.owned(id); err != nil {
 		return nil, nil, err
 	}

@@ -22,9 +22,10 @@ func TestRecoverRegistersRetryForEveryOverdueSandboxBeforeCallerCancellation(t *
 	dc.repo = database.NewRepository(db).NativeView()
 	deadline := time.Now().Add(-time.Minute).UTC()
 	for _, row := range []database.Sandbox{
-		{ID: "public-a", NativeID: "container-1", RuntimeKind: "docker", Name: "first", ExpiresAt: &deadline},
-		{ID: "public-b", NativeID: "container-2", RuntimeKind: "docker", Name: "second", ExpiresAt: &deadline},
+		fixtureOwner("public-a", "container-1", "first"),
+		fixtureOwner("public-b", "container-2", "second"),
 	} {
+		row.ExpiresAt = &deadline
 		if err := dc.repo.CreateOwnership(row); err != nil {
 			t.Fatal(err)
 		}
@@ -76,9 +77,10 @@ func TestRecoverInternalWarmupRegistersAllDeadlinesAndReturnsForListenerStartup(
 	dc.repo = database.NewRepository(db).NativeView()
 	deadline := time.Now().Add(-time.Minute).UTC()
 	for _, row := range []database.Sandbox{
-		{ID: "public-a", NativeID: "container-1", RuntimeKind: "docker", Name: "first", ExpiresAt: &deadline},
-		{ID: "public-b", NativeID: "container-2", RuntimeKind: "docker", Name: "second", ExpiresAt: &deadline},
+		fixtureOwner("public-a", "container-1", "first"),
+		fixtureOwner("public-b", "container-2", "second"),
 	} {
+		row.ExpiresAt = &deadline
 		if err := dc.repo.CreateOwnership(row); err != nil {
 			t.Fatal(err)
 		}

@@ -15,6 +15,13 @@ import (
 	"github.com/moby/moby/api/types/container"
 )
 
+func (f *dockerAPIFixture) inspectWithHostConfig(w http.ResponseWriter, host string) {
+	f.mu.Lock()
+	labels, _ := json.Marshal(f.containerLabels)
+	f.mu.Unlock()
+	_, _ = fmt.Fprintf(w, `{"Id":%q,"Config":{"Labels":%s},"HostConfig":%s,"NetworkSettings":{"Ports":{}}}`, f.containerID, labels, host)
+}
+
 func (f *dockerAPIFixture) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	path := strings.TrimPrefix(r.URL.Path, "/v1.53")
 	key := r.Method + " " + path
@@ -131,7 +138,10 @@ func (f *dockerAPIFixture) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusCreated)
 		_, _ = fmt.Fprintf(w, `{"Id":%q,"Warnings":[]}`, f.containerID)
 	case r.Method == http.MethodGet && path == "/containers/json":
-		_, _ = w.Write([]byte(`[{"Id":"container-1","Names":["/demo"],"Image":"alpine:latest","State":"running","Status":"Up","Ports":[{"PrivatePort":3000,"PublicPort":32768,"Type":"tcp"}]}]`))
+		f.mu.Lock()
+		labels, _ := json.Marshal(f.containerLabels)
+		f.mu.Unlock()
+		_, _ = fmt.Fprintf(w, `[{"Id":"container-1","Names":["/demo"],"Image":"alpine:latest","Labels":%s,"State":"running","Status":"Up","Ports":[{"PrivatePort":3000,"PublicPort":32768,"Type":"tcp"}]}]`, labels)
 	case r.Method == http.MethodGet && path == "/containers/container-1/json":
 		f.mu.Lock()
 		running, paused, labels, hostPort, env := f.running, f.paused, f.containerLabels, f.containerHostPort, append([]string(nil), f.containerEnv...)
@@ -155,7 +165,7 @@ func (f *dockerAPIFixture) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		_, _ = fmt.Fprintf(w, `{"Id":"container-1","Name":"/demo","Config":{"Image":"alpine:latest","Labels":%s,"Env":%s},"State":{"Status":%q,"Running":%t,"Paused":%t,"StartedAt":"2026-01-01T00:00:00Z","FinishedAt":"0001-01-01T00:00:00Z"},"HostConfig":{"Runtime":%q,"Memory":%d,"NanoCpus":%d},"NetworkSettings":{"Ports":{"3000/tcp":[{"HostIp":"127.0.0.1","HostPort":%q}]}}}`, labelsJSON, envJSON, status, running, paused, runtime, memory, nanoCPUs, hostPort)
 	case r.Method == http.MethodGet && path == "/containers/container-2/json":
-		_, _ = w.Write([]byte(`{"Id":"container-2","Name":"/demo-two","Config":{"Image":"alpine:latest","Labels":{}},"State":{"Status":"running","Running":true,"Paused":false,"StartedAt":"2026-01-01T00:00:00Z","FinishedAt":"0001-01-01T00:00:00Z"},"HostConfig":{"Memory":1073741824,"NanoCpus":1000000000},"NetworkSettings":{"Ports":{}}}`))
+		_, _ = w.Write([]byte(`{"Id":"container-2","Name":"/demo-two","Config":{"Image":"alpine:latest","Labels":{"io.opensbx.attempt":"attempt-container-2"}},"State":{"Status":"running","Running":true,"Paused":false,"StartedAt":"2026-01-01T00:00:00Z","FinishedAt":"0001-01-01T00:00:00Z"},"HostConfig":{"Memory":1073741824,"NanoCpus":1000000000},"NetworkSettings":{"Ports":{}}}`))
 	case r.Method == http.MethodHead && path == "/containers/container-1/archive":
 		stat, _ := json.Marshal(container.PathStat{Name: r.URL.Query().Get("path"), Mode: os.ModeDir | 0755})
 		w.Header().Set("X-Docker-Container-Path-Stat", base64.StdEncoding.EncodeToString(stat))

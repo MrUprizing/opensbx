@@ -7,16 +7,16 @@ import (
 )
 
 func runtimeOwners(tx *gorm.DB, runtime string) *gorm.DB {
-	return tx.Model(&Sandbox{}).Where("runtime_kind = ? OR runtime_kind = '' OR runtime_kind IS NULL", runtime)
+	return tx.Model(&Sandbox{}).Where("runtime_kind = ?", runtime)
 }
 
-// A name may be reserved before a native ID or even a public ID is known.
+// A name may be reserved before a native ID is known.
 // Public IDs are global; native IDs, attempt tokens and names are runtime-local.
 func metadataPending(tx *gorm.DB, runtime, name string, owner *Sandbox) (bool, error) {
 	query := tx.Model(&Operation{}).Where("runtime_kind = ? AND public_name <> '' AND public_name = ?", runtime, name)
 	if owner != nil {
-		query = query.Or("public_id = ? OR (runtime_kind = ? AND (native_id = ? OR (token <> '' AND token = ?)))",
-			owner.ID, runtime, owner.RuntimeID(), owner.AttemptToken)
+		query = query.Or("public_id = ? OR (runtime_kind = ? AND (native_id = ? OR token = ?))",
+			owner.ID, runtime, owner.NativeID, owner.AttemptToken)
 	}
 	var count int64
 	err := query.Count(&count).Error
@@ -47,21 +47,13 @@ func checkName(tx *gorm.DB, runtime, name, reserveID string) error {
 	return err
 }
 
-// namedRow prefers a runtime-specific match for routing. A legacy fallback
-// can still serve the proxy, but cannot establish confirmed runtime ownership.
 func namedRow(tx *gorm.DB, runtime, name string) (*Sandbox, error) {
-	var rows []Sandbox
-	if err := runtimeOwners(tx, runtime).Where("name <> '' AND name = ?", name).
-		Order("runtime_kind DESC").Limit(2).Find(&rows).Error; err != nil {
-		return nil, err
-	}
-	if len(rows) == 0 {
+	var row Sandbox
+	err := runtimeOwners(tx, runtime).Where("name <> '' AND name = ?", name).Take(&row).Error
+	if err == gorm.ErrRecordNotFound {
 		return nil, nil
 	}
-	if len(rows) > 1 && rows[0].RuntimeKind == rows[1].RuntimeKind {
-		return nil, sandbox.ErrConflict
-	}
-	return &rows[0], nil
+	return &row, err
 }
 
 func (s Sandbox) unavailable() bool {
@@ -81,7 +73,7 @@ func (r *Repository) NamedOwner(runtime, name string) (*Sandbox, error) {
 		if err != nil {
 			return err
 		}
-		if pending || (row != nil && (row.RuntimeKind != runtime || row.unavailable())) {
+		if pending || (row != nil && row.unavailable()) {
 			return sandbox.ErrConflict
 		}
 		if row != nil {

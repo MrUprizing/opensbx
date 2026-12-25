@@ -1,6 +1,10 @@
 package database
 
-import "testing"
+import (
+	"opensbx/internal/sandbox"
+	"opensbx/internal/testsupport"
+	"testing"
+)
 
 func newTestRepo(t *testing.T) *Repository {
 	t.Helper()
@@ -10,12 +14,12 @@ func newTestRepo(t *testing.T) *Repository {
 func TestRepositorySandboxCRUD(t *testing.T) {
 	repo := newTestRepo(t)
 
-	sb := Sandbox{
-		ID:    "sb-1",
-		Name:  "demo",
-		Image: "node:22",
-		Ports: JSONMap{"3000/tcp": "32768"},
-		Port:  "3000/tcp",
+	sb := Sandbox{NativeID: "sb-1", RuntimeKind: "docker", AttemptToken: "sb-1", Isolation: "default", Security: testsupport.CompatiblePolicy(),
+		ID:        "sb-1",
+		Name:      "demo",
+		ImageRoot: "node:22",
+		Ports:     JSONMap{"3000/tcp": "32768"},
+		Port:      "3000/tcp",
 	}
 
 	if err := repo.Save(sb); err != nil {
@@ -30,12 +34,12 @@ func TestRepositorySandboxCRUD(t *testing.T) {
 		t.Fatalf("FindByID() mismatch: %+v", byID)
 	}
 
-	byName, err := repo.FindByName("demo")
+	byName, err := repo.NamedOwner("docker", "demo")
 	if err != nil {
-		t.Fatalf("FindByName() error: %v", err)
+		t.Fatalf("NamedOwner() error: %v", err)
 	}
 	if byName == nil || byName.ID != "sb-1" {
-		t.Fatalf("FindByName() mismatch: %+v", byName)
+		t.Fatalf("NamedOwner() mismatch: %+v", byName)
 	}
 
 	if err := repo.UpdatePorts("sb-1", JSONMap{"3000/tcp": "32769"}); err != nil {
@@ -74,7 +78,7 @@ func TestRepositorySandboxCRUD(t *testing.T) {
 func TestRepositoryCommandsCRUD(t *testing.T) {
 	repo := newTestRepo(t)
 
-	if err := repo.Save(Sandbox{ID: "sb-1", Name: "demo", Image: "node:22"}); err != nil {
+	if err := repo.Save(Sandbox{NativeID: "sb-1", RuntimeKind: "docker", AttemptToken: "sb-1", Isolation: "default", Security: testsupport.CompatiblePolicy(), ID: "sb-1", Name: "demo", ImageRoot: "node:22"}); err != nil {
 		t.Fatalf("Save sandbox error: %v", err)
 	}
 
@@ -93,12 +97,12 @@ func TestRepositoryCommandsCRUD(t *testing.T) {
 		t.Fatalf("FindCommandByID() mismatch: %+v", got)
 	}
 
-	ordered, err := repo.FindCommandsBySandbox("sb-1")
+	ordered, _, err := repo.FindCommandPage("sb-1", sandbox.CommandPage{Limit: sandbox.DefaultCommandPageSize})
 	if err != nil {
-		t.Fatalf("FindCommandsBySandbox() error: %v", err)
+		t.Fatalf("FindCommandPage() error: %v", err)
 	}
 	if len(ordered) != 2 {
-		t.Fatalf("FindCommandsBySandbox() len = %d, want 2", len(ordered))
+		t.Fatalf("FindCommandPage() len = %d, want 2", len(ordered))
 	}
 	if ordered[0].ID != "cmd-1" || ordered[1].ID != "cmd-2" {
 		t.Fatalf("commands are not ordered by started_at ASC: %+v", ordered)
@@ -123,9 +127,9 @@ func TestRepositoryCommandsCRUD(t *testing.T) {
 		t.Fatalf("DeleteCommandsBySandbox() error: %v", err)
 	}
 
-	empty, err := repo.FindCommandsBySandbox("sb-1")
+	empty, _, err := repo.FindCommandPage("sb-1", sandbox.CommandPage{Limit: sandbox.DefaultCommandPageSize})
 	if err != nil {
-		t.Fatalf("FindCommandsBySandbox() after delete error: %v", err)
+		t.Fatalf("FindCommandPage() after delete error: %v", err)
 	}
 	if len(empty) != 0 {
 		t.Fatalf("expected 0 commands after delete, got %d", len(empty))
@@ -134,8 +138,8 @@ func TestRepositoryCommandsCRUD(t *testing.T) {
 
 func TestRepositoryReturnsNilForMissingRecords(t *testing.T) {
 	repo := newTestRepo(t)
-	if got, err := repo.FindByName("missing"); err != nil || got != nil {
-		t.Fatalf("FindByName() missing = %v, %v; want nil, nil", got, err)
+	if got, err := repo.NamedOwner("docker", "missing"); err != nil || got != nil {
+		t.Fatalf("NamedOwner() missing = %v, %v; want nil, nil", got, err)
 	}
 	if got, err := repo.FindCommandByID("missing"); err != nil || got != nil {
 		t.Fatalf("FindCommandByID() missing = %v, %v; want nil, nil", got, err)
@@ -160,8 +164,8 @@ func TestRepositoryPropagatesClosedDatabaseErrors(t *testing.T) {
 	if _, err := repo.FindByID("sb"); err == nil {
 		t.Fatal("FindByID() should return a database error when the pool is closed")
 	}
-	if _, err := repo.FindByName("demo"); err == nil {
-		t.Fatal("FindByName() should return a database error when the pool is closed")
+	if _, err := repo.NamedOwner("docker", "demo"); err == nil {
+		t.Fatal("NamedOwner() should return a database error when the pool is closed")
 	}
 	if _, err := repo.FindAll(); err == nil {
 		t.Fatal("FindAll() should return a database error when the pool is closed")
@@ -169,14 +173,28 @@ func TestRepositoryPropagatesClosedDatabaseErrors(t *testing.T) {
 	if _, err := repo.FindCommandByID("cmd"); err == nil {
 		t.Fatal("FindCommandByID() should return a database error when the pool is closed")
 	}
-	if _, err := repo.FindCommandsBySandbox("sb"); err == nil {
-		t.Fatal("FindCommandsBySandbox() should return a database error when the pool is closed")
+	if _, _, err := repo.FindCommandPage("sb", sandbox.CommandPage{Limit: sandbox.DefaultCommandPageSize}); err == nil {
+		t.Fatal("FindCommandPage() should return a database error when the pool is closed")
 	}
-	if err := repo.Save(Sandbox{ID: "sb"}); err == nil { t.Fatal("Save() should return a database error when the pool is closed") }
-	if err := repo.CreateOwnership(Sandbox{ID: "sbx-public", NativeID: "native"}); err == nil { t.Fatal("CreateOwnership() should return a database error when the pool is closed") }
-	if err := repo.UpdatePorts("sb", JSONMap{"3000/tcp": "39001"}); err == nil { t.Fatal("UpdatePorts() should return a database error when the pool is closed") }
-	if err := repo.Delete("sb"); err == nil { t.Fatal("Delete() should return a database error when the pool is closed") }
-	if err := repo.SaveCommand(Command{ID: "cmd", SandboxID: "sb"}); err == nil { t.Fatal("SaveCommand() should return a database error when the pool is closed") }
-	if err := repo.UpdateCommandFinished("cmd", 0, 1); err == nil { t.Fatal("UpdateCommandFinished() should return a database error when the pool is closed") }
-	if err := repo.DeleteCommandsBySandbox("sb"); err == nil { t.Fatal("DeleteCommandsBySandbox() should return a database error when the pool is closed") }
+	if err := repo.Save(Sandbox{NativeID: "sb", RuntimeKind: "docker", AttemptToken: "sb", Isolation: "default", Security: testsupport.CompatiblePolicy(), ID: "sb"}); err == nil {
+		t.Fatal("Save() should return a database error when the pool is closed")
+	}
+	if err := repo.CreateOwnership(Sandbox{RuntimeKind: "docker", AttemptToken: "native", Isolation: "default", Security: testsupport.CompatiblePolicy(), ID: "sbx-public", NativeID: "native"}); err == nil {
+		t.Fatal("CreateOwnership() should return a database error when the pool is closed")
+	}
+	if err := repo.UpdatePorts("sb", JSONMap{"3000/tcp": "39001"}); err == nil {
+		t.Fatal("UpdatePorts() should return a database error when the pool is closed")
+	}
+	if err := repo.Delete("sb"); err == nil {
+		t.Fatal("Delete() should return a database error when the pool is closed")
+	}
+	if err := repo.SaveCommand(Command{ID: "cmd", SandboxID: "sb"}); err == nil {
+		t.Fatal("SaveCommand() should return a database error when the pool is closed")
+	}
+	if err := repo.UpdateCommandFinished("cmd", 0, 1); err == nil {
+		t.Fatal("UpdateCommandFinished() should return a database error when the pool is closed")
+	}
+	if err := repo.DeleteCommandsBySandbox("sb"); err == nil {
+		t.Fatal("DeleteCommandsBySandbox() should return a database error when the pool is closed")
+	}
 }

@@ -12,7 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestExtractTarExactPublishesOnlyOneTree(t *testing.T) {
+func TestExtractDownloadPublishesOnlyOneTree(t *testing.T) {
 	dir := t.TempDir()
 	src := filepath.Join(dir, "input.tar")
 	dest := filepath.Join(dir, "renamed")
@@ -22,7 +22,7 @@ func TestExtractTarExactPublishesOnlyOneTree(t *testing.T) {
 		makeTar(t, regular("one", "1"))[:blockSize],
 	} {
 		require.NoError(t, os.WriteFile(src, data, 0600))
-		require.ErrorIs(t, ExtractTarExact(src, dest), ErrInvalidArchive)
+		require.ErrorIs(t, ExtractDownload(src, dest, ""), ErrInvalidArchive)
 		items, err := os.ReadDir(dir)
 		require.NoError(t, err)
 		require.Len(t, items, 1)
@@ -34,7 +34,7 @@ func TestExtractTarExactPublishesOnlyOneTree(t *testing.T) {
 		&tar.Header{Name: "guest/bin/", Typeflag: tar.TypeDir, Mode: 0700},
 	)
 	require.NoError(t, os.WriteFile(src, data, 0600))
-	require.NoError(t, ExtractTarExact(src, dest))
+	require.NoError(t, ExtractDownload(src, dest, ""))
 	got, err := os.ReadFile(filepath.Join(dest, "bin", "tool"))
 	require.NoError(t, err)
 	require.Equal(t, "xxxx", string(got))
@@ -44,12 +44,12 @@ func TestExtractionFilesystemErrors(t *testing.T) {
 	dir := t.TempDir()
 	src := filepath.Join(dir, "input.tar")
 	dest := filepath.Join(dir, "result")
-	require.ErrorIs(t, ExtractTarExact(src, dest), os.ErrNotExist)
+	require.ErrorIs(t, ExtractDownload(src, dest, ""), os.ErrNotExist)
 	require.ErrorIs(t, CreateTarContents(src, io.Discard), os.ErrNotExist)
 	data := makeTar(t, regular("tool", "file"))
 	require.NoError(t, os.WriteFile(src, data, 0600))
 	require.NoError(t, os.WriteFile(dest, []byte("original"), 0600))
-	require.ErrorContains(t, ExtractTar(bytes.NewReader(data), dest), "already exists")
+	require.ErrorContains(t, extractTestArchive(bytes.NewReader(data), dest), "already exists")
 	got, err := os.ReadFile(dest)
 	require.NoError(t, err)
 	require.Equal(t, "original", string(got))
@@ -58,8 +58,8 @@ func TestExtractionFilesystemErrors(t *testing.T) {
 		filepath.Join(dir, "missing", "result"),
 		filepath.Join(dir, strings.Repeat("a", 4097)),
 	} {
-		require.Error(t, ExtractTar(bytes.NewReader(data), target))
-		require.Error(t, ExtractTarExact(src, target))
+		require.Error(t, extractTestArchive(bytes.NewReader(data), target))
+		require.Error(t, ExtractDownload(src, target, ""))
 	}
 	items, err := os.ReadDir(dir)
 	require.NoError(t, err)

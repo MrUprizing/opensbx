@@ -60,20 +60,3 @@ func (c *Client) GetNetwork(ctx context.Context, id string) (runtimeio.SandboxNe
 
 	return runtimeio.SandboxNetwork{MainPort: mainPort, PortsMap: ports}, nil
 }
-
-// SetCacheInvalidator registers a callback invoked when a sandbox's ports
-// change (restart) or it is stopped/removed, so the proxy cache stays fresh.
-func (c *Client) SetCacheInvalidator(fn func(name string)) {
-	c.onCacheInvalid = fn
-}
-
-// invalidateCache notifies the proxy that a sandbox's route may have changed.
-func (c *Client) invalidateCache(containerID string) {
-	if c.onCacheInvalid == nil {
-		return
-	}
-	sb, err := c.repo.FindByID(containerID)
-	if err == nil && sb != nil && sb.Name != "" {
-		c.onCacheInvalid(sb.Name)
-	}
-}

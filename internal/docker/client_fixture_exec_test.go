@@ -12,7 +12,6 @@ import (
 	"testing"
 	"time"
 
-	"opensbx/internal/database"
 	"opensbx/internal/runtimeio"
 
 	moby "github.com/moby/moby/client"
@@ -316,14 +315,11 @@ func startFakeCommandExecWithImageEnv(t *testing.T, trace *execStartupFixture, r
 	if trace.finishPayload == nil {
 		trace.finishPayload = make(chan struct{})
 	}
-	dc, fixture := newDockerFixture(t)
+	dc, fixture := newOwnedFixture(t)
 	fixture.mu.Lock()
 	fixture.execStartup = trace
 	fixture.containerEnv = append([]string(nil), imageEnv...)
 	fixture.mu.Unlock()
-	if err := dc.repo.Save(database.Sandbox{ID: "container-1", Name: "demo"}); err != nil {
-		t.Fatal(err)
-	}
 	t.Cleanup(func() {
 		trace.releaseStart()
 		trace.releaseRunning()

@@ -9,12 +9,13 @@ import (
 	"testing"
 	"testing/synctest"
 
-	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
-	"gorm.io/gorm"
 	"opensbx/internal/database"
 	"opensbx/internal/runtimeio"
 	"opensbx/internal/sandbox"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 func TestCommandArgumentsAcrossObserverAndHistory(t *testing.T) {
@@ -32,7 +33,7 @@ func TestCommandArgumentsAcrossObserverAndHistory(t *testing.T) {
 				current, err := c.GetCommand(ctx, fixtureID, d.ID)
 				require.NoError(t, err)
 				require.Equal(t, args, current.Args)
-				history, _, err := c.ListCommands(ctx, fixtureID, nil)
+				history, _, err := c.ListCommands(ctx, fixtureID, sandbox.CommandPage{Limit: 50})
 				require.NoError(t, err)
 				require.Len(t, history, 1)
 				require.Equal(t, d.ID, history[0].ID)
@@ -61,6 +62,34 @@ func TestCommandSnapshotDoesNotShareArguments(t *testing.T) {
 	require.Equal(t, []string{"original", ""}, r.detail.Args)
 }
 
+func TestCommandPagesRequireCurrentOwnership(t *testing.T) {
+	c, repo := testClient(t, expectCLI(t))
+	owner := fixtureOwner()
+	require.NoError(t, repo.CreateOwnership(owner))
+	for _, id := range []string{"cmd_b", "cmd_a"} {
+		require.NoError(t, repo.SaveCommand(database.Command{
+			ID: id, SandboxID: owner.ID, Name: "true", StartedAt: 42, ExitCode: new(0),
+		}))
+	}
+	page := sandbox.CommandPage{Limit: 1}
+	first, next, err := c.ListCommands(t.Context(), owner.NativeID, page)
+	require.NoError(t, err)
+	require.Len(t, first, 1)
+	require.Equal(t, "cmd_a", first[0].ID)
+	require.Equal(t, &sandbox.CommandCursor{StartedAt: 42, ID: "cmd_a"}, next)
+
+	page.After = next
+	last, next, err := c.ListCommands(t.Context(), owner.NativeID, page)
+	require.NoError(t, err)
+	require.Len(t, last, 1)
+	require.Equal(t, "cmd_b", last[0].ID)
+	require.Nil(t, next)
+
+	require.NoError(t, repo.Delete(owner.ID))
+	_, _, err = c.ListCommands(t.Context(), owner.NativeID, page)
+	require.ErrorIs(t, err, sandbox.ErrNotFound)
+}
+
 func TestCommandListOverlappingRemoval(t *testing.T) {
 	r, _ := commandHandshakeRunner(t, fixtureID, "success")
 	c, repo, db := lifecycleFixture(t, r)
@@ -71,7 +100,7 @@ func TestCommandListOverlappingRemoval(t *testing.T) {
 			require.NoError(t, db.Delete(&database.Command{}, "id = ?", "removed").Error)
 		}
 	}))
-	_, _, err := c.ListCommands(t.Context(), fixtureID, nil)
+	_, _, err := c.ListCommands(t.Context(), fixtureID, sandbox.CommandPage{Limit: 50})
 	require.ErrorIs(t, err, sandbox.ErrCommandNotFound)
 }
 
@@ -100,7 +129,7 @@ func TestCommandListOverlappingStartFailure(t *testing.T) {
 				require.Error(t, <-done)
 			}
 		}))
-		history, _, err := c.ListCommands(t.Context(), fixtureID, nil)
+		history, _, err := c.ListCommands(t.Context(), fixtureID, sandbox.CommandPage{Limit: 50})
 		require.NoError(t, err)
 		require.Len(t, history, 1)
 		assert.False(t, history[0].Unobserved)
@@ -176,7 +205,7 @@ func TestCommandQueriesDuringRegistration(t *testing.T) {
 					execResult <- err
 				}()
 				<-entered
-				history, _, err := c.ListCommands(ctx, fixtureID, nil)
+				history, _, err := c.ListCommands(ctx, fixtureID, sandbox.CommandPage{Limit: 50})
 				require.NoError(t, err)
 				require.Len(t, history, 2)
 				require.Equal(t, "lost", history[0].ID)
@@ -233,7 +262,7 @@ func TestCommandQueriesDuringRegistration(t *testing.T) {
 				detail, err = c.GetCommand(ctx, fixtureID, id)
 				require.NoError(t, err)
 				require.Equal(t, row.ExitCode, detail.ExitCode)
-				history, _, err = c.ListCommands(ctx, fixtureID, nil)
+				history, _, err = c.ListCommands(ctx, fixtureID, sandbox.CommandPage{Limit: 50})
 				require.NoError(t, err)
 				require.Equal(t, detail, history[1])
 				require.Empty(t, c.pendingCommands)

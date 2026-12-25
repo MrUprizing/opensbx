@@ -11,16 +11,10 @@ import (
 
 	"opensbx/internal/database"
 	"opensbx/internal/runtimeio"
+	"opensbx/internal/sandbox"
 
 	"gorm.io/gorm"
 )
-
-func seedDockerLifecycleOwner(t *testing.T, c *Client, id string) {
-	t.Helper()
-	if err := c.repo.Save(database.Sandbox{ID: id, NativeID: id, RuntimeKind: "docker", Name: "demo"}); err != nil {
-		t.Fatal(err)
-	}
-}
 
 func TestLifecycleFailuresPreserveExpiration(t *testing.T) {
 	for _, operation := range []string{"stop", "restart", "remove"} {
@@ -163,7 +157,7 @@ func TestRemovePersistenceFailuresRemainRetryable(t *testing.T) {
 			c, fixture := newDockerFixture(t)
 			db := database.New(":memory:")
 			c.repo = database.NewRepository(db).NativeView()
-			if err := c.repo.CreateOwnership(database.Sandbox{ID: "public-id", NativeID: "container-1", Name: "demo"}); err != nil {
+			if err := c.repo.CreateOwnership(fixtureOwner("public-id", "container-1", "demo")); err != nil {
 				t.Fatal(err)
 			}
 			failure := errors.New("injected deletion failure")
@@ -202,7 +196,7 @@ func TestRemoveDoesNotLeaveCommandHistoryWhenSandboxDeletionFails(t *testing.T) 
 	c, _ := newDockerFixture(t)
 	db := database.New(":memory:")
 	c.repo = database.NewRepository(db).NativeView()
-	if err := c.repo.CreateOwnership(database.Sandbox{ID: "public-id", NativeID: "container-1", Name: "demo"}); err != nil {
+	if err := c.repo.CreateOwnership(fixtureOwner("public-id", "container-1", "demo")); err != nil {
 		t.Fatal(err)
 	}
 	if err := c.repo.SaveCommand(database.Command{ID: "cmd-1", SandboxID: "container-1", Name: "echo"}); err != nil {
@@ -219,7 +213,7 @@ func TestRemoveDoesNotLeaveCommandHistoryWhenSandboxDeletionFails(t *testing.T) 
 	if err := c.Remove(context.Background(), "container-1"); !errors.Is(err, failure) {
 		t.Fatalf("Remove() error = %v; want sandbox deletion failure", err)
 	}
-	commands, err := database.NewRepository(db).FindCommandsBySandbox("public-id")
+	commands, _, err := database.NewRepository(db).FindCommandPage("public-id", sandbox.CommandPage{Limit: 50})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -251,7 +245,7 @@ func TestRemoveDoesNotLeaveCommandHistoryWhenSandboxDeletionFails(t *testing.T) 
 	if err != nil || row != nil {
 		t.Fatalf("same-process delete worker left ownership row=%+v err=%v", row, err)
 	}
-	commands, err = database.NewRepository(db).FindCommandsBySandbox("public-id")
+	commands, _, err = database.NewRepository(db).FindCommandPage("public-id", sandbox.CommandPage{Limit: 50})
 	if err != nil || len(commands) != 0 {
 		t.Fatalf("same-process delete worker left history=%+v err=%v", commands, err)
 	}
@@ -269,7 +263,7 @@ func TestExecCommandAndRemoveDoNotLeaveOrphanHistory(t *testing.T) {
 	t.Cleanup(func() { _ = dbSQL.Close() })
 	c, fixture := newDockerFixture(t)
 	c.repo = database.NewRepository(db).NativeView()
-	if err := c.repo.CreateOwnership(database.Sandbox{ID: "public-id", NativeID: "container-1", Name: "demo"}); err != nil {
+	if err := c.repo.CreateOwnership(fixtureOwner("public-id", "container-1", "demo")); err != nil {
 		t.Fatal(err)
 	}
 
@@ -320,12 +314,14 @@ func TestExecCommandAndRemoveDoNotLeaveOrphanHistory(t *testing.T) {
 			t.Fatal("Remove did not finish after command save was released")
 		}
 	}
-	commands, err := database.NewRepository(db).FindCommandsBySandbox("container-1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(commands) != 0 {
-		t.Fatalf("Remove left orphan command history %+v (remove completed before ExecCreate response: %t)", commands, removeCompletedBeforeExecCreate)
+	for _, key := range []string{"public-id", "container-1"} {
+		commands, _, err := database.NewRepository(db).FindCommandPage(key, sandbox.CommandPage{Limit: 50})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(commands) != 0 {
+			t.Fatalf("Remove left orphan command history %+v (remove completed before ExecCreate response: %t)", commands, removeCompletedBeforeExecCreate)
+		}
 	}
 }
 
@@ -335,7 +331,7 @@ func TestStartAndRestartReportPortPersistenceFailures(t *testing.T) {
 			c, fixture := newDockerFixture(t)
 			db := database.New(":memory:")
 			c.repo = database.NewRepository(db).NativeView()
-			if err := c.repo.CreateOwnership(database.Sandbox{ID: "public-id", NativeID: "container-1", Name: "demo"}); err != nil {
+			if err := c.repo.CreateOwnership(fixtureOwner("public-id", "container-1", "demo")); err != nil {
 				t.Fatal(err)
 			}
 			if operation == "start" {

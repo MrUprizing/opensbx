@@ -5,11 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"strings"
 
-	"opensbx/internal/clicompat"
-	"opensbx/internal/client"
 	"opensbx/internal/client/resourceid"
 	"opensbx/internal/config"
 	"opensbx/internal/images"
@@ -20,11 +17,10 @@ import (
 )
 
 // ServerHooks keep daemon/runtime construction in the binary, not in the CLI.
-// Arguments passed to hooks are serialized parsed server options, never guest argv.
 type ServerHooks struct {
-	Foreground func([]string, io.Writer) error
-	Start      func([]string, io.Writer) error
-	Stop       func([]string, io.Writer) error
+	Foreground func(*config.Config, io.Writer) error
+	Start      func(*config.Config, io.Writer) error
+	Stop       func(*config.Config, io.Writer) error
 }
 
 type streams struct {
@@ -32,21 +28,15 @@ type streams struct {
 	out, stderr io.Writer
 }
 
-func Run(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer) error {
-	return Execute(ctx, args, in, out, stderr, ServerHooks{})
-}
-
 // Execute builds fresh Cobra nodes and flag bindings for every invocation.
 func Execute(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer, hooks ServerHooks) error {
-	io := streams{in, out, stderr}
-	output := &clicompat.Output{Writer: out}
-	io.out = output
-	root := newRoot(io, hooks, completionAfterSeparator(args))
-	normalized, err := clicompat.Args(root, args)
-	if err != nil {
+	output := &checkedOutput{Writer: out}
+	root := newRoot(streams{in, output, stderr}, hooks, completionAfterSeparator(args))
+	if err := guardSeparator(root, args); err != nil {
 		return err
 	}
-	root.SetArgs(normalized)
+	// Cobra falls back to os.Args when passed a nil slice.
+	root.SetArgs(append([]string{}, args...))
 	if err := root.ExecuteContext(ctx); err != nil {
 		return err
 	}
@@ -63,11 +53,8 @@ func newRoot(io streams, hooks ServerHooks, afterSeparator bool) *cobra.Command 
 	root.SetIn(io.in)
 	root.SetOut(io.out)
 	root.SetErr(terminaltext.LayoutWriter(io.stderr))
-	addr := os.Getenv("ADDR")
-	if addr == "" {
-		addr = client.DefaultAddr
-	}
-	root.PersistentFlags().String("addr", addr, "Loopback API host:port (ADDR)")
+	cfg := config.Defaults()
+	root.PersistentFlags().StringVar(&cfg.Addr, "addr", cfg.Addr, "Loopback API host:port (ADDR)")
 	root.PersistentFlags().Bool("json", false, "Structured management output")
 	root.PersistentFlags().BoolP("quiet", "q", false, "IDs only: create, clone, sandbox ensure/list, snapshot create/ls or detached exec")
 	root.CompletionOptions.DisableDefaultCmd = true
@@ -82,16 +69,7 @@ func newRoot(io streams, hooks ServerHooks, afterSeparator bool) *cobra.Command 
 		defer cmd.SetOut(out)
 		nativeHelp(cmd, args)
 	})
-	server := bindServerOptions(root)
-	root.RunE = func(cmd *cobra.Command, _ []string) error {
-		if err := rejectManagementOutput(cmd); err != nil {
-			return err
-		}
-		if hooks.Foreground == nil {
-			return cmd.Help()
-		}
-		return hooks.Foreground(server.arguments(cmd), io.out)
-	}
+	bindServerOptions(root, cfg, hooks.Foreground)
 	root.PersistentPreRunE = func(cmd *cobra.Command, _ []string) error {
 		if cmd.Annotations["management"] != "true" {
 			return rejectManagementOutput(cmd)
@@ -122,13 +100,13 @@ func newRoot(io streams, hooks ServerHooks, afterSeparator bool) *cobra.Command 
 			root.AddCommand(alias)
 		}
 	}
-	image := images.NewCommand(config.DefaultDataDir())
+	image := images.NewCommand(cfg.DataDir)
 	image.GroupID = "resources"
 	root.AddCommand(image)
 	templates := newTemplateCommand(io)
 	templates.GroupID = "resources"
 	root.AddCommand(templates, newDoctorCommand(io), newWarmCommand(io))
-	root.AddCommand(newDaemonCommand("start", hooks.Start, io), newDaemonCommand("stop", hooks.Stop, io), newCompletionCommand(root))
+	root.AddCommand(newDaemonCommand("start", cfg, hooks.Start), newDaemonCommand("stop", cfg, hooks.Stop), newCompletionCommand(root))
 	return root
 }
 
@@ -302,12 +280,4 @@ func rejectManagementOutput(cmd *cobra.Command) error {
 		}
 	}
 	return nil
-}
-
-// These convenience entrypoints delegate to Cobra, with no second registry/parser.
-func RootHelp(out io.Writer) error {
-	return Run(context.Background(), []string{"--help"}, strings.NewReader(""), out, io.Discard)
-}
-func Help(args []string, out io.Writer) error {
-	return Run(context.Background(), append([]string{"help"}, args...), strings.NewReader(""), out, io.Discard)
 }

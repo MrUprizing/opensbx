@@ -22,14 +22,11 @@ func (c commandCursor) encode() string {
 	return "v1." + base64.RawURLEncoding.EncodeToString(data)
 }
 
-func commandPage(id string, limit *int, cursor *string) (*sandbox.CommandPage, error) {
-	if limit == nil && cursor == nil {
-		return nil, nil
-	}
-	page := &sandbox.CommandPage{Limit: sandbox.DefaultCommandPageSize}
+func commandPage(id string, limit *int, cursor *string) (sandbox.CommandPage, error) {
+	page := sandbox.CommandPage{Limit: sandbox.DefaultCommandPageSize}
 	if limit != nil {
 		if *limit < 1 || *limit > sandbox.MaxCommandPageSize {
-			return nil, fmt.Errorf("%w: limit must be between 1 and %d", sandbox.ErrInvalidInput, sandbox.MaxCommandPageSize)
+			return sandbox.CommandPage{}, fmt.Errorf("%w: limit must be between 1 and %d", sandbox.ErrInvalidInput, sandbox.MaxCommandPageSize)
 		}
 		page.Limit = *limit
 	}
@@ -37,12 +34,12 @@ func commandPage(id string, limit *int, cursor *string) (*sandbox.CommandPage, e
 		invalid := fmt.Errorf("%w: invalid command cursor for this sandbox", sandbox.ErrInvalidInput)
 		payload, ok := strings.CutPrefix(*cursor, "v1.")
 		if !ok || len(*cursor) > 2048 {
-			return nil, invalid
+			return sandbox.CommandPage{}, invalid
 		}
 		data, err := base64.RawURLEncoding.DecodeString(payload)
 		var c commandCursor
 		if err != nil || json.Unmarshal(data, &c) != nil || c.SandboxID != id || c.ID == "" || c.encode() != *cursor {
-			return nil, invalid
+			return sandbox.CommandPage{}, invalid
 		}
 		page.After = &sandbox.CommandCursor{StartedAt: c.StartedAt, ID: c.ID}
 	}

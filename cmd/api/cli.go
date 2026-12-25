@@ -35,8 +35,8 @@ func runCLI(args []string, out io.Writer) error {
 
 func runCLIContext(ctx context.Context, args []string, out io.Writer) error {
 	err := cli.Execute(ctx, args, os.Stdin, out, os.Stderr, cli.ServerHooks{
-		Foreground: func(args []string, _ io.Writer) error { return runServer(args) },
-		Start:      func(args []string, out io.Writer) error { return startServer(ctx, args, out) },
+		Foreground: func(cfg *config.Config, _ io.Writer) error { return runServer(cfg) },
+		Start:      func(cfg *config.Config, out io.Writer) error { return startServer(ctx, cfg, out) },
 		Stop:       stopServer,
 	})
 	if ctx.Err() != nil && err != nil {
@@ -48,13 +48,9 @@ func runCLIContext(ctx context.Context, args []string, out io.Writer) error {
 	return err
 }
 
-func startServer(parent context.Context, args []string, out io.Writer) error {
+func startServer(parent context.Context, cfg *config.Config, out io.Writer) error {
 	if err := parent.Err(); err != nil {
 		return err
-	}
-	cfg, err := config.Parse(args)
-	if err != nil {
-		return fmt.Errorf("invalid start options: %w", err)
 	}
 	ctx, cancel := context.WithTimeout(parent, startTimeout)
 	defer cancel()
@@ -88,10 +84,24 @@ func startServer(parent context.Context, args []string, out io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("locate OpenSBX executable: %w", err)
 	}
-	childArgs := append([]string(nil), args...)
-	childArgs = append(childArgs, "-runtime", choice)
-	cmd := exec.Command(executable, childArgs...)
+	cmd := exec.Command(executable, childArgs(cfg, choice)...)
 	return startBackground(parent, cmd, cfg, out, startTimeout)
+}
+
+// The child inherits API_KEY through the environment. Never put it in argv.
+func childArgs(cfg *config.Config, runtime string) []string {
+	args := []string{
+		"--runtime", runtime,
+		"--addr", cfg.Addr,
+		"--data-dir=" + cfg.DataDir,
+		"--log-file=" + cfg.LogFile,
+		"--minimum-profile", cfg.MinimumProfile,
+		"--isolation", cfg.Isolation,
+	}
+	if cfg.Prewarm {
+		args = append(args, "--prewarm")
+	}
+	return args
 }
 
 func startBackground(ctx context.Context, cmd *exec.Cmd, cfg *config.Config, out io.Writer, timeout time.Duration) error {
@@ -179,11 +189,7 @@ func startBackground(ctx context.Context, cmd *exec.Cmd, cfg *config.Config, out
 	}
 }
 
-func stopServer(args []string, out io.Writer) error {
-	cfg, err := config.Parse(args)
-	if err != nil {
-		return fmt.Errorf("invalid stop options: %w", err)
-	}
+func stopServer(cfg *config.Config, out io.Writer) error {
 	pid, err := processctl.Stop(cfg.DataDir, 60*time.Second)
 	if errors.Is(err, processctl.ErrNotRunning) {
 		return fmt.Errorf("OpenSBX is not running for data directory %q", cfg.DataDir)

@@ -3,18 +3,20 @@ package docker
 import (
 	"testing"
 
+	"opensbx/internal/runtimeio"
+	"opensbx/internal/sandbox"
+
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/api/types/system"
 	"github.com/stretchr/testify/require"
-	"opensbx/internal/database"
-	"opensbx/internal/runtimeio"
-	"opensbx/internal/sandbox"
 )
 
 func TestDockerRejectsPolicyDriftBeforeResumeOrExec(t *testing.T) {
 	c, fixture := newDockerFixture(t)
 	const id = "container-1"
-	require.NoError(t, c.repo.Save(database.Sandbox{ID: id, Name: id, Security: &sandbox.SecurityPolicy{PIDs: 128}}))
+	row := fixtureOwner("public", id, "demo")
+	row.Security.PIDs = 128
+	require.NoError(t, c.repo.CreateOwnership(row))
 	fixture.paused = true
 	require.ErrorIs(t, c.Resume(t.Context(), id), sandbox.ErrUnsupported)
 	_, err := c.Inspect(t.Context(), id)
@@ -31,9 +33,9 @@ func TestDockerRejectsPolicyDriftBeforeResumeOrExec(t *testing.T) {
 func TestUnconfirmedDockerPolicyRollsBackBeforeStart(t *testing.T) {
 	c, fixture := newDockerFixture(t)
 	// Fixture inspect intentionally returns an ordinary writable root.
-	_, err := c.Create(t.Context(), runtimeio.CreateSandboxRequest{
-		Image: "alpine:latest", Security: sandbox.SecurityPolicy{ReadOnly: true},
-	})
+	req := fixtureCreateRequest(t, "alpine:latest")
+	req.Security.ReadOnly = true
+	_, err := c.Create(t.Context(), req)
 	require.ErrorIs(t, err, sandbox.ErrUnsupported)
 	fixture.mu.Lock()
 	defer fixture.mu.Unlock()
@@ -44,9 +46,9 @@ func TestUnconfirmedDockerPolicyRollsBackBeforeStart(t *testing.T) {
 
 func TestDockerInitDoesNotConsumeRequestedPIDBudget(t *testing.T) {
 	c, fixture := newDockerFixture(t)
-	_, err := c.Create(t.Context(), runtimeio.CreateSandboxRequest{
-		Image: "alpine:latest", Security: sandbox.SecurityPolicy{PIDs: 1},
-	})
+	req := fixtureCreateRequest(t, "alpine:latest")
+	req.Security.PIDs = 1
+	_, err := c.Create(t.Context(), req)
 	// The fixture doesn't confirm the limit, so the sandbox must not start.
 	require.ErrorIs(t, err, sandbox.ErrUnsupported)
 	fixture.mu.Lock()

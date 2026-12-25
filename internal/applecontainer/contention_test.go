@@ -8,9 +8,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stretchr/testify/require"
 	"opensbx/internal/database"
 	"opensbx/internal/testsupport"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestRenewalsProgressIndependentlyAndRejectStaleExpiry(t *testing.T) {
@@ -71,7 +72,7 @@ func renewalClient(t testing.TB, ids []string, beforeList func()) *Client {
 	repo := database.NewRepository(db)
 	var entries []string
 	for _, id := range ids {
-		require.NoError(t, repo.CreateOwnership(database.Sandbox{ID: id, Name: id}))
+		require.NoError(t, repo.CreateOwnership(appleOwner(id)))
 		entries = append(entries, strings.Trim(listJSON(id, "running", "[]"), "[]"))
 	}
 	c := New(repo, inventoryRunner{inventory: "[" + strings.Join(entries, ",") + "]", beforeList: beforeList}, nil)

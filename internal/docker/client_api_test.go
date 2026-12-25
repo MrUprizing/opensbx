@@ -44,19 +44,20 @@ func TestDockerAPIFixtureRejectsUnknownResourceIDsAndMutationPaths(t *testing.T)
 func TestDockerClientCreateInspectListAndLifecycle(t *testing.T) {
 	dc, fixture := newDockerFixture(t)
 	ctx := context.Background()
-	created, err := dc.Create(ctx, runtimeio.CreateSandboxRequest{
-		Image: "alpine:latest", Ports: []string{"3000"}, Timeout: 600,
-		Resources: &runtimeio.ResourceLimits{Memory: 512, CPUs: 1.5}, Env: []string{"MODE=test"},
-	})
+	req := fixtureCreateRequest(t, "alpine:latest")
+	req.Ports, req.Timeout = []string{"3000"}, 600
+	req.Resources = &runtimeio.ResourceLimits{Memory: 512, CPUs: 1.5}
+	req.Env = []string{"MODE=test"}
+	created, err := dc.Create(ctx, req)
 	if err != nil {
 		t.Fatalf("Create() error: %v", err)
 	}
 	if created.ID != "container-1" || created.Name == "" || len(created.Ports) != 1 || created.Ports[0] != "3000/tcp" {
 		t.Fatalf("Create() response = %+v", created)
 	}
-	createdRow, err := dc.repo.FindByID(created.ID)
-	if err != nil || createdRow == nil || createdRow.ExpiresAt == nil {
-		t.Fatalf("Create() did not persist its absolute expiration: row=%+v err=%v", createdRow, err)
+	createdRow := adoptFixtureCreation(t, ctx, dc, created.ID)
+	if createdRow.ID != req.PublicID || createdRow.ImageRoot != req.ImageRoot || createdRow.ExpiresAt == nil {
+		t.Fatalf("Create() did not persist identity, image root and expiration: row=%+v", createdRow)
 	}
 	fixture.mu.Lock()
 	if fixture.createBody.Image != "alpine:latest" || fixture.createBody.Env[0] != "MODE=test" {
@@ -136,7 +137,9 @@ func TestDockerClientEmptyListAndNetworkMainPortFallback(t *testing.T) {
 	if err != nil || len(items) != 0 {
 		t.Fatalf("List() for empty DB = %v, %v", items, err)
 	}
-	if err := dc.repo.Save(database.Sandbox{ID: "container-1", Name: "demo", Ports: database.JSONMap{"3000/tcp": "32768"}}); err != nil {
+	row := fixtureOwner("public", fixture.containerID, "demo")
+	row.Ports = database.JSONMap{"3000/tcp": "32768"}
+	if err := dc.repo.CreateOwnership(row); err != nil {
 		t.Fatal(err)
 	}
 	fixture.fail["GET /containers/json"] = http.StatusInternalServerError
@@ -154,7 +157,7 @@ func TestDockerClientMapsDaemonErrorsAndInvalidImage(t *testing.T) {
 	dc, fixture := newDockerFixture(t)
 	ctx := context.Background()
 	fixture.fail["GET /images/missing/json"] = http.StatusNotFound
-	if _, err := dc.Create(ctx, runtimeio.CreateSandboxRequest{Image: "missing"}); err != ErrImageNotFound {
+	if _, err := dc.Create(ctx, fixtureCreateRequest(t, "missing")); err != ErrImageNotFound {
 		t.Fatalf("Create() missing image error = %v, want ErrImageNotFound", err)
 	}
 	fixture.fail["GET /containers/missing/json"] = http.StatusNotFound
@@ -189,23 +192,10 @@ func TestDockerClientShutdownCancelsTimersAndCommands(t *testing.T) {
 	}
 }
 
-func TestDockerClientPingCacheInvalidationAndStateConflicts(t *testing.T) {
-	dc, fixture := newDockerFixture(t)
+func TestDockerClientPingAndStateConflicts(t *testing.T) {
+	dc, fixture := newOwnedFixture(t)
 	if err := dc.Ping(context.Background()); err != nil {
 		t.Fatalf("Ping() error: %v", err)
-	}
-	var invalidated []string
-	dc.SetCacheInvalidator(func(name string) { invalidated = append(invalidated, name) })
-	dc.invalidateCache("missing")
-	if len(invalidated) != 0 {
-		t.Fatalf("invalidateCache() notified for an unknown id: %v", invalidated)
-	}
-	if err := dc.repo.Save(database.Sandbox{ID: "container-1", NativeID: "container-1", RuntimeKind: "docker", Name: "demo"}); err != nil {
-		t.Fatal(err)
-	}
-	dc.invalidateCache("container-1")
-	if len(invalidated) != 1 || invalidated[0] != "demo" {
-		t.Fatalf("invalidateCache() names = %v, want [demo]", invalidated)
 	}
 	if _, err := dc.Start(context.Background(), "container-1"); err != ErrAlreadyRunning {
 		t.Fatalf("Start() running sandbox error = %v", err)
@@ -250,25 +240,23 @@ func TestDockerClientCreateAndLifecycleSurfaceDockerFailures(t *testing.T) {
 	fixture.fail["POST /containers/create"] = http.StatusInternalServerError
 	fixture.fail["POST /containers/container-1/start"] = http.StatusInternalServerError
 	fixture.mu.Unlock()
-	if _, err := dc.Create(ctx, runtimeio.CreateSandboxRequest{Image: "broken"}); err == nil {
+	if _, err := dc.Create(ctx, fixtureCreateRequest(t, "broken")); err == nil {
 		t.Fatal("Create() should return image-inspect failures")
 	}
 	fixture.mu.Lock()
 	delete(fixture.fail, "GET /images/broken/json")
 	fixture.mu.Unlock()
-	if _, err := dc.Create(ctx, runtimeio.CreateSandboxRequest{Image: "alpine"}); err == nil {
+	if _, err := dc.Create(ctx, fixtureCreateRequest(t, "alpine")); err == nil {
 		t.Fatal("Create() should return container-create failures")
 	}
 	fixture.mu.Lock()
 	delete(fixture.fail, "POST /containers/create")
 	fixture.mu.Unlock()
-	if _, err := dc.Create(ctx, runtimeio.CreateSandboxRequest{Image: "alpine"}); err == nil {
+	if _, err := dc.Create(ctx, fixtureCreateRequest(t, "alpine")); err == nil {
 		t.Fatal("Create() should return container-start failures")
 	}
 
-	if err := dc.repo.Save(database.Sandbox{ID: "container-1", Name: "demo"}); err != nil {
-		t.Fatal(err)
-	}
+	dc, fixture = newOwnedFixture(t)
 	fixture.mu.Lock()
 	fixture.fail["POST /containers/container-1/stop"] = http.StatusInternalServerError
 	fixture.fail["POST /containers/container-1/pause"] = http.StatusInternalServerError
@@ -294,11 +282,8 @@ func TestDockerClientCreateAndLifecycleSurfaceDockerFailures(t *testing.T) {
 }
 
 func TestDockerClientRemoveAndImageInspectionErrorBranches(t *testing.T) {
-	dc, fixture := newDockerFixture(t)
+	dc, fixture := newOwnedFixture(t)
 	ctx := context.Background()
-	if err := dc.repo.Save(database.Sandbox{ID: "container-1", Name: "demo"}); err != nil {
-		t.Fatal(err)
-	}
 	fixture.mu.Lock()
 	fixture.fail["DELETE /containers/container-1"] = http.StatusInternalServerError
 	fixture.mu.Unlock()

@@ -9,7 +9,6 @@ import (
 	"testing"
 	"time"
 
-	"opensbx/internal/database"
 	"opensbx/internal/runtimeio"
 	"opensbx/internal/sandbox"
 
@@ -21,13 +20,13 @@ func TestWarmCheckClaimFailuresAndDiscard(t *testing.T) {
 	c, f := newDockerFixture(t)
 	deadline := time.Now().Add(time.Hour)
 	id := f.containerID
-	row := database.Sandbox{ID: "public", NativeID: id, RuntimeKind: "docker", AttemptToken: "attempt", Warm: true,
-		Ephemeral: true, Security: &sandbox.SecurityPolicy{}, ExpiresAt: &deadline}
+	row := fixtureOwner("public", id, "demo")
+	row.Warm, row.Ephemeral, row.ExpiresAt = true, true, &deadline
 	require.NoError(t, c.repo.CreateOwnership(row))
-	f.containerLabels = map[string]string{ownerLabel: row.AttemptToken}
 	f.responses = map[string][]int{"GET /containers/container-1/json": {404}}
 	limits := sandbox.ResourceLimits{MemoryMB: 1024, CPUs: 1}
-	action := runtimeio.WarmAction{ID: "public", Image: sandbox.WarmImage{Resources: limits}, Resources: limits, TTL: time.Minute}
+	image := sandbox.WarmImage{Root: row.ImageRoot, Isolation: row.Isolation, Policy: *row.Security, Resources: limits}
+	action := runtimeio.WarmAction{ID: "public", Image: image, Resources: limits, TTL: time.Minute}
 	for _, invalid := range []sandbox.ResourceLimits{{CPUs: 0.001}, {MemoryMB: 5}} {
 		check := action
 		check.Image.Resources = invalid
@@ -114,12 +113,13 @@ func TestElasticClaimRequiresVerifiedLiveUpdate(t *testing.T) {
 			dc, _ := newDockerFixtureWithRoundTripper(t, tr)
 			dc.startup.ElasticWarm = true
 			expires := time.Now().Add(time.Hour)
-			row := database.Sandbox{ID: "public", NativeID: tr.info.ID, NativeImage: tr.info.Image,
-				AttemptToken: "token", RuntimeKind: "docker", Security: &sandbox.SecurityPolicy{},
-				Warm: true, Ephemeral: true, ExpiresAt: &expires}
+			row := fixtureOwner("public", tr.info.ID, "demo")
+			row.NativeImage, row.AttemptToken = tr.info.Image, tr.info.Config.Labels[ownerLabel]
+			row.Warm, row.Ephemeral, row.ExpiresAt = true, true, &expires
 			require.NoError(t, dc.repo.CreateOwnership(row))
 			action := runtimeio.WarmAction{ID: "public", Claim: true, TTL: time.Minute,
-				Image:     sandbox.WarmImage{Resources: sandbox.ResourceLimits{MemoryMB: 256, CPUs: 0.25}},
+				Image: sandbox.WarmImage{Root: row.ImageRoot, Isolation: row.Isolation, Policy: *row.Security,
+					Resources: sandbox.ResourceLimits{MemoryMB: 256, CPUs: 0.25}},
 				Resources: sandbox.ResourceLimits{MemoryMB: 2048, CPUs: 1.5}}
 			if tc.name == "warning" {
 				tr.warnings = []string{"ignored"}
@@ -149,7 +149,7 @@ func TestElasticClaimRequiresVerifiedLiveUpdate(t *testing.T) {
 				require.Error(t, err)
 			}
 			require.Equal(t, tc.name != "shrink", tr.updates == 1)
-			stored, err := dc.repo.FindByID(row.ID)
+			stored, err := dc.repo.FindByNativeID(row.NativeID)
 			require.NoError(t, err)
 			require.NotNil(t, stored)
 			require.Equal(t, !success, stored.Warm)

@@ -21,6 +21,9 @@ import (
 )
 
 func (c *Client) Create(ctx context.Context, req runtimeio.CreateSandboxRequest) (result runtimeio.CreateSandboxResponse, err error) {
+	if err := req.ValidateIdentity(); err != nil {
+		return result, err
+	}
 	leave, err := c.lifecycle.BeginCreate(ctx)
 	if err != nil {
 		return result, err
@@ -50,7 +53,7 @@ func (c *Client) Create(ctx context.Context, req runtimeio.CreateSandboxRequest)
 	}
 	defer unlock()
 	deadline := time.Now().Add(req.TTL())
-	op := database.Operation{RuntimeKind: kind, ID: kind + ":" + id, PublicID: sandbox.CreationID(ctx, id), NativeID: id, Token: r.Token, Kind: "create", Deadline: &deadline}
+	op := database.Operation{RuntimeKind: kind, ID: kind + ":" + id, PublicID: req.PublicID, NativeID: id, Token: r.Token, Kind: "create", Deadline: &deadline}
 	op.PublicName = cmp.Or(req.Name, op.PublicID)
 	if err = c.repo.BeginCreate(op); err != nil {
 		return result, err
@@ -83,18 +86,15 @@ func (c *Client) Create(ctx context.Context, req runtimeio.CreateSandboxRequest)
 		return result, err
 	}
 	row := database.Sandbox{ID: op.PublicID, Name: op.PublicName, Tags: req.Tags, NativeID: id, AttemptToken: r.Token, RuntimeKind: kind,
-		NativeImage: req.Image, Image: sandbox.CreationImage(ctx, req.Image), ImageRef: req.ImageRef, Ports: m.Ports,
+		NativeImage: req.Image, ImageRoot: req.ImageRoot, ImageRef: req.ImageRef, Ports: m.Ports,
 		ExpiresAt: &deadline, Security: &req.Security, Ephemeral: req.Ephemeral, Warm: req.Warm}
 	if len(req.Ports) > 0 {
 		row.Port = req.Ports[0]
 	}
-	adopt := runtimeio.AwaitAdoption(ctx)
-	if err = c.repo.CommitCreation(op, row, adopt); err != nil {
+	if err = c.repo.CommitCreation(op, row); err != nil {
 		return result, err
 	}
-	if adopt {
-		c.attempts.Store(id, op)
-	}
+	c.attempts.Store(id, op)
 	c.schedule(id, deadline, time.Until(deadline))
 	return runtimeio.CreateSandboxResponse{ID: id, Name: row.Name, Ports: req.Ports}, nil
 }
@@ -116,7 +116,7 @@ func (c *Client) finishBoot(ctx context.Context, m *instance, newDisk *os.File) 
 }
 
 func (c *Client) AdoptCreation(ctx context.Context, row database.Sandbox) error {
-	id := row.RuntimeID()
+	id := row.NativeID
 	unlock, err := c.lifecycle.Lock(ctx, id)
 	if err != nil {
 		return err
@@ -178,7 +178,6 @@ func (c *Client) start(ctx context.Context, id, action string) (result runtimeio
 	if err = c.removeNative(ctx, id, row.AttemptToken); err != nil {
 		return result, err
 	}
-	c.changed(id)
 	m.BootOperation = op.ID
 	disk, err := os.OpenFile(c.disk(id), os.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
 	if err != nil {
@@ -283,7 +282,6 @@ func (c *Client) pause(ctx context.Context, id string, pause bool) error {
 	if pause {
 		target = "Paused"
 	}
-	defer c.changed(id)
 	return c.backend.patch(ctx, id, target)
 }
 

@@ -14,11 +14,11 @@ func TestRootHelpAliasesAndCommandHelp(t *testing.T) {
 	if err := runCLI([]string{"-h"}, &shortHelp); err != nil {
 		t.Fatal(err)
 	}
-	if err := runCLI([]string{"-help"}, &longHelp); err != nil {
+	if err := runCLI([]string{"--help"}, &longHelp); err != nil {
 		t.Fatal(err)
 	}
 	if shortHelp.String() != longHelp.String() {
-		t.Fatalf("-h and -help differ:\n-h: %s\n-help: %s", shortHelp.String(), longHelp.String())
+		t.Fatalf("-h and --help differ:\n-h: %s\n--help: %s", shortHelp.String(), longHelp.String())
 	}
 	for _, expected := range []string{"start", "stop", "image", "18089"} {
 		if !strings.Contains(shortHelp.String(), expected) {
@@ -52,7 +52,7 @@ func TestCheckAddressAvailableExplainsPortConflict(t *testing.T) {
 	defer listener.Close()
 
 	err = checkAddressAvailable(listener.Addr().String())
-	if err == nil || !strings.Contains(err.Error(), "already in use") || !strings.Contains(err.Error(), "-addr") {
+	if err == nil || !strings.Contains(err.Error(), "already in use") || !strings.Contains(err.Error(), "--addr") {
 		t.Fatalf("checkAddressAvailable() = %v, want actionable port-conflict error", err)
 	}
 }

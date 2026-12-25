@@ -40,7 +40,7 @@ func (s StartupRecovery) Run(ctx context.Context, lifecycle *Lifecycle, repo *da
 			if row.AttemptToken == "" || row.NativeID == "" {
 				return errors.New("ephemeral sandbox lacks native ownership")
 			}
-			if _, err := repo.BeginOperation(s.Runtime, row.RuntimeID(), "delete", nil); err != nil {
+			if _, err := repo.BeginOperation(s.Runtime, row.NativeID, "delete", nil); err != nil {
 				return err
 			}
 		}
@@ -66,7 +66,7 @@ func (s StartupRecovery) Run(ctx context.Context, lifecycle *Lifecycle, repo *da
 		if delay <= 0 {
 			delay = RecoveryRetryDelay
 		}
-		s.Schedule(row.RuntimeID(), *row.ExpiresAt, delay)
+		s.Schedule(row.NativeID, *row.ExpiresAt, delay)
 	}
 	warm, cancel := context.WithTimeout(ctx, RecoveryWarmupBudget)
 	defer cancel()
@@ -91,7 +91,7 @@ func (s StartupRecovery) Run(ctx context.Context, lifecycle *Lifecycle, repo *da
 		if row.RuntimeKind != s.Runtime || row.Ephemeral || row.ExpiresAt == nil || row.ExpiresAt.After(s.Now()) {
 			continue
 		}
-		id := row.RuntimeID()
+		id := row.NativeID
 		// Reconciliation can have replaced an overdue TTL with a future one.
 		current, err := repo.FindByNativeID(id)
 		if err != nil {

@@ -83,7 +83,7 @@ func (r *Repository) ListTagged(ctx context.Context, runtime string, filters map
 	}
 	var rows []Sandbox
 	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		visible := runtimeOwners(tx, runtime).Where("warm = ? OR warm IS NULL", false)
+		visible := runtimeOwners(tx, runtime).Where("warm = ?", false)
 		for k, v := range filters {
 			match := tx.Model(&sandboxTag{}).Select("sandbox_id").Where("key = ? AND value = ?", k, v)
 			visible = visible.Where("id IN (?)", match)

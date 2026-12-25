@@ -1,32 +1,20 @@
 package database
 
 import (
-	"database/sql"
 	"fmt"
+	"opensbx/internal/testsupport"
 	"path/filepath"
 	"testing"
 
+	"opensbx/internal/sandbox"
+
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
-	"opensbx/internal/sandbox"
 )
 
-func TestLookupIndexesMigrateExistingHistory(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "legacy.db")
-	old, err := sql.Open("sqlite", path)
-	require.NoError(t, err)
-	_, err = old.Exec(`
-		CREATE TABLE sandboxes (id text PRIMARY KEY, native_id text, name text);
-		INSERT INTO sandboxes VALUES ('a', NULL, 'legacy'), ('b', '', 'legacy'), ('c', '', 'legacy');
-		CREATE TABLE commands (id text PRIMARY KEY, sandbox_id text, started_at integer);
-		CREATE INDEX idx_commands_sandbox_id ON commands(sandbox_id);
-		CREATE INDEX idx_commands_sandbox_started ON commands(sandbox_id, started_at);
-		INSERT INTO commands VALUES ('later', 'a', 20), ('other', 'b', 5), ('first', 'a', 10);
-	`)
-	require.NoError(t, err)
-	require.NoError(t, old.Close())
-
-	for _, phase := range []string{"migrate", "reopen"} {
+func TestLookupIndexesSurviveReopen(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "execution.db")
+	for _, phase := range []string{"create", "reopen"} {
 		t.Run(phase, func(t *testing.T) {
 			r := executionRepo(t, path)
 			for index, columns := range map[string][]string{
@@ -43,32 +31,16 @@ func TestLookupIndexesMigrateExistingHistory(t *testing.T) {
 			}
 			require.False(t, r.db.Migrator().HasIndex(&Command{}, "idx_commands_sandbox_id"))
 			require.False(t, r.db.Migrator().HasIndex(&Command{}, "idx_commands_sandbox_started"))
-			row, err := r.FindByName("legacy")
-			require.NoError(t, err)
-			require.NotNil(t, row)
-			require.Equal(t, "a", row.ID)
-			for _, id := range []string{"a", "b", "c"} {
-				row, err := r.FindByNativeID(id)
-				require.NoError(t, err)
-				require.NotNil(t, row)
-				require.Equal(t, id, row.ID)
-			}
-			rows, err := r.NativeView().FindCommandsBySandbox("a")
-			require.NoError(t, err)
-			require.Equal(t, []Command{
-				{ID: "first", SandboxID: "a", StartedAt: 10},
-				{ID: "later", SandboxID: "a", StartedAt: 20},
-			}, rows)
 		})
 	}
 }
 
 func TestLifecycleReusesOwnerWithoutSkippingUnboundIntent(t *testing.T) {
 	r := executionRepo(t, ":memory:")
-	row := Sandbox{ID: "public", NativeID: "native", RuntimeKind: "docker", AttemptToken: "token"}
+	row := Sandbox{Isolation: "default", Security: testsupport.CompatiblePolicy(), ID: "public", NativeID: "native", RuntimeKind: "docker", AttemptToken: "token"}
+	// A failed bind can leave an intent without its native ID.
+	require.NoError(t, r.BeginCreate(Operation{PublicID: row.ID, ID: "attempt", RuntimeKind: "docker", Token: row.AttemptToken, Kind: "create"}))
 	require.NoError(t, r.CreateOwnership(row))
-	// A failed bind can leave only the attempt token linking this intent to its owner.
-	require.NoError(t, r.BeginCreate(Operation{ID: "attempt", RuntimeKind: "docker", Token: row.AttemptToken, Kind: "create"}))
 	reads := 0
 	require.NoError(t, r.db.Callback().Query().Before("gorm:query").Register("test:owner", func(tx *gorm.DB) {
 		if tx.Statement.Table == "sandboxes" {
@@ -88,7 +60,7 @@ func TestLifecycleReusesOwnerWithoutSkippingUnboundIntent(t *testing.T) {
 
 func TestNativeDeleteResolvesBothTablesWithOneStoredKey(t *testing.T) {
 	r := executionRepo(t, ":memory:")
-	for _, row := range []Sandbox{{ID: "public", NativeID: "native"}, {ID: "other", NativeID: "public"}} {
+	for _, row := range []Sandbox{{RuntimeKind: "docker", AttemptToken: "native", Isolation: "default", Security: testsupport.CompatiblePolicy(), ID: "public", NativeID: "native"}, {RuntimeKind: "docker", AttemptToken: "public", Isolation: "default", Security: testsupport.CompatiblePolicy(), ID: "other", NativeID: "public"}} {
 		require.NoError(t, r.CreateOwnership(row))
 		require.NoError(t, r.SaveCommand(Command{ID: "cmd-" + row.ID, SandboxID: row.ID}))
 	}
@@ -115,9 +87,9 @@ func TestNativeDeleteResolvesBothTablesWithOneStoredKey(t *testing.T) {
 
 func TestCommandHistoryReadsOwnerOncePerLookupKey(t *testing.T) {
 	r := executionRepo(t, ":memory:")
-	require.NoError(t, r.CreateOwnership(Sandbox{ID: "public", NativeID: "native"}))
-	require.NoError(t, r.CreateOwnership(Sandbox{ID: "legacy"}))
-	for _, id := range []string{"public", "legacy", "orphan"} {
+	require.NoError(t, r.CreateOwnership(Sandbox{RuntimeKind: "docker", AttemptToken: "native", Isolation: "default", Security: testsupport.CompatiblePolicy(), ID: "public", NativeID: "native"}))
+
+	for _, id := range []string{"public"} {
 		for i := range 25 {
 			require.NoError(t, r.SaveCommand(Command{ID: fmt.Sprintf("%s-%d", id, i), SandboxID: id, StartedAt: int64(i)}))
 		}
@@ -131,12 +103,9 @@ func TestCommandHistoryReadsOwnerOncePerLookupKey(t *testing.T) {
 	}{
 		{r, "public", "public", 1},
 		{r.NativeView(), "native", "native", 2},
-		{r.NativeView(), "legacy", "legacy", 2},
-		{r.NativeView(), "public", "native", 3},
-		{r.NativeView(), "orphan", "orphan", 3},
 	} {
 		queries = 0
-		rows, err := tc.repo.FindCommandsBySandbox(tc.key)
+		rows, _, err := tc.repo.FindCommandPage(tc.key, sandbox.CommandPage{Limit: sandbox.DefaultCommandPageSize})
 		require.NoError(t, err)
 		require.LessOrEqual(t, queries, tc.reads, tc.key)
 		require.Len(t, rows, 25)
@@ -150,10 +119,10 @@ func TestCommandHistoryReadsOwnerOncePerLookupKey(t *testing.T) {
 func TestCommandPageSeeksPastTiesWithConcurrentInserts(t *testing.T) {
 	r := executionRepo(t, ":memory:")
 	for _, limit := range []int{-1, 0, 201} {
-		_, _, err := r.FindCommandPage("public", &sandbox.CommandPage{Limit: limit})
+		_, _, err := r.FindCommandPage("public", sandbox.CommandPage{Limit: limit})
 		require.ErrorIs(t, err, sandbox.ErrInvalidInput)
 	}
-	page := &sandbox.CommandPage{Limit: 1}
+	page := sandbox.CommandPage{Limit: 1}
 	rows, next, err := r.FindCommandPage("public", page)
 	require.NoError(t, err)
 	require.Empty(t, rows)

@@ -6,10 +6,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/stretchr/testify/require"
-	"opensbx/internal/database"
-	"opensbx/internal/runtimeio"
 	"opensbx/internal/sandbox"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestApple171IsolationInventory(t *testing.T) {
@@ -55,13 +54,14 @@ func TestAppleIsolationCreationAndDrift(t *testing.T) {
 		}
 		return nil
 	}
-	c, repo := testClient(t, r)
+	c, _ := testClient(t, r)
 	p := sandbox.SecurityPolicy{Version: 1, Profile: "compatible", Network: "none", ReadOnly: true, DropAllCapabilities: true, TmpMiB: 64}
-	_, err := c.Create(t.Context(), runtimeio.CreateSandboxRequest{Image: "node:24", Security: p})
+	req := appleCreateRequest("node:24")
+	req.Security = p
+	_, err := c.Create(t.Context(), req)
 	require.NoError(t, err)
 	defer c.clearTimer(id)
-	row, err := repo.FindByID(id)
-	require.NoError(t, err)
+	row := adoptAppleCreation(t, c, id)
 	require.Equal(t, &p, row.Security)
 	drift = true
 	_, err = c.Restart(t.Context(), id)
@@ -94,7 +94,9 @@ func TestAppleIsolationMismatchAfterStartStopsDuringRecovery(t *testing.T) {
 	}
 	c, repo := testClient(t, r)
 	defer c.recovery.Stop()
-	require.NoError(t, repo.Save(database.Sandbox{ID: id, Name: id, Security: &sandbox.SecurityPolicy{ReadOnly: true}}))
+	owner := appleOwner(id)
+	owner.Security.ReadOnly = true
+	require.NoError(t, repo.Save(owner))
 	_, err := c.Start(t.Context(), id)
 	require.ErrorIs(t, err, sandbox.ErrUnsupported)
 	require.NoError(t, c.reconcileResource(t.Context(), id))

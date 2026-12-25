@@ -10,19 +10,28 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/stretchr/testify/require"
 	"opensbx/internal/runtimeio"
 	"opensbx/internal/sandbox"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestCreateRejectsUnsupportedResourcesBeforeInventory(t *testing.T) {
 	c, _ := testClient(t, expectCLI(t))
-	_, err := c.Create(t.Context(), runtimeio.CreateSandboxRequest{Resources: &runtimeio.ResourceLimits{Memory: 8193}})
+	_, err := c.Create(t.Context(), runtimeio.CreateSandboxRequest{Image: "node:24"})
+	require.ErrorIs(t, err, sandbox.ErrInvalidInput)
+	req := appleCreateRequest("node:24")
+	req.Resources = &runtimeio.ResourceLimits{Memory: 8193}
+	_, err = c.Create(t.Context(), req)
 	require.ErrorContains(t, err, "memory")
-	_, err = c.Create(t.Context(), runtimeio.CreateSandboxRequest{Timeout: -1})
+	req = appleCreateRequest("node:24")
+	req.Timeout = -1
+	_, err = c.Create(t.Context(), req)
 	require.ErrorContains(t, err, "timeout")
 	policy := sandbox.SecurityPolicy{PIDs: 8}
-	_, err = c.Create(t.Context(), runtimeio.CreateSandboxRequest{Security: policy})
+	req = appleCreateRequest("node:24")
+	req.Security = policy
+	_, err = c.Create(t.Context(), req)
 	require.ErrorIs(t, err, sandbox.ErrUnsupported)
 	require.ErrorIs(t, verifySecurity(containerInfo{}, policy), sandbox.ErrUnsupported)
 }
@@ -39,7 +48,7 @@ func TestMaterializeAndCreateRequireLocalPlatformEvenForDigestHit(t *testing.T) 
 	require.ErrorIs(t, err, context.Canceled)
 	_, err = c.Materialize(t.Context(), image)
 	require.ErrorContains(t, err, "linux/arm64")
-	_, err = c.Create(t.Context(), runtimeio.CreateSandboxRequest{Image: "sha256:index"})
+	_, err = c.Create(t.Context(), appleCreateRequest("sha256:index"))
 	require.ErrorContains(t, err, "linux/arm64")
 }
 
@@ -60,20 +69,21 @@ func TestMaterializeRequiresTemporaryStorageBeforeInventory(t *testing.T) {
 func TestCreateAbortsBeforeNativeMutationOnCancellationOrPublicIDConflict(t *testing.T) {
 	for _, conflict := range []bool{true, false} {
 		row := fixtureOwner()
-		ctx, cancel := context.WithCancel(sandbox.WithCreationID(t.Context(), sandbox.SandboxID(row.ID)))
+		ctx, cancel := context.WithCancel(t.Context())
+		req := appleCreateRequest("node:24")
 		r := &scriptedRunner{t: t}
 		c, repo := testClient(t, r)
 		if conflict {
 			require.NoError(t, repo.CreateOwnership(row))
 		}
 		r.run = func(args []string, _ io.Reader, out, _ io.Writer) error {
-			require.True(t, cacheInventory(args, out, row.Image))
+			require.True(t, cacheInventory(args, out, req.Image))
 			if !conflict {
 				cancel()
 			}
 			return nil
 		}
-		_, err := c.Create(ctx, runtimeio.CreateSandboxRequest{Image: row.Image})
+		_, err := c.Create(ctx, req)
 		cancel()
 		if conflict {
 			require.ErrorContains(t, err, "already has ownership")
@@ -118,15 +128,21 @@ func TestCreatePortRetryPersistsOnlySuccessfulMapping(t *testing.T) {
 		}
 		return nil
 	}
-	result, err := c.Create(t.Context(), runtimeio.CreateSandboxRequest{Image: "node:24", Ports: []string{"80", "80/tcp"}})
+	req := appleCreateRequest("node:24")
+	req.Ports = []string{"80", "80/tcp"}
+	result, err := c.Create(t.Context(), req)
 	require.NoError(t, err)
 	require.Len(t, created, 2)
 	require.NotEqual(t, created[0], created[1])
 	require.Equal(t, created[1], result.ID)
 	require.Equal(t, []string{"80/tcp"}, result.Ports)
-	row, err := repo.FindByNativeID(result.ID)
+	op, err := repo.Pending("container", result.ID)
 	require.NoError(t, err)
-	require.NotNil(t, row)
+	require.NotNil(t, op)
+	require.Equal(t, "create", op.Kind)
+	require.Equal(t, req.PublicID, op.PublicID)
+	require.Equal(t, result.ID, op.Token)
+	row := adoptAppleCreation(t, c, result.ID)
 	require.Equal(t, "80/tcp", row.Port)
 	require.Equal(t, "127.0.0.1:"+row.Ports[row.Port]+":"+row.Port, published)
 	require.NoError(t, repo.RequireIdle("container", result.ID))
@@ -200,7 +216,7 @@ func TestCreateCompensationRetainsEvidenceUntilRollbackIsVerified(t *testing.T) 
 				}
 				return nil
 			}
-			_, err := c.Create(ctx, runtimeio.CreateSandboxRequest{Image: "node:24"})
+			_, err := c.Create(ctx, appleCreateRequest("node:24"))
 			require.ErrorContains(t, err, tc.failure)
 			require.Equal(t, !tc.keepOwner, deleted)
 			op, err := repo.Pending("container", id)

@@ -121,29 +121,21 @@ func TestFirecrackerDiagnostics(t *testing.T) {
 		require.Equal(t, tc.want, r.Checks[0].Status)
 		require.Contains(t, r.Checks[0].Message, tc.message)
 	}
-	var r Report
-	legacyCheck(&r, "firecracker", filepath.Join(t.TempDir(), "sandbox.db"))
-	require.True(t, r.Failed())
-	require.Contains(t, r.Checks[0].Message, "does not support --legacy-db")
 }
 
-func TestDirectoryAndLegacyDiagnostics(t *testing.T) {
+func TestDirectoryDiagnostics(t *testing.T) {
 	dir := t.TempDir()
-	path := filepath.Join(dir, "sandbox-container.db")
+	path := filepath.Join(dir, "file")
 	require.NoError(t, os.WriteFile(path, []byte("unopened"), 0600))
 	var r Report
-	legacyCheck(&r, "container", dir)
-	legacyCheck(&r, "container", path)
 	dataDirCheck(&r, path)
 	dataDirCheck(&r, path+"\x00")
 	catalogCheck(&r, path+"\x00")
-	require.Len(t, r.Checks, 5)
+	require.Len(t, r.Checks, 3)
 	require.Equal(t, Fail, r.Checks[0].Status)
-	require.Equal(t, Warning, r.Checks[1].Status)
-	require.Contains(t, r.Checks[1].Message, "not opened")
-	require.Contains(t, r.Checks[2].Message, "not a directory")
-	require.Contains(t, r.Checks[3].Message, "cannot inspect")
-	require.Contains(t, r.Checks[4].Message, "cannot be inspected")
+	require.Contains(t, r.Checks[0].Message, "not a directory")
+	require.Contains(t, r.Checks[1].Message, "cannot inspect")
+	require.Contains(t, r.Checks[2].Message, "cannot be inspected")
 	if runtime.GOOS != "windows" {
 		t.Setenv("HOME", "")
 		require.Equal(t, ".", homeDir())
