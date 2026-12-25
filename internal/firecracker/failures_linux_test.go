@@ -314,8 +314,23 @@ func TestListSurvivesInterruptedCreationRollback(t *testing.T) {
 	items, err := c.List(ctx)
 	require.NoError(t, err)
 	require.Empty(t, items)
+	row, err := c.owned(created.ID)
+	require.NoError(t, err)
+	removed, err := c.removedFromInventory(ctx, row)
+	require.NoError(t, err)
+	require.True(t, removed)
+
+	// Public inventory excludes unadopted creates even if the directory
+	// reappears. Native recovery must still distinguish missing metadata
+	// from a fully removed instance.
 	require.NoError(t, os.Mkdir(c.path(created.ID), 0700))
-	_, err = c.List(ctx)
+	items, err = c.List(ctx)
+	require.NoError(t, err)
+	require.Empty(t, items)
+	removed, err = c.removedFromInventory(ctx, row)
+	require.NoError(t, err)
+	require.False(t, removed)
+	_, err = c.load(row)
 	require.ErrorIs(t, err, os.ErrNotExist)
 	allow()
 	require.NoError(t, c.reconcile(ctx, *op))

@@ -10,6 +10,7 @@ import (
 	"sync"
 
 	"opensbx/internal/database"
+	"opensbx/internal/egress"
 	"opensbx/internal/runtimeio"
 	"opensbx/internal/sandbox"
 
@@ -19,6 +20,7 @@ import (
 
 // Client wraps the Docker SDK and exposes sandbox operations.
 type Client struct {
+	egress.Manager
 	startup        sandbox.Capabilities // Pinned before recovery by NewWithIsolation.
 	createAttempts sync.Map             // Native ID -> operation held until the service Adopt boundary.
 	recovery       runtimeio.RecoveryQueue
@@ -143,6 +145,7 @@ func (c *Client) probeCapabilities(ctx context.Context, requested string) (sandb
 		arch = "amd64"
 	}
 	runc := isolation == "default" && (info.Info.DefaultRuntime == "runc" || info.Info.DefaultRuntime == "io.containerd.runc.v2")
+	security.NetworkAllowlist = runc
 	return sandbox.Capabilities{
 		Runtime: "docker", Isolation: isolation, Version: info.Info.ServerVersion + "/docker-archive-v2",
 		Platform: sandbox.Platform{OS: info.Info.OSType, Architecture: arch},

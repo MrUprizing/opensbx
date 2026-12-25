@@ -61,6 +61,9 @@ Only restore on the original backend and platform, using the same execution DB.
 - CPU and memory inherit unless explicitly overridden. The stored security
   policy is a floor, including network, privileges, PID and storage controls.
   The current daemon minimum also applies. A stricter profile can be requested.
+  For `network: allowlist`, restores and clones can keep exactly the same
+  normalized rules or switch to `none`. A new proxy attachment replaces the
+  guest CA certificate. The private key never enters the filesystem capture.
 - Each copy starts fresh with a new identity, default or explicit TTL, no
   command history, no logs, no connections and no published ports unless
   requested. No processes or RAM resume. The base image's startup behavior

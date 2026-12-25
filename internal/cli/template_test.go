@@ -66,6 +66,30 @@ func TestTemplateInitAndValidateOffline(t *testing.T) {
 	require.JSONEq(t, `{"valid":true,"snapshot":"stable"}`, out.String())
 }
 
+func TestTemplateEgressOverridesByRuleGroup(t *testing.T) {
+	path := writeTemplate(t, `version: 1
+image: node:24
+security:
+  network: allowlist
+  allow_domains: [a.example]
+  deny_domains: [bad.example]
+  allow_cidrs: [1.1.1.1/32]
+  deny_cidrs: [8.8.8.0/24]
+  block_private_networks: true
+`)
+	useCLI(t, func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Security json.RawMessage `json:"security"`
+		}
+		w.Header().Set("Content-Type", "application/json")
+		assert.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+		assert.JSONEq(t, `{"network":"allowlist","allow_domains":["b.example","c.example"],"deny_domains":["bad.example"],"allow_cidrs":["1.1.1.1/32"],"deny_cidrs":["8.8.8.0/24"],"block_private_networks":true}`, string(body.Security))
+		_, _ = io.WriteString(w, `{"action":"created","sandbox":{"id":"sbx-new"}}`)
+	})
+	require.NoError(t, Run(t.Context(), []string{"template", "validate", path}, nil, io.Discard, io.Discard))
+	require.NoError(t, Run(t.Context(), []string{"create", "--template", path, "--allow-domain", "b.example", "--allow-domain", "c.example"}, nil, io.Discard, io.Discard))
+}
+
 func TestTemplateCreateTranslatesLimitsAndSecurity(t *testing.T) {
 	path := writeTemplate(t, `version: 1
 image: node:22

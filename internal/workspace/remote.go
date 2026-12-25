@@ -11,6 +11,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"opensbx/internal/publicnet"
 )
 
 const (
@@ -20,40 +22,6 @@ const (
 
 var errRemoteURL = errors.New("workspace source requires a public HTTPS URL without credentials or fragments")
 
-// IsGlobalUnicast includes special-purpose networks, including carrier NAT,
-// documentation, benchmarking and IPv6 transition addresses.
-var globalIPv6 = netip.MustParsePrefix("2000::/3")
-var specialNetworks = []netip.Prefix{
-	netip.MustParsePrefix("0.0.0.0/8"),
-	netip.MustParsePrefix("100.64.0.0/10"),
-	netip.MustParsePrefix("168.63.129.16/32"), // Azure platform virtual IP
-	netip.MustParsePrefix("192.0.0.0/24"),
-	netip.MustParsePrefix("192.0.2.0/24"),
-	netip.MustParsePrefix("192.88.99.0/24"),
-	netip.MustParsePrefix("198.18.0.0/15"),
-	netip.MustParsePrefix("198.51.100.0/24"),
-	netip.MustParsePrefix("203.0.113.0/24"),
-	netip.MustParsePrefix("240.0.0.0/4"),
-	netip.MustParsePrefix("2001::/23"),
-	netip.MustParsePrefix("2001:db8::/32"),
-	netip.MustParsePrefix("2002::/16"),
-	netip.MustParsePrefix("3fff::/20"),
-}
-
-func publicAddress(ip netip.Addr) bool {
-	ip = ip.Unmap()
-	if !ip.IsGlobalUnicast() || ip.IsPrivate() || ip.Zone() != "" ||
-		ip.Is6() && !globalIPv6.Contains(ip) {
-		return false
-	}
-	for _, p := range specialNetworks {
-		if p.Contains(ip) {
-			return false
-		}
-	}
-	return true
-}
-
 func checkRemoteURL(u *url.URL) error {
 	host := strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
 	if u.Scheme != "https" || u.User != nil || u.Fragment != "" || u.Opaque != "" ||
@@ -61,7 +29,7 @@ func checkRemoteURL(u *url.URL) error {
 		strings.HasSuffix(host, ".local") || strings.Contains(host, "%") {
 		return errRemoteURL
 	}
-	if ip, err := netip.ParseAddr(host); err == nil && !publicAddress(ip) {
+	if ip, err := netip.ParseAddr(host); err == nil && !publicnet.Address(ip) {
 		return errRemoteURL
 	}
 	return nil
@@ -87,7 +55,7 @@ func (d remoteDialer) dialContext(ctx context.Context, network, address string) 
 	// Reject mixed answers. Dial only validated numeric addresses, leaving the
 	// original hostname on the request for TLS certificate verification.
 	for _, ip := range ips {
-		if !publicAddress(ip) {
+		if !publicnet.Address(ip) {
 			return nil, errRemoteURL
 		}
 	}

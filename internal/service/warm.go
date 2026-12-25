@@ -168,7 +168,7 @@ func (p *warmManager) key(ref string, image sandbox.Image, request sandbox.Resou
 }
 
 func (p *warmManager) eligible(opts sandbox.CreateOptions, policy sandbox.SecurityPolicy) bool {
-	if len(opts.Ports) != 0 || len(opts.Env) != 0 || policy != p.policy {
+	if policy.Network == "allowlist" || len(opts.Ports) != 0 || len(opts.Env) != 0 || policy != p.policy {
 		return false
 	}
 	request := opts.Resources.WithDefaults()

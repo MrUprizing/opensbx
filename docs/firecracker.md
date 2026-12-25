@@ -151,7 +151,9 @@ CLI and host kit.
 - Default networking uses a per-VM namespace, TAP, bridge and sandboxed
   `slirp4netns`. TCP and UDP forwards listen on IPv4 loopback. UDP forwarding
   requires nftables bridge conntrack. Default egress can reach services on
-  the local network. Use `--network none` to omit the NIC entirely.
+  the local network. `--network none` and `--network allowlist` both omit
+  the NIC. The latter uses a private vsock session for the
+  [host HTTP and HTTPS proxy](security.md#selective-http-and-https-access).
 - Pause/resume uses the Firecracker API. Stop and restart tear down the
   VMM, sockets and network; the private disk remains. A stopped filesystem
   snapshot excludes memory, process state, tmpfs and network identity.

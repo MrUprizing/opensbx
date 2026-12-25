@@ -32,6 +32,54 @@ func TestWarmStartupFailuresLeaveServiceUnavailable(t *testing.T) {
 	require.ErrorIs(t, err, sandbox.ErrUnsupported)
 }
 
+func TestAllowlistNeverEntersAutomaticReserves(t *testing.T) {
+	s, _ := warmFixture(t, true, false)
+	s.caps.Security.NetworkAllowlist = true
+	opts := createOptions(warmRef)
+	opts.Security = sandbox.SecurityOptions{Network: "allowlist", Rules: sandbox.NetworkRules{AllowDomains: []string{"packages.example"}}}
+	item, err := s.Create(t.Context(), opts)
+	require.NoError(t, err)
+	row, err := s.repo.FindByID(string(item.ID))
+	require.NoError(t, err)
+	_, entries, err := s.WarmHistory(t.Context(), "ls")
+	require.NoError(t, err)
+	require.Empty(t, entries)
+	require.Empty(t, s.ListWarm())
+	// A record written by another policy must not trigger a new guest.
+	s.warm.mu.Lock()
+	s.warm.replayLocked([]sandbox.WarmUsage{{Image: sandbox.WarmImage{Ref: warmRef, Policy: *row.Security}}})
+	s.warm.mu.Unlock()
+	require.Empty(t, s.ListWarm())
+}
+
+func TestAllowlistCreationIsIndependentOfFailedAutomaticFill(t *testing.T) {
+	s, engine := warmFixture(t, true, true)
+	s.caps.Security.NetworkAllowlist = true
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	_, err := s.Create(ctx, createOptions(warmRef))
+	require.NoError(t, err)
+	select {
+	case <-engine.entered:
+	case <-ctx.Done():
+		t.Fatal("automatic reserve did not start")
+	}
+	opts := createOptions(warmRef)
+	opts.Security = sandbox.SecurityOptions{Network: "allowlist", Rules: sandbox.NetworkRules{AllowDomains: []string{"packages.example"}}}
+	item, err := s.Create(ctx, opts)
+	require.NoError(t, err)
+	select {
+	case engine.gate <- sandbox.ErrUnsupported:
+	case <-ctx.Done():
+		t.Fatal("selective creation changed an unrelated fill")
+	}
+	require.Eventually(t, func() bool { return len(s.ListWarm()) == 0 }, time.Second, 5*time.Millisecond)
+	row, err := s.repo.FindByID(string(item.ID))
+	require.NoError(t, err)
+	require.Equal(t, "allowlist", row.Security.Network)
+	require.False(t, row.Warm)
+}
+
 func TestVMWarmReplaySkipsStaleImagesInRecencyOrder(t *testing.T) {
 	for _, runtime := range []string{"container", "firecracker"} {
 		t.Run(runtime, func(t *testing.T) {

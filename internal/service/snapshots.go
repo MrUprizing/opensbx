@@ -107,6 +107,9 @@ func inheritSecurity(o sandbox.SecurityOptions, base sandbox.SecurityPolicy) san
 		if o.Network == "" {
 			o.Network = base.Network
 		}
+		if o.Network == "allowlist" && base.Network == "allowlist" && o.Rules.Empty() {
+			o.Rules = base.Egress.Rules()
+		}
 		if o.ReadOnly == nil {
 			o.ReadOnly = &base.ReadOnly
 		}
@@ -128,7 +131,7 @@ func inheritSecurity(o sandbox.SecurityOptions, base sandbox.SecurityPolicy) san
 
 func preservesSecurity(p, base sandbox.SecurityPolicy) bool {
 	return base.Version == p.Version && (base.Profile == "compatible" || base.Profile == p.Profile) &&
-		(base.Network == "default" || base.Network == p.Network) &&
+		(base.Network == "default" || p.Network == "none" || base.Network == p.Network && p.Egress == base.Egress) &&
 		(!base.ReadOnly || p.ReadOnly) && (!base.NoNewPrivileges || p.NoNewPrivileges) &&
 		(!base.DropAllCapabilities || p.DropAllCapabilities) &&
 		(base.PIDs == 0 || p.PIDs > 0 && p.PIDs <= base.PIDs) &&

@@ -11,6 +11,47 @@ import (
 	"opensbx/models"
 )
 
+// Use a reserved name and local addresses. No external service is required to
+// verify isolation, destination refusals or recovery of the relay.
+func (h *harness) egressAllowlist(t *testing.T) {
+	var caps models.CapabilitiesResponse
+	h.api(t, "GET", "/v1/capabilities", nil, 200, &caps)
+	require.True(t, caps.Security.NetworkAllowlist)
+	out, stderr, err := h.commandCLI(t, nil, "create", importedImage, "--network", "allowlist", "--allow-domain", "Packages.Example.", "--allow-domain", "packages.example", "--allow-cidr", "0.0.0.0/0", "--quiet")
+	require.NoError(t, err, "%s", stderr)
+	id := strings.TrimSpace(string(out))
+	require.NoError(t, h.captureOwnership())
+	require.Contains(t, h.owned, id)
+	path := "/v1/sandboxes/" + id
+	verify := func() {
+		t.Helper()
+		d := h.inspect(t, id)
+		require.Empty(t, d.URL)
+		require.Equal(t, []string{"packages.example"}, d.Security.AllowDomains)
+		require.True(t, d.Security.BlockPrivateNetworks)
+		out, stderr, err := h.commandCLI(t, nil, "exec", id, "--", "node", "-e", `
+const assert = require("node:assert/strict");
+const http = require("node:http");
+const ips = Object.values(require("node:os").networkInterfaces()).flat();
+assert(ips.length && ips.every(ip => ip.internal));
+const proxy = new URL(process.env.HTTPS_PROXY);
+for (const name of ["other.example", "127.0.0.1", "169.254.169.254", "192.168.1.1", "[::1]"]) {
+  const req = http.request({hostname: proxy.hostname, port: proxy.port, method:"CONNECT", path:name+":443"});
+  req.on("connect", (res, socket) => {assert.equal(res.statusCode, 403);socket.destroy();});
+  req.setTimeout(5000, () => process.exit(2));
+  req.end();
+}`)
+		require.NoError(t, err, "%s %s", out, stderr)
+	}
+	verify()
+	h.api(t, "POST", path+"/restart", nil, 200, nil)
+	verify()
+	require.NoError(t, h.crash())
+	h.start(t)
+	verify()
+	h.api(t, "DELETE", path, nil, 204, nil)
+}
+
 func (h *harness) isolationPolicy(t *testing.T) {
 	restricted := h.runtime == "docker" || h.runtime == "firecracker"
 	h.api(t, "POST", "/v1/sandboxes", map[string]any{

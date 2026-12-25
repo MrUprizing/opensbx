@@ -9,22 +9,32 @@ const MaxRequestBytes = 1 << 20
 const MaxStreamFrameBytes = 1 << 20
 
 type SecurityOptions struct {
-	Profile             string `json:"profile,omitempty" enums:"compatible,restricted"`
-	Network             string `json:"network,omitempty" enums:"default,none"`
-	ReadOnly            *bool  `json:"read_only,omitempty"`
-	DropAllCapabilities *bool  `json:"drop_all_capabilities,omitempty"`
-	NoNewPrivileges     *bool  `json:"no_new_privileges,omitempty"`
+	Profile              string   `json:"profile,omitempty" enums:"compatible,restricted"`
+	Network              string   `json:"network,omitempty" enums:"default,none,allowlist"`
+	AllowDomains         []string `json:"allow_domains,omitempty"`
+	DenyDomains          []string `json:"deny_domains,omitempty"`
+	AllowCIDRs           []string `json:"allow_cidrs,omitempty"`
+	DenyCIDRs            []string `json:"deny_cidrs,omitempty"`
+	BlockPrivateNetworks *bool    `json:"block_private_networks,omitempty"`
+	ReadOnly             *bool    `json:"read_only,omitempty"`
+	DropAllCapabilities  *bool    `json:"drop_all_capabilities,omitempty"`
+	NoNewPrivileges      *bool    `json:"no_new_privileges,omitempty"`
 }
 
 // SecurityPolicy describes the enforced creation settings.
 type SecurityPolicy struct {
-	Version             int    `json:"version"`
-	Profile             string `json:"profile"`
-	Network             string `json:"network"`
-	ReadOnly            bool   `json:"read_only"`
-	DropAllCapabilities bool   `json:"drop_all_capabilities"`
-	NoNewPrivileges     bool   `json:"no_new_privileges"`
-	TmpMiB              int64  `json:"tmp_mib,omitempty"`
+	Version              int      `json:"version"`
+	Profile              string   `json:"profile"`
+	Network              string   `json:"network"`
+	AllowDomains         []string `json:"allow_domains,omitempty"`
+	DenyDomains          []string `json:"deny_domains,omitempty"`
+	AllowCIDRs           []string `json:"allow_cidrs,omitempty"`
+	DenyCIDRs            []string `json:"deny_cidrs,omitempty"`
+	BlockPrivateNetworks bool     `json:"block_private_networks,omitempty"`
+	ReadOnly             bool     `json:"read_only"`
+	DropAllCapabilities  bool     `json:"drop_all_capabilities"`
+	NoNewPrivileges      bool     `json:"no_new_privileges"`
+	TmpMiB               int64    `json:"tmp_mib,omitempty"`
 }
 
 // ResourceLimits defines CPU, memory, task and writable-layer constraints.

@@ -28,7 +28,7 @@ func tmpOptions(size int64) string {
 }
 
 func applySecurity(cfg *container.HostConfig, p sandbox.SecurityPolicy) {
-	if p.Network == "none" {
+	if p.Isolated() {
 		cfg.NetworkMode = "none"
 	}
 	cfg.ReadonlyRootfs = p.ReadOnly
@@ -56,7 +56,8 @@ func verifySecurity(info container.InspectResponse, p sandbox.SecurityPolicy) er
 	h := info.HostConfig
 	switch {
 	case h == nil || h.Privileged:
-	case p.Network == "none" && (!h.NetworkMode.IsNone() || len(h.PortBindings) != 0 || h.PublishAllPorts ||
+	case p.Network == "allowlist" && !offlineRunc(info):
+	case p.Isolated() && (!h.NetworkMode.IsNone() || len(h.PortBindings) != 0 || h.PublishAllPorts ||
 		info.NetworkSettings != nil && len(extractPorts(info.NetworkSettings.Ports)) != 0):
 	case p.ReadOnly && !h.ReadonlyRootfs:
 	case p.DropAllCapabilities && (len(h.CapAdd) != 0 || !slices.ContainsFunc(h.CapDrop, func(v string) bool { return strings.EqualFold(v, "ALL") })):
@@ -69,6 +70,22 @@ func verifySecurity(info container.InspectResponse, p sandbox.SecurityPolicy) er
 		return nil
 	}
 	return fmt.Errorf("%w: Docker did not confirm the requested isolation policy", sandbox.ErrUnsupported)
+}
+
+func offlineRunc(info container.InspectResponse) bool {
+	if r := info.HostConfig.Runtime; r != "runc" && r != "io.containerd.runc.v2" {
+		return false
+	}
+	if info.NetworkSettings == nil {
+		return false
+	}
+	for name, endpoint := range info.NetworkSettings.Networks {
+		if name != "none" || endpoint == nil || endpoint.IPAddress.IsValid() || endpoint.GlobalIPv6Address.IsValid() ||
+			endpoint.Gateway.IsValid() || endpoint.IPv6Gateway.IsValid() {
+			return false
+		}
+	}
+	return true
 }
 
 func verifyIsolation(info container.InspectResponse, isolation string) error {
@@ -86,14 +103,33 @@ func (c *Client) checkIsolation(row *database.Sandbox) error {
 }
 
 func (c *Client) verifyStoredSecurity(ctx context.Context, id string, info container.InspectResponse) error {
+	_, err := c.verifiedOwner(ctx, id, info)
+	return err
+}
+
+func (c *Client) verifiedOwner(ctx context.Context, id string, info container.InspectResponse) (*database.Sandbox, error) {
 	row, err := c.repo.WithContext(ctx).FindByNativeID(id)
+	if err != nil {
+		return nil, err
+	}
+	if row == nil {
+		return nil, sandbox.ErrNotFound
+	}
+	return row, c.verifyOwnerSecurity(row, info)
+}
+
+// An unfinished start cannot establish relay readiness. Roll it back to
+// stopped; only fully committed running guests reconnect at daemon startup.
+func (c *Client) verifyRecoveredStart(ctx context.Context, id string, info container.InspectResponse) error {
+	row, err := c.verifiedOwner(ctx, id, info)
 	if err != nil {
 		return err
 	}
-	if row == nil {
-		return sandbox.ErrNotFound
+	if row.Security.Network == "allowlist" {
+		c.StopEgress(id)
+		return sandbox.ErrUnsupported
 	}
-	return c.verifyOwnerSecurity(row, info)
+	return nil
 }
 
 func (c *Client) verifyOwnerSecurity(row *database.Sandbox, info container.InspectResponse) error {

@@ -116,6 +116,13 @@ the relevant adapter, and OCI image operations in `internal/images`.
 - Each runtime opens `runtimes/<runtime>/sandbox.db` under the data directory.
   An empty database acquires its schema, application ID and version atomically.
   Startup rejects incompatible state without migrating it.
+  The pre-release v1 schema now accepts `allowlist`; databases with the earlier
+  network constraint require a separate fresh data directory.
+- `internal/egress` enforces [selective networking](security.md#selective-http-and-https-access)
+  over a private session in a natively offline guest. A host timer revokes the
+  attachment at the persisted deadline even if native cleanup stalls. After
+  recovery and minimum-profile validation, the adapter reconnects committed
+  running guests before listening. Paused guests reconnect on resume.
 - Ownership records require public and native IDs, runtime, attempt token,
   security policy and, for Docker, isolation. Native lookups never fall back
   to a public key. Listing native resources does not adopt them.

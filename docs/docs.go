@@ -2660,6 +2660,9 @@ const docTemplate = `{
                 "drop_all_capabilities": {
                     "type": "boolean"
                 },
+                "network_allowlist": {
+                    "type": "boolean"
+                },
                 "network_none": {
                     "type": "boolean"
                 },
@@ -3453,6 +3456,33 @@ const docTemplate = `{
         "models.SecurityOptions": {
             "type": "object",
             "properties": {
+                "allow_cidrs": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "allow_domains": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "block_private_networks": {
+                    "type": "boolean"
+                },
+                "deny_cidrs": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "deny_domains": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
                 "drop_all_capabilities": {
                     "type": "boolean"
                 },
@@ -3460,7 +3490,8 @@ const docTemplate = `{
                     "type": "string",
                     "enum": [
                         "default",
-                        "none"
+                        "none",
+                        "allowlist"
                     ]
                 },
                 "no_new_privileges": {
@@ -3481,6 +3512,33 @@ const docTemplate = `{
         "models.SecurityPolicy": {
             "type": "object",
             "properties": {
+                "allow_cidrs": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "allow_domains": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "block_private_networks": {
+                    "type": "boolean"
+                },
+                "deny_cidrs": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "deny_domains": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
                 "drop_all_capabilities": {
                     "type": "boolean"
                 },

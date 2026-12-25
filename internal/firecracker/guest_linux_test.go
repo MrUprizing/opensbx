@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"testing/iotest"
@@ -16,6 +17,7 @@ import (
 	"time"
 
 	"opensbx/internal/database"
+	"opensbx/internal/firecracker/rootfs"
 	gp "opensbx/internal/guestprotocol"
 	"opensbx/internal/runtimeio"
 	"opensbx/internal/sandbox"
@@ -88,6 +90,90 @@ func runningClient(t *testing.T) (*Client, string) {
 	t.Helper()
 	c, _ := testClient(t)
 	return c, createTestSandbox(t, c, testRequest()).ID
+}
+
+func allowlistRequest() runtimeio.CreateSandboxRequest {
+	req := testRequest()
+	req.Ports = nil
+	req.Security.Network = "allowlist"
+	req.Security.Egress.AllowDomains = "registry.npmjs.org"
+	return req
+}
+
+func TestAllowlistWithoutGuestSessionRollsBack(t *testing.T) {
+	c, v := testClient(t)
+	_, err := c.Create(t.Context(), allowlistRequest())
+	require.ErrorIs(t, err, sandbox.ErrUnsupported)
+	require.Empty(t, v.tokens)
+	rows, err := c.repo.FindAll()
+	require.NoError(t, err)
+	require.Empty(t, rows)
+	ops, err := c.repo.Operations(kind)
+	require.NoError(t, err)
+	require.Empty(t, ops)
+}
+
+func TestAllowlistRelayOnIsolatedBoot(t *testing.T) {
+	c, v := testClient(t)
+	req := allowlistRequest()
+	jail := t.TempDir()
+	serveGuest(t, jail, exchange{"configure", func(conn net.Conn, f gp.Frame) error {
+		assert.Equal(t, "none", f.Config.Security.Network)
+		assert.Empty(t, f.Config.Security.Egress)
+		return gp.Write(conn, gp.Frame{Kind: "ok"})
+	}})
+	require.NoError(t, configureGuest(t.Context(), jail, gp.Config{Security: req.Security}, false))
+	c.clone = func(_ context.Context, _, _, disk string, prepare func(*os.File) error) (rootfs.Disk, error) {
+		if err := os.WriteFile(disk, []byte("private"), 0600); err != nil {
+			return rootfs.Disk{}, err
+		}
+		relay := exchange{"session", func(conn net.Conn, f gp.Frame) error {
+			assert.Equal(t, "/bin/sh", f.Process.Command)
+			if err := gp.Write(conn, gp.Frame{Kind: "started"}); err != nil {
+				return err
+			}
+			if err := gp.Write(conn, gp.Frame{Kind: "stdout", Data: make([]byte, 8)}); err != nil {
+				return err
+			}
+			_, _ = io.Copy(io.Discard, conn)
+			return nil
+		}}
+		serveGuest(t, filepath.Dir(disk), relay, relay, reply("session", gp.Failure(sandbox.ErrUnsupported)))
+		return testDisk(disk, prepare)
+	}
+	id := createTestSandbox(t, c, req).ID
+	row, err := c.owned(id)
+	require.NoError(t, err)
+	m, err := c.load(row)
+	require.NoError(t, err)
+	require.False(t, m.Request.Network)
+	require.Empty(t, m.Guest.Address)
+	require.True(t, c.EgressActive(id))
+	require.Equal(t, "running", v.states[id])
+	// Recovery skips paused VMs. Resume must attach a new session without
+	// resetting the original expiration.
+	require.NoError(t, c.Pause(t.Context(), id))
+	c.CloseEgress()
+	require.NoError(t, c.Resume(t.Context(), id))
+	require.True(t, c.EgressActive(id))
+	resumed, err := c.Inspect(t.Context(), id)
+	require.NoError(t, err)
+	require.Equal(t, row.ExpiresAt, resumed.ExpiresAt)
+	require.NoError(t, c.Stop(t.Context(), id))
+	require.False(t, c.EgressActive(id))
+
+	// A ready VM alone cannot confirm a start when relay setup failed.
+	_, err = c.Start(t.Context(), id)
+	require.ErrorIs(t, err, sandbox.ErrUnsupported)
+	op, err := c.repo.Pending(kind, id)
+	require.NoError(t, err)
+	require.NotNil(t, op)
+	require.NoError(t, c.recovery.Run(t.Context(), op.ID))
+	stopped, err := c.Inspect(t.Context(), id)
+	require.NoError(t, err)
+	require.False(t, stopped.Running)
+	require.Nil(t, stopped.ExpiresAt)
+	require.False(t, c.EgressActive(id))
 }
 
 func TestGuestFilesAndStats(t *testing.T) {

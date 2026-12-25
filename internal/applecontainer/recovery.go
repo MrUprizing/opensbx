@@ -65,6 +65,7 @@ func (c *Client) retryOperation(op database.Operation) {
 }
 
 func (c *Client) CreationFailed(id string) {
+	c.StopEgress(id)
 	if op, ok := c.createAttempts.Load(id); ok {
 		c.queueOperation(op.(database.Operation))
 	}
@@ -145,7 +146,9 @@ func (c *Client) reconcile(ctx context.Context, op database.Operation) error {
 				if err := verifyLaunchImage(info, row.NativeImage); err != nil {
 					return err
 				}
-				if verifySecurity(info, *row.Security) != nil {
+				// A pending start has no committed relay readiness.
+				if row.Security.Network == "allowlist" || verifySecurity(info, *row.Security) != nil {
+					c.StopEgress(op.NativeID)
 					if err := c.stopNative(ctx, op.NativeID); err != nil {
 						return runtimeio.DeferRecovery(err)
 					}

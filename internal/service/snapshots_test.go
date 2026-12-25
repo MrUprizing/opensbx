@@ -132,6 +132,35 @@ func TestRestoreAndCloneUsePinnedContentAndSourcePolicy(t *testing.T) {
 	require.ErrorIs(t, err, sandbox.ErrSnapshotNotFound)
 }
 
+func TestAllowlistSnapshotRoundTrip(t *testing.T) {
+	s, _ := warmFixture(t, false, false)
+	s.caps.Snapshots = true
+	s.caps.Security.NetworkAllowlist = true
+	s.Runtime = &snapshotRuntime{Runtime: s.Runtime}
+	ctx := t.Context()
+	require.NoError(t, s.OpenSnapshots(ctx, t.TempDir()))
+	opts := sandbox.CreateOptions{Image: warmRef, Security: sandbox.SecurityOptions{Network: "allowlist", Rules: sandbox.NetworkRules{
+		AllowDomains: []string{"Packages.Example."}, DenyCIDRs: []string{"8.8.8.0/24"},
+	}}}
+	source, err := s.Create(ctx, opts)
+	require.NoError(t, err)
+	_, err = s.CreateSnapshot(ctx, source.ID, "deps")
+	require.NoError(t, err)
+	snap, err := s.GetSnapshot(ctx, "deps")
+	require.NoError(t, err)
+	require.Equal(t, "packages.example", snap.Security.Egress.AllowDomains)
+	opts.Security.Rules.DenyCIDRs = nil
+	_, err = s.RestoreSnapshot(ctx, "deps", sandbox.CreateOptions{Security: opts.Security})
+	require.ErrorIs(t, err, sandbox.ErrInvalidInput)
+	restored, err := s.RestoreSnapshot(ctx, "deps", sandbox.CreateOptions{})
+	require.NoError(t, err)
+	row, err := s.repo.FindByID(string(restored.ID))
+	require.NoError(t, err)
+	require.Equal(t, snap.Security, *row.Security)
+	_, err = s.Clone(ctx, restored.ID, sandbox.CreateOptions{Security: sandbox.SecurityOptions{Network: "none"}})
+	require.NoError(t, err)
+}
+
 func TestSnapshotSecurityOverridesCannotRelaxSource(t *testing.T) {
 	caps := sandbox.SecurityCapabilities{NetworkNone: true, DropAllCapabilities: true, NoNewPrivileges: true,
 		PIDs: true, Storage: true, ReadOnly: true, BoundedTmp: true}

@@ -78,6 +78,11 @@ With a prepared image, choose the controls at creation. Inspect the policy with
 # No external network or published ports; keep the usual writable root.
 opensbx create node:22 --network none
 
+# Install from PyPI through the host proxy, using a prepared Python image.
+opensbx run python:3.13-slim --network allowlist \
+  --allow-domain pypi.org --allow-domain files.pythonhosted.org \
+  -- python -m pip install --target /tmp/pkg --only-binary :all: idna
+
 # Firecracker or Docker with task limits: restricted, tightened to 64 tasks.
 opensbx create node:22 --profile restricted --pids-limit 64
 
@@ -295,8 +300,20 @@ security: {network: none, read_only: true}
 ```
 
 `resources` also accepts `pids` and `storage`; `security` also accepts
-`profile`, `drop_all_capabilities` and `no_new_privileges`. For networked
-workloads omit `network: none` and set e.g. `ports: ["3000/tcp"]`.
+`profile`, `drop_all_capabilities`, `no_new_privileges` and the
+[egress rules](security.md#selective-http-and-https-access) below. For
+published ports use the default network and set e.g. `ports: ["3000/tcp"]`.
+
+```yaml
+version: 1
+image: node:24
+security:
+  network: allowlist
+  allow_domains: [registry.npmjs.org, api.github.com]
+  block_private_networks: true
+```
+
+Each repeatable rule flag replaces its corresponding template list.
 The template is data: no shell evaluation, host variable substitution, or
 implicit image download. Use a positional image, `--snapshot NAME` or `--template PATH`.
 For `create`, a template can specify `snapshot` instead of `image`. Only image

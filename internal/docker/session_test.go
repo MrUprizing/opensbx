@@ -18,6 +18,29 @@ import (
 	"opensbx/internal/sandbox"
 )
 
+func TestRelayUsesPrivateDuplexExec(t *testing.T) {
+	for _, fail := range []string{"POST /containers/container-1/exec", "POST /exec/exec-1/start", ""} {
+		c, f := newDockerFixture(t)
+		if fail != "" {
+			f.fail[fail] = 500
+		}
+		var out, stderr bytes.Buffer
+		s := sandbox.Session{Input: io.NopCloser(strings.NewReader("frame\x00")), Out: &out, Err: &stderr}
+		_, err := c.relay(t.Context(), f.containerID, sandbox.ProcessRequest{Command: "cat"}, s)
+		if fail != "" {
+			require.Error(t, err)
+			continue
+		}
+		require.NoError(t, err)
+		require.Equal(t, "output\n", out.String())
+		require.Equal(t, "warning\n", stderr.String())
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		require.Equal(t, "frame\x00", string(f.stdin))
+		require.NotContains(t, f.requests, "GET /exec/exec-1/json")
+	}
+}
+
 func TestSessionStreamsAndWaitsForExit(t *testing.T) {
 	c, f := newOwnedFixture(t)
 	var inspections atomic.Int32

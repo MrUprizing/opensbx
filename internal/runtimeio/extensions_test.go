@@ -10,12 +10,103 @@ import (
 	"time"
 
 	"opensbx/internal/database"
+	"opensbx/internal/egress"
 	"opensbx/internal/sandbox"
 
 	"github.com/stretchr/testify/require"
 )
 
 type streamingEngine struct{ *engineFake }
+
+type recoveringRelay struct {
+	streamingEngine
+	egress.Manager
+	inspectErr, stopErr error
+}
+
+func (r *recoveringRelay) Inspect(ctx context.Context, id string) (SandboxDetail, error) {
+	if r.inspectErr != nil {
+		return SandboxDetail{}, r.inspectErr
+	}
+	return r.engineFake.Inspect(ctx, id)
+}
+
+func (r *recoveringRelay) Stop(ctx context.Context, id string) error {
+	if r.stopErr != nil {
+		return r.stopErr
+	}
+	return r.engineFake.Stop(ctx, id)
+}
+
+func TestEgressRecoveryErrors(t *testing.T) {
+	a, engine, _, repo := newAdapterFixture(t)
+	require.NoError(t, a.RestoreEgress(t.Context()))
+	r := &recoveringRelay{streamingEngine: streamingEngine{engine}}
+	a.engine = r
+	defer a.CloseEgress()
+	p := testsupport.CompatiblePolicy()
+	p.Network, p.Egress.AllowDomains = "allowlist", "ok.example"
+	require.NoError(t, repo.Save(database.Sandbox{RuntimeKind: "fake", AttemptToken: "token", Security: p, ID: "public", NativeID: engine.nativeID, ExpiresAt: new(time.Now().Add(time.Minute))}))
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	require.ErrorIs(t, a.RestoreEgress(ctx), context.Canceled)
+	r.inspectErr = sandbox.ErrNotFound
+	require.NoError(t, a.RestoreEgress(t.Context()))
+	r.inspectErr = sandbox.ErrUnsupported
+	require.ErrorIs(t, a.RestoreEgress(t.Context()), sandbox.ErrUnsupported)
+	require.Empty(t, engine.calls)
+	r.inspectErr = nil
+	r.stopErr = errors.New("stop failed")
+	err := a.RestoreEgress(t.Context())
+	require.ErrorIs(t, err, r.stopErr)
+	require.ErrorIs(t, err, sandbox.ErrUnsupported)
+	require.ErrorContains(t, err, "public")
+}
+
+func TestRelayRecoveryRequiresReadableIntents(t *testing.T) {
+	repo, db := runtimeRepository(t)
+	p := testsupport.CompatiblePolicy()
+	p.Network, p.Egress.AllowDomains = "allowlist", "ok.example"
+	require.NoError(t, repo.Save(database.Sandbox{RuntimeKind: "fake", AttemptToken: "token", Security: p, ID: "public", NativeID: "native", ExpiresAt: new(time.Now().Add(time.Minute))}))
+	require.NoError(t, db.Migrator().DropTable(&database.Operation{}))
+	r := &recoveringRelay{streamingEngine: streamingEngine{&engineFake{}}}
+	a := New(r, nil, repo)
+	require.Error(t, a.RestoreEgress(t.Context()))
+	require.Empty(t, r.calls)
+}
+
+func TestRestoreOnlyCommittedRunningEgress(t *testing.T) {
+	for _, state := range []string{"expired", "ephemeral", "pending", "paused", "stopped", "running"} {
+		t.Run(state, func(t *testing.T) {
+			a, engine, _, repo := newAdapterFixture(t)
+			a.engine = &recoveringRelay{streamingEngine: streamingEngine{engine}}
+			defer a.CloseEgress()
+			p := testsupport.CompatiblePolicy()
+			p.Network, p.Egress.AllowDomains = "allowlist", "ok.example"
+			at := time.Now().Add(time.Minute)
+			if state == "expired" {
+				at = at.Add(-2 * time.Minute)
+			}
+			id := engine.nativeID
+			require.NoError(t, repo.Save(database.Sandbox{RuntimeKind: "fake", AttemptToken: id, Security: p, ID: "public", NativeID: id, ExpiresAt: &at, Ephemeral: state == "ephemeral"}))
+			if state == "pending" {
+				_, err := repo.BeginOperation("fake", id, "stop", nil)
+				require.NoError(t, err)
+			}
+			engine.inspectRow = &SandboxDetail{ID: id, Status: state, Running: state != "stopped"}
+			require.NoError(t, a.RestoreEgress(t.Context()))
+			switch state {
+			case "paused", "stopped":
+				require.Equal(t, []engineCall{{"inspect", id}}, engine.calls)
+			case "running":
+				// The fake sends garbage instead of the readiness frame.
+				require.Equal(t, []engineCall{{"inspect", id}, {"session", id}, {"stop", id}}, engine.calls)
+			default:
+				require.Empty(t, engine.calls)
+			}
+		})
+	}
+}
 
 func (e streamingEngine) Session(_ context.Context, id string, req sandbox.ProcessRequest, s sandbox.Session) (int, error) {
 	e.call("session", id)

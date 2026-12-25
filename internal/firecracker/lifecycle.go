@@ -33,7 +33,7 @@ func (c *Client) Create(ctx context.Context, req runtimeio.CreateSandboxRequest)
 	if math.Trunc(limits.CPUs) != limits.CPUs || req.Timeout < 0 || int64(req.Timeout) > math.MaxInt64/int64(time.Second) {
 		return result, sandbox.ErrInvalidInput
 	}
-	if req.Security.StorageMiB != 0 || (req.Security.Network != "default" && req.Security.Network != "none") {
+	if req.Security.StorageMiB != 0 || (req.Security.Network != "default" && !req.Security.Isolated()) {
 		return result, sandbox.ErrUnsupported
 	}
 	for _, entry := range req.Env {
@@ -85,6 +85,9 @@ func (c *Client) Create(ctx context.Context, req runtimeio.CreateSandboxRequest)
 	if err = c.finishBoot(ctx, m, disk.File); err != nil {
 		return result, err
 	}
+	if err = c.OpenEgress(ctx, id, req.Security, &deadline, c.relay); err != nil {
+		return result, err
+	}
 	row := database.Sandbox{ID: op.PublicID, Name: op.PublicName, Tags: req.Tags, NativeID: id, AttemptToken: r.Token, RuntimeKind: kind,
 		NativeImage: req.Image, ImageRoot: req.ImageRoot, ImageRef: req.ImageRef, Ports: m.Ports,
 		ExpiresAt: &deadline, Security: &req.Security, Ephemeral: req.Ephemeral, Warm: req.Warm}
@@ -92,6 +95,7 @@ func (c *Client) Create(ctx context.Context, req runtimeio.CreateSandboxRequest)
 		row.Port = req.Ports[0]
 	}
 	if err = c.repo.CommitCreation(op, row); err != nil {
+		c.StopEgress(id)
 		return result, err
 	}
 	c.attempts.Store(id, op)
@@ -129,6 +133,7 @@ func (c *Client) AdoptCreation(ctx context.Context, row database.Sandbox) error 
 }
 
 func (c *Client) CreationFailed(id string) {
+	c.StopEgress(id)
 	if op, ok := c.attempts.Load(id); ok {
 		c.retry(op.(database.Operation))
 	}
@@ -196,7 +201,11 @@ func (c *Client) start(ctx context.Context, id, action string) (result runtimeio
 	if err = c.finishBoot(ctx, m, nil); err != nil {
 		return result, err
 	}
+	if err = c.OpenEgress(ctx, id, *row.Security, &deadline, c.relay); err != nil {
+		return result, err
+	}
 	if err = c.repo.CompleteOperation(*op, m.Ports, &deadline); err != nil {
+		c.StopEgress(id)
 		return result, err
 	}
 	c.schedule(id, deadline, time.Until(deadline))
@@ -247,6 +256,7 @@ func (c *Client) finish(ctx context.Context, id, action string) error {
 	if err != nil {
 		return err
 	}
+	c.StopEgress(id)
 	if err = c.reconcile(ctx, *op); err != nil {
 		c.retry(*op)
 	}
@@ -288,7 +298,13 @@ func (c *Client) pause(ctx context.Context, id string, pause bool) error {
 	if pause {
 		target = "Paused"
 	}
-	return c.backend.patch(ctx, id, target)
+	if err := c.backend.patch(ctx, id, target); err != nil {
+		return err
+	}
+	if !pause && row.Security.Network == "allowlist" && !c.EgressActive(id) {
+		return c.OpenEgress(ctx, id, *row.Security, row.ExpiresAt, c.relay)
+	}
+	return nil
 }
 
 func (c *Client) RenewExpiration(ctx context.Context, id string, timeout int) error {
@@ -318,6 +334,7 @@ func (c *Client) RenewExpiration(ctx context.Context, id string, timeout int) er
 	if err = c.repo.SetDeadline(id, kind, &deadline); err != nil {
 		return err
 	}
+	c.RenewEgress(id, deadline)
 	c.schedule(id, deadline, time.Until(deadline))
 	return nil
 }

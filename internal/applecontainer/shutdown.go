@@ -9,6 +9,7 @@ import (
 )
 
 func (c *Client) Shutdown(ctx context.Context) {
+	defer c.CloseEgress()
 	c.recovery.Stop()
 	unlock, err := c.lifecycle.Shutdown(ctx)
 	if err != nil {

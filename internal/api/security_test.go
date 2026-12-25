@@ -11,8 +11,33 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/require"
+	"opensbx/internal/sandbox"
 	"opensbx/models"
 )
+
+func TestRESTAndMCPEgress(t *testing.T) {
+	caps := sandbox.Capabilities{Security: sandbox.SecurityCapabilities{NetworkNone: true, NetworkAllowlist: true}}
+	require.True(t, capabilityResponse(caps, "compatible").Security.NetworkAllowlist)
+	require.False(t, capabilityResponse(caps, "restricted").Security.NetworkAllowlist)
+	app := &mcpDockerStub{}
+	r := gin.New()
+	New(app).RegisterRoutes(r.Group("/v1"))
+	body := `{"image":"node:24","security":{"network":"allowlist","allow_domains":["npm.example"],"deny_domains":["bad.example"],"allow_cidrs":["1.1.1.1/32"],"deny_cidrs":["8.8.8.0/24"],"block_private_networks":true}}`
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest("POST", "/v1/sandboxes", strings.NewReader(body)))
+	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
+	want := app.createRequest.Security
+	p := sandbox.SecurityPolicy{Network: "allowlist", Egress: sandbox.RuleSet{AllowDomains: "npm.example", DenyDomains: "bad.example", AllowCIDRs: "1.1.1.1/32", DenyCIDRs: "8.8.8.0/24"}}
+	expected := p.Egress.Rules()
+	expected.BlockPrivateNetworks = new(true)
+	require.Equal(t, expected, want.Rules)
+	require.True(t, securityDTO(p, &models.ResourceLimits{}).BlockPrivateNetworks)
+	app.createRequest.Security = sandbox.SecurityOptions{}
+	result, err := newMCPTestSession(t, app).CallTool(t.Context(), &mcp.CallToolParams{Name: "sandbox_create", Arguments: json.RawMessage(body)})
+	require.NoError(t, err)
+	require.False(t, result.IsError, "%v", result.Content)
+	require.Equal(t, want, app.createRequest.Security)
+}
 
 func TestRESTAndMCPPreserveExplicitControls(t *testing.T) {
 	app := &mcpDockerStub{}

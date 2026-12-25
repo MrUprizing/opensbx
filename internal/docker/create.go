@@ -26,6 +26,9 @@ func (c *Client) Create(ctx context.Context, req runtimeio.CreateSandboxRequest)
 	if err := req.ValidateIdentity(); err != nil {
 		return response, err
 	}
+	if req.Security.Network == "allowlist" && !c.startup.Security.NetworkAllowlist {
+		return response, sandbox.ErrUnsupported
+	}
 	leave, err := c.lifecycle.BeginCreate(ctx)
 	if err != nil {
 		return response, err
@@ -171,7 +174,11 @@ func (c *Client) Create(ctx context.Context, req runtimeio.CreateSandboxRequest)
 
 	// A successful create must have durable ownership metadata.
 	owner.Ports = database.JSONMap(assignedPorts)
+	if err := c.OpenEgress(ctx, result.ID, req.Security, &deadline, c.relay); err != nil {
+		return response, err
+	}
 	if err := c.repo.CommitCreation(op, owner); err != nil {
+		c.StopEgress(result.ID)
 		return runtimeio.CreateSandboxResponse{}, err
 	}
 	c.createAttempts.Store(result.ID, op)

@@ -124,6 +124,7 @@ func (c *Client) retryOperation(op database.Operation) {
 }
 
 func (c *Client) CreationFailed(id string) {
+	c.StopEgress(id)
 	if op, ok := c.createAttempts.Load(id); ok {
 		c.queueOperation(op.(database.Operation))
 	}
@@ -237,7 +238,7 @@ func (c *Client) reconcile(ctx context.Context, op database.Operation) error {
 		} else {
 			if !info.Container.State.Running {
 				deadline = nil
-			} else if err := c.verifyStoredSecurity(ctx, op.NativeID, info.Container); err != nil {
+			} else if err := c.verifyRecoveredStart(ctx, op.NativeID, info.Container); err != nil {
 				if !errors.Is(err, sandbox.ErrUnsupported) {
 					return err
 				}

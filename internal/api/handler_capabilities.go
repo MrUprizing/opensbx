@@ -44,7 +44,8 @@ func capabilityResponse(caps sandbox.Capabilities, minimum string) models.Capabi
 		},
 		Profile: minimum,
 		Security: models.CapabilitySecurity{
-			NetworkNone: caps.Security.NetworkNone, ReadOnly: caps.Security.ReadOnly,
+			NetworkAllowlist: caps.Security.NetworkAllowlist && caps.Security.NetworkNone && minimum != "restricted",
+			NetworkNone:      caps.Security.NetworkNone, ReadOnly: caps.Security.ReadOnly,
 			DropAllCapabilities: caps.Security.DropAllCapabilities,
 			NoNewPrivileges:     caps.Security.NoNewPrivileges, PIDs: caps.Security.PIDs,
 			Storage: caps.Security.Storage, BoundedTmp: caps.Security.BoundedTmp,

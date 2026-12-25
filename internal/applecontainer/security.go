@@ -17,7 +17,7 @@ func securityArgs(p sandbox.SecurityPolicy) ([]string, error) {
 		return nil, fmt.Errorf("%w: unsupported Apple Container isolation policy", sandbox.ErrUnsupported)
 	}
 	var args []string
-	if p.Network == "none" {
+	if p.Isolated() {
 		args = append(args, "--network", "none")
 	}
 	if p.ReadOnly {
@@ -43,7 +43,7 @@ func verifySecurity(info containerInfo, p sandbox.SecurityPolicy) error {
 			return fmt.Errorf("%w: Apple Container did not confirm bounded /tmp", sandbox.ErrUnsupported)
 		}
 	}
-	if p.Network == "none" && (cfg.Networks == nil || len(cfg.Networks) != 0 || len(cfg.PublishedPorts) != 0) ||
+	if p.Isolated() && (cfg.Networks == nil || len(cfg.Networks) != 0 || len(cfg.PublishedPorts) != 0) ||
 		p.ReadOnly && !cfg.ReadOnly ||
 		p.DropAllCapabilities && (!slices.Contains(cfg.CapDrop, "ALL") || len(cfg.CapAdd) != 0) {
 		return fmt.Errorf("%w: Apple Container did not confirm the requested isolation policy", sandbox.ErrUnsupported)

@@ -149,6 +149,7 @@ func creationOptions(req models.CreateSandboxRequest) (sandbox.CreateOptions, er
 	var security sandbox.SecurityOptions
 	if v := req.Security; v != nil {
 		security = sandbox.SecurityOptions{Profile: v.Profile, Network: v.Network, ReadOnly: v.ReadOnly, DropAllCapabilities: v.DropAllCapabilities, NoNewPrivileges: v.NoNewPrivileges}
+		security.Rules = sandbox.NetworkRules{AllowDomains: v.AllowDomains, DenyDomains: v.DenyDomains, AllowCIDRs: v.AllowCIDRs, DenyCIDRs: v.DenyCIDRs, BlockPrivateNetworks: v.BlockPrivateNetworks}
 	}
 	if req.Resources != nil {
 		resources = sandbox.ResourceLimits{MemoryMB: req.Resources.Memory, CPUs: req.Resources.CPUs}
@@ -204,7 +205,9 @@ func securityDTO(p sandbox.SecurityPolicy, resources *models.ResourceLimits) mod
 	if p.StorageMiB > 0 {
 		resources.StorageMiB = &p.StorageMiB
 	}
-	return models.SecurityPolicy{Version: p.Version, Profile: p.Profile, Network: p.Network, ReadOnly: p.ReadOnly, DropAllCapabilities: p.DropAllCapabilities, NoNewPrivileges: p.NoNewPrivileges, TmpMiB: p.TmpMiB}
+	r := p.Egress.Rules()
+	return models.SecurityPolicy{Version: p.Version, Profile: p.Profile, Network: p.Network, ReadOnly: p.ReadOnly, DropAllCapabilities: p.DropAllCapabilities, NoNewPrivileges: p.NoNewPrivileges, TmpMiB: p.TmpMiB,
+		AllowDomains: r.AllowDomains, DenyDomains: r.DenyDomains, AllowCIDRs: r.AllowCIDRs, DenyCIDRs: r.DenyCIDRs, BlockPrivateNetworks: p.Network == "allowlist"}
 }
 func restart(x sandbox.Started, err error) (models.RestartResponse, error) {
 	return models.RestartResponse{Status: x.Status, Ports: sandbox.PortStrings(x.Ports), ExpiresAt: x.ExpiresAt}, err

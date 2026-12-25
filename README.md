@@ -79,6 +79,11 @@ reach the network, including local services. Use `--network none` for offline
 work, or `opensbx create node:22 --profile restricted` on Firecracker or Docker
 with PID limits for a read-only root and additional isolation.
 
+For package installs with local networks blocked, use
+`opensbx create node:24 --network allowlist --allow-domain registry.npmjs.org`.
+See [selective HTTP and HTTPS access](docs/security.md#selective-http-and-https-access)
+for image requirements, TLS inspection and rule precedence.
+
 The CLI authenticates automatically. Direct REST and MCP clients need a
 [management token](docs/security.md#management-authentication).
 See [isolation profiles and runtime limits](docs/security.md#profiles-and-controls)

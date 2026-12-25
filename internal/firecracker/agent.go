@@ -14,6 +14,7 @@ import (
 	"time"
 
 	gp "opensbx/internal/guestprotocol"
+	"opensbx/internal/sandbox"
 )
 
 type guestConn struct {
@@ -57,6 +58,11 @@ func connectGuest(ctx context.Context, socket string) (*guestConn, error) {
 }
 
 func configureGuest(ctx context.Context, jail string, config gp.Config, attach bool) error {
+	// Keep the initramfs contract offline. Only the host needs the rules.
+	if config.Security.Network == "allowlist" {
+		config.Security.Network = "none"
+		config.Security.Egress = sandbox.RuleSet{}
+	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	// The transport can reject CONNECT just before PID 1 starts listening.

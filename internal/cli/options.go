@@ -10,6 +10,8 @@ import (
 
 	"github.com/spf13/cobra"
 	"opensbx/internal/config"
+	"opensbx/internal/egress"
+	"opensbx/internal/sandbox"
 	"opensbx/models"
 )
 
@@ -70,14 +72,18 @@ func bindOptions(cmd *cobra.Command, spec commandSpec) *options {
 			fs.StringArrayVar(&o.tags, "tag", nil, "Sandbox tag KEY=VALUE, repeatable (creation only)")
 		}
 		fs.StringVar(&o.security.Profile, "profile", "", "Isolation: compatible or restricted")
-		fs.StringVar(&o.security.Network, "network", "", "Networking: default or none (no published ports)")
+		fs.StringVar(&o.security.Network, "network", "", "Networking: default, none or allowlist (HTTP/HTTPS proxy with sandbox CA)")
+		fs.StringArrayVar(&o.security.AllowDomains, "allow-domain", nil, "Allow an exact domain with --network allowlist (repeatable)")
+		fs.StringArrayVar(&o.security.DenyDomains, "deny-domain", nil, "Deny an exact domain (repeatable)")
+		fs.StringArrayVar(&o.security.AllowCIDRs, "allow-cidr", nil, "Allow literal public IPs in a CIDR (repeatable)")
+		fs.StringArrayVar(&o.security.DenyCIDRs, "deny-cidr", nil, "Deny literal and resolved IPs in a CIDR (repeatable)")
 		fs.Bool("read-only", false, "Mount the root filesystem read-only")
 		fs.Bool("drop-all-capabilities", false, "Drop all Linux capabilities")
 		fs.Bool("no-new-privileges", false, "Prevent gaining privileges on exec")
 		fs.Int64("pids-limit", 0, "Maximum number of tasks, including threads")
 		fs.String("storage", "", "Writable-layer quota, e.g. 2GiB (requires runtime support)")
 		_ = cmd.RegisterFlagCompletionFunc("profile", fixedCompletions("compatible", "restricted"))
-		_ = cmd.RegisterFlagCompletionFunc("network", fixedCompletions("default", "none"))
+		_ = cmd.RegisterFlagCompletionFunc("network", fixedCompletions("default", "none", "allowlist"))
 		fs.StringArrayVarP(&o.ports, "port", "p", nil, "Guest port, repeatable (e.g. 3000 or 3000/tcp)")
 		fs.StringVar(&o.memory, "memory", "", "Memory with explicit units: MiB/GiB or MB/GB; whole MiB required (Docker minimum: 6 MiB; Firecracker minimum: 128 MiB)")
 		fs.StringVar(&o.cpus, "cpus", "", "CPU limit up to 4 (0 uses the source limit or server default). Docker minimum: 0.01. Apple Container and Firecracker require whole CPUs")
@@ -116,8 +122,8 @@ func (o *options) isolationFlags(cmd *cobra.Command) error {
 	if fs.Changed("profile") && o.security.Profile != "compatible" && o.security.Profile != "restricted" {
 		return errors.New("--profile must be compatible or restricted")
 	}
-	if fs.Changed("network") && o.security.Network != "default" && o.security.Network != "none" {
-		return errors.New("--network must be default or none")
+	if fs.Changed("network") && o.security.Network != "default" && o.security.Network != "none" && o.security.Network != "allowlist" {
+		return errors.New("--network must be default, none or allowlist")
 	}
 	for flag, field := range map[string]**bool{
 		"read-only":             &o.security.ReadOnly,
@@ -158,17 +164,18 @@ func (o *options) validateIsolation() error {
 			return errors.New("workspace creation requires a writable root filesystem")
 		}
 	}
-	if len(o.ports) != 0 && (s.Network == "none" || restricted) {
+	if len(o.ports) != 0 && (s.Network == "none" || s.Network == "allowlist" || restricted) {
 		return errors.New("isolated networking cannot be combined with --port")
 	}
 	if o.storage != nil && (restricted || s.ReadOnly != nil && *s.ReadOnly) {
 		return errors.New("read-only filesystem cannot be combined with storage")
 	}
 	disabled := func(v *bool) bool { return v != nil && !*v }
-	if restricted && (s.Network == "default" || disabled(s.ReadOnly) || disabled(s.DropAllCapabilities) || disabled(s.NoNewPrivileges) || o.pids != nil && *o.pids > 128) {
+	if restricted && (s.Network != "" && s.Network != "none" || disabled(s.ReadOnly) || disabled(s.DropAllCapabilities) || disabled(s.NoNewPrivileges) || o.pids != nil && *o.pids > 128) {
 		return errors.New("cannot relax the restricted profile")
 	}
-	return nil
+	_, err := egress.Normalize(s.Network, sandbox.NetworkRules{AllowDomains: s.AllowDomains, DenyDomains: s.DenyDomains, AllowCIDRs: s.AllowCIDRs, DenyCIDRs: s.DenyCIDRs, BlockPrivateNetworks: s.BlockPrivateNetworks})
+	return err
 }
 
 func durationSeconds(value string, required bool) (int, error) {

@@ -39,6 +39,7 @@ func (c *Client) RenewExpiration(ctx context.Context, id string, timeout int) er
 	if err := c.repo.SetDeadline(id, "docker", &deadline); err != nil {
 		return err
 	}
+	c.RenewEgress(id, deadline)
 	c.scheduleDeadline(id, deadline, time.Until(deadline))
 	return nil
 }

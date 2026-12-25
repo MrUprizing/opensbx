@@ -18,6 +18,7 @@ type CapabilityPlatform struct {
 }
 
 type CapabilitySecurity struct {
+	NetworkAllowlist    bool `json:"network_allowlist"`
 	NetworkNone         bool `json:"network_none"`
 	ReadOnly            bool `json:"read_only"`
 	DropAllCapabilities bool `json:"drop_all_capabilities"`

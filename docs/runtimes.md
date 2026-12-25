@@ -53,6 +53,9 @@ Published ports may require macOS **Local Network** permission for
 
 ## Runtime differences
 
+- Docker with `runc`, Apple Container and Firecracker support
+  [selective HTTP and HTTPS access](security.md#selective-http-and-https-access)
+  with `--network allowlist`. The image needs Node.js or Python 3 for the relay.
 - Docker with `runc`, Firecracker and Apple Container support [filesystem snapshots and
   clones](snapshots.md) of stopped sandboxes. With [gVisor](gvisor.md), copy
   out changes while the sandbox is running: stopping can discard them.

@@ -67,6 +67,7 @@ func (c *Client) Start(ctx context.Context, id string) (runtimeio.RestartRespons
 	ports := extractPorts(info.Container.NetworkSettings.Ports)
 
 	if dbErr := c.repo.CompleteOperation(*op, database.JSONMap(ports), &deadline); dbErr != nil {
+		c.StopEgress(id)
 		return runtimeio.RestartResponse{}, fmt.Errorf("persist ports for sandbox %s: %w", id, dbErr)
 	}
 
@@ -94,6 +95,7 @@ func (c *Client) stopLocked(ctx context.Context, id string) error {
 		return err
 	}
 	defer c.retryOperation(*op)
+	c.StopEgress(id)
 	info, err := c.cli.ContainerInspect(ctx, id, moby.ContainerInspectOptions{})
 	if err != nil {
 		if errdefs.IsNotFound(err) {
@@ -146,6 +148,7 @@ func (c *Client) Restart(ctx context.Context, id string) (runtimeio.RestartRespo
 	if err := c.checkOwnership(ctx, *op); err != nil {
 		return runtimeio.RestartResponse{}, err
 	}
+	c.StopEgress(id)
 	if _, err := c.cli.ContainerRestart(ctx, id, moby.ContainerRestartOptions{}); err != nil {
 		return runtimeio.RestartResponse{}, wrapNotFound(err)
 	}
@@ -172,6 +175,7 @@ func (c *Client) Restart(ctx context.Context, id string) (runtimeio.RestartRespo
 
 	// Update persisted ports after restart (they may change).
 	if dbErr := c.repo.CompleteOperation(*op, database.JSONMap(ports), &deadline); dbErr != nil {
+		c.StopEgress(id)
 		return runtimeio.RestartResponse{}, fmt.Errorf("persist ports for sandbox %s: %w", id, dbErr)
 	}
 
@@ -201,9 +205,12 @@ func (c *Client) verifyStarted(ctx context.Context, op database.Operation, info 
 	if !matchesOwner(info, op.NativeID, op.Token) {
 		return sandbox.ErrNotFound
 	}
-	err := c.verifyStoredSecurity(ctx, op.NativeID, info)
+	row, err := c.verifiedOwner(ctx, op.NativeID, info)
 	if err == nil {
-		return verifyRunning(info)
+		if err := verifyRunning(info); err != nil {
+			return err
+		}
+		return c.OpenEgress(ctx, op.NativeID, *row.Security, op.Deadline, c.relay)
 	}
 	if !errors.Is(err, sandbox.ErrUnsupported) {
 		return err
@@ -232,6 +239,7 @@ func (c *Client) removeLocked(ctx context.Context, id string) error {
 		return err
 	}
 	defer c.retryOperation(*op)
+	c.StopEgress(id)
 	if err := c.checkOwnership(ctx, *op); err == nil {
 		_, err = c.cli.ContainerRemove(ctx, id, moby.ContainerRemoveOptions{Force: true})
 		if err != nil && !errdefs.IsNotFound(err) {
@@ -289,7 +297,12 @@ func (c *Client) Resume(ctx context.Context, id string) error {
 	if err := c.repo.RequireIdle("docker", id); err != nil {
 		return err
 	}
-	info, err := c.inspectOwned(ctx, id)
+	inspected, err := c.cli.ContainerInspect(ctx, id, moby.ContainerInspectOptions{})
+	if err != nil {
+		return wrapNotFound(err)
+	}
+	info := inspected.Container
+	row, err := c.verifiedOwner(ctx, id, info)
 	if err != nil {
 		return err
 	}
@@ -298,5 +311,8 @@ func (c *Client) Resume(ctx context.Context, id string) error {
 	}
 
 	_, err = c.cli.ContainerUnpause(ctx, id, moby.ContainerUnpauseOptions{})
+	if err == nil && row.Security.Network == "allowlist" && !c.EgressActive(id) {
+		return c.OpenEgress(ctx, id, *row.Security, row.ExpiresAt, c.relay)
+	}
 	return wrapNotFound(err)
 }

@@ -108,6 +108,7 @@ func (c *Client) RenewExpiration(ctx context.Context, id string, timeout int) er
 	if err := c.repo.SetDeadline(id, "container", &deadline); err != nil {
 		return err
 	}
+	c.RenewEgress(id, deadline)
 	c.scheduleDeadline(id, deadline, deadline.Sub(c.now()))
 	return nil
 }

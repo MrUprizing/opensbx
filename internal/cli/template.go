@@ -174,6 +174,21 @@ func applyTemplate(cmd *cobra.Command, path string, o *options) (string, error) 
 	if value.Security != nil && value.Security.Network != nil && !changed("network") {
 		o.security.Network = *value.Security.Network
 	}
+	if s := value.Security; s != nil {
+		if !changed("allow-domain") {
+			o.security.AllowDomains = s.AllowDomains
+		}
+		if !changed("deny-domain") {
+			o.security.DenyDomains = s.DenyDomains
+		}
+		if !changed("allow-cidr") {
+			o.security.AllowCIDRs = s.AllowCIDRs
+		}
+		if !changed("deny-cidr") {
+			o.security.DenyCIDRs = s.DenyCIDRs
+		}
+		o.security.BlockPrivateNetworks = s.BlockPrivateNetworks
+	}
 	if value.Security != nil && value.Security.ReadOnly != nil && !changed("read-only") {
 		v := *value.Security.ReadOnly
 		o.security.ReadOnly = &v
@@ -273,6 +288,9 @@ func validateTemplateConflicts(value template.Template) error {
 		o.security.Network = *s.Network
 	}
 	o.security.ReadOnly = s.ReadOnly
+	o.security.AllowDomains, o.security.DenyDomains = s.AllowDomains, s.DenyDomains
+	o.security.AllowCIDRs, o.security.DenyCIDRs = s.AllowCIDRs, s.DenyCIDRs
+	o.security.BlockPrivateNetworks = s.BlockPrivateNetworks
 	o.security.DropAllCapabilities = s.DropAllCapabilities
 	o.security.NoNewPrivileges = s.NoNewPrivileges
 	if r := value.Resources; r != nil {
