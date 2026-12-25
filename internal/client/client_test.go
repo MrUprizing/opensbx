@@ -288,13 +288,26 @@ func TestRequestRejectsNonJSONAndTrailingValues(t *testing.T) {
 }
 
 func TestResolveRequiresExactOrUniquePrefix(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "GET" || r.URL.Path != "/v1/sandboxes/resolve" || len(r.URL.Query()) != 1 {
+			t.Errorf("unexpected request: %s %s", r.Method, r.RequestURI)
+		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, `{"sandboxes":[{"id":"sbx-abcd","name":"alpha"},{"id":"sbx-abce","name":"beta"}]}`)
+		switch r.URL.Query().Get("target") {
+		case "alpha", "sbx-abcd", "sbx-abc", "unrelated&target=alpha":
+			_, _ = io.WriteString(w, `{"sandboxes":[{"id":"sbx-abcd","name":"alpha"}]}`)
+		case "sbx-ab":
+			_, _ = io.WriteString(w, `{"sandboxes":[{"id":"sbx-abcd","name":"alpha"},{"id":"sbx-abef","name":"beta"}]}`)
+		case "missing":
+			_, _ = io.WriteString(w, `{"sandboxes":[]}`)
+		default:
+			t.Errorf("unexpected lookup: %s", r.RequestURI)
+		}
 	}))
 	defer server.Close()
 	c := localClient(t, server, "")
-	for target, want := range map[string]string{"alpha": "sbx-abcd", "sbx-abcd": "sbx-abcd", "sbx-ab": ""} {
+	const full = "sbx-0123456789abcdef0123456789abcdef"
+	for target, want := range map[string]string{"alpha": "sbx-abcd", "sbx-abcd": "sbx-abcd", "sbx-abc": "sbx-abcd", "sbx-ab": "", full: full} {
 		got, err := c.Resolve(context.Background(), target)
 		if target == "sbx-ab" {
 			if err == nil || !strings.Contains(err.Error(), "ambiguous") {
@@ -307,6 +320,8 @@ func TestResolveRequiresExactOrUniquePrefix(t *testing.T) {
 	if _, err := c.Resolve(context.Background(), "missing"); err == nil || !strings.Contains(err.Error(), "not found") {
 		t.Fatalf("missing target error = %v", err)
 	}
+	_, err := c.Resolve(t.Context(), "unrelated&target=alpha")
+	require.ErrorContains(t, err, "invalid sandbox identity")
 }
 
 func TestWaitRequiresMatchingConfirmedTerminalState(t *testing.T) {

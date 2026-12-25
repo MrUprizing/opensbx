@@ -10,6 +10,22 @@ func runtimeOwners(tx *gorm.DB, runtime string) *gorm.DB {
 	return tx.Model(&Sandbox{}).Where("runtime_kind = ?", runtime)
 }
 
+// ResolveTarget uses the same visibility snapshot as List. Two matches are
+// enough to report ambiguity, even for a prefix shared by the entire inventory.
+func (r *Repository) ResolveTarget(runtime, target string) ([]sandbox.Identity, error) {
+	var matches []sandbox.Identity
+	err := r.db.Transaction(func(tx *gorm.DB) error {
+		visible := published(runtimeOwners(tx, runtime)).Select("id", "name").Limit(2).Session(&gorm.Session{})
+		if err := visible.Where("id = ? OR name = ?", target, target).Find(&matches).Error; err != nil || len(matches) != 0 {
+			return err
+		}
+		// Public IDs are ASCII. A binary range uses the primary key index
+		// and treats wildcard characters in the target literally.
+		return visible.Where("id >= ? AND id < ?", target, target+"\x7f").Order("id").Find(&matches).Error
+	})
+	return matches, err
+}
+
 // A name may be reserved before a native ID is known.
 // Public IDs are global; native IDs, attempt tokens and names are runtime-local.
 func metadataPending(tx *gorm.DB, runtime, name string, owner *Sandbox) (bool, error) {

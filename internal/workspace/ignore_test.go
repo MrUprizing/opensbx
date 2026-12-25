@@ -1,6 +1,7 @@
 package workspace
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -59,10 +60,57 @@ func TestIgnoreRules(t *testing.T) {
 		{"[!a-c]?.txt", "t1.txt", false, true},
 		{"[!a-c]?.txt", "a1.txt", false, false},
 		{"*.txt\n!public.txt\n*.txt", "public.txt", false, true},
+		{"*.txt\n!public.txt", "a/public.txt", false, false},
+		{"p*.txt\n!*.txt", "a/public.txt", false, false},
+		{"*.txt\n!p*.txt", "a/public.txt", false, false},
+		{"*.txt\n!*.txt\npublic.txt", "a/public.txt", false, true},
+		{"public.txt\n!public.txt/", "a/public.txt", false, true},
+		{"public.txt\n!public.txt/", "a/public.txt", true, false},
+		{"*.txt\n!a/*.txt", "a/public.txt", false, false},
+		{"*.txt", ".txt", false, true},
+		{"*.tar.gz", "a/b.tar.gz", false, true},
+		{"*.tar.gz", "a/b.gz", false, false},
+		{`*.t\*t`, "a/b.t*t", false, true},
 	} {
 		rules, err := parseIgnore(tc.input, 0, nil)
 		require.NoError(t, err)
 		require.Equal(t, tc.want, ignored(rules, tc.name, tc.dir), "%q against %q", tc.input, tc.name)
+	}
+}
+
+func TestNestedIgnoreIndexesAreScopedAndCountEveryRule(t *testing.T) {
+	parent, err := parseIgnore(strings.Repeat("*.log\n", maxIgnoreRules-2), 0, nil)
+	require.NoError(t, err)
+	child, err := parseIgnore("!app.log\n/app.*", 1, parent)
+	require.NoError(t, err)
+	require.True(t, ignored(child, "a/app.log", false))
+	require.False(t, ignored(child, "a/src/app.log", false))
+	require.True(t, ignored(parent, "b/app.log", false))
+	_, err = parseIgnore("*.go", 2, child)
+	require.ErrorContains(t, err, "excessive")
+}
+
+func BenchmarkIgnoreRules(b *testing.B) {
+	names := make([]string, 9000)
+	for i := range names {
+		names[i] = fmt.Sprintf("file%d.go", i)
+	}
+	for _, count := range []int{0, 100, 1000} {
+		var text strings.Builder
+		for i := range count {
+			fmt.Fprintf(&text, "*.test%d\n", i)
+		}
+		rules, err := parseIgnore(text.String(), 0, nil)
+		require.NoError(b, err)
+		b.Run(fmt.Sprintf("rules=%d", count), func(b *testing.B) {
+			for b.Loop() {
+				for _, name := range names {
+					if ignored(rules, name, false) {
+						b.Fatal(name)
+					}
+				}
+			}
+		})
 	}
 }
 

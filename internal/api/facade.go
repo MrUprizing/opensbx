@@ -66,6 +66,22 @@ func (f *facade) Create(ctx context.Context, req models.CreateSandboxRequest) (m
 	return createdDTO(f.app.Create(ctx, opts))
 }
 
+func (f *facade) ResolveTarget(ctx context.Context, target string) (models.SandboxMatches, error) {
+	app, ok := f.app.(sandbox.IdentityService)
+	if !ok {
+		return models.SandboxMatches{}, sandbox.ErrUnsupported
+	}
+	matches, err := app.ResolveTarget(ctx, target)
+	if err != nil {
+		return models.SandboxMatches{}, err
+	}
+	result := models.SandboxMatches{Sandboxes: make([]models.SandboxIdentity, len(matches))}
+	for i, match := range matches {
+		result.Sandboxes[i] = models.SandboxIdentity{ID: string(match.ID), Name: match.Name}
+	}
+	return result, nil
+}
+
 func (f *facade) Ensure(ctx context.Context, req models.EnsureSandboxRequest) (models.CreateSandboxResponse, error) {
 	if req.Name == "" {
 		return models.CreateSandboxResponse{}, fmt.Errorf("%w: name is required", sandbox.ErrInvalidInput)

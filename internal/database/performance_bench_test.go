@@ -80,9 +80,9 @@ func BenchmarkSQLiteScale(b *testing.B) {
 			db := repo.db
 			// Bulk seed outside the measurements, with sortable public IDs.
 			const series = `WITH RECURSIVE seq(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM seq WHERE i+1 < ?) `
-			if err := db.Exec(series+`INSERT INTO sandboxes (id, native_id, name, runtime_kind, isolation, attempt_token, security, warm, image_root)
+			if err := db.Exec(series+`INSERT INTO sandboxes (id, native_id, name, runtime_kind, isolation, attempt_token, security, warm, image_root, generation, recovery_error)
 				SELECT printf('public-%06d', i), printf('native-%06d', i), printf('sandbox-%06d', i),
-				'docker', 'default', printf('attempt-%06d', i), '{"Version":1,"Profile":"compatible","Network":"default"}', false, 'sha256:test' FROM seq`, size).Error; err != nil {
+				'docker', 'default', printf('attempt-%06d', i), '{"Version":1,"Profile":"compatible","Network":"default"}', false, 'sha256:test', 0, '' FROM seq`, size).Error; err != nil {
 				b.Fatal(err)
 			}
 			if err := db.Exec(series+`INSERT INTO commands (id, sandbox_id, name, args, started_at)
@@ -107,6 +107,23 @@ func BenchmarkSQLiteScale(b *testing.B) {
 						row, err := tc.find(tc.key)
 						if err != nil || (row == nil) != (tc.want == "") || row != nil && row.ID != tc.want {
 							b.Fatalf("lookup %s: row=%+v err=%v", tc.key, row, err)
+						}
+					}
+				})
+			}
+			for _, tc := range []struct {
+				label, target string
+				want          int
+			}{
+				{"resolve-name", fmt.Sprintf("sandbox-%06d", size-1), 1},
+				{"resolve-prefix", "public-", 2},
+				{"resolve-miss", "missing", 0},
+			} {
+				b.Run(tc.label, func(b *testing.B) {
+					for b.Loop() {
+						matches, err := repo.ResolveTarget("docker", tc.target)
+						if err != nil || len(matches) != tc.want {
+							b.Fatalf("resolve %q: matches=%v err=%v", tc.target, matches, err)
 						}
 					}
 				})

@@ -124,6 +124,12 @@ func TestSixShortAliasesIssueSameOperationsAsGroupedCommands(t *testing.T) {
 func serveCLIResponse(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	switch {
+	case r.URL.Path == "/v1/sandboxes/resolve" && r.Method == http.MethodGet:
+		if r.URL.Query().Get("target") == "missing" {
+			_, _ = io.WriteString(w, `{"sandboxes":[]}`)
+			return
+		}
+		_, _ = io.WriteString(w, `{"sandboxes":[{"id":"sbx-123","name":"demo"}]}`)
 	case r.URL.Path == "/v1/sandboxes" && r.Method == http.MethodGet:
 		_, _ = io.WriteString(w, `{"sandboxes":[{"id":"sbx-123","name":"demo","image":"node:22","status":"running"}]}`)
 	case r.URL.Path == "/v1/sandboxes" && r.Method == http.MethodPost:
@@ -245,7 +251,7 @@ func TestExecRejectsMissingWorkingDirectoryBeforeStartingGuestCommand(t *testing
 	commandCalls := 0
 	var execBody map[string]any
 	server, addr := cliFixture(t, func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/v1/sandboxes" {
+		if r.URL.Path == "/v1/sandboxes/resolve" {
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = io.WriteString(w, `{"sandboxes":[{"id":"sbx-123","name":"demo"}]}`)
 			return
@@ -311,7 +317,7 @@ func TestResourceCommandMatrixUsesExpectedHTTPVerbPathAndPayload(t *testing.T) {
 				mu.Lock()
 				actual = append(actual, recordedRequest{r.Method, r.RequestURI, body})
 				mu.Unlock()
-				if r.Method == http.MethodGet && r.URL.Path == "/v1/sandboxes" {
+				if r.Method == http.MethodGet && r.URL.Path == "/v1/sandboxes/resolve" {
 					w.Header().Set("Content-Type", "application/json")
 					_, _ = io.WriteString(w, `{"sandboxes":[{"id":"sbx-123","name":"demo"}]}`)
 					return
@@ -364,7 +370,7 @@ func TestResourceCommandMatrixUsesExpectedHTTPVerbPathAndPayload(t *testing.T) {
 			}
 			var selected []recordedRequest
 			for _, request := range actual {
-				if request.uri != "/v1/sandboxes" {
+				if request.uri != "/v1/sandboxes/resolve?target=demo" {
 					selected = append(selected, request)
 				}
 			}
@@ -384,7 +390,7 @@ func TestFileWritePreservesEmptyUnicodeInputAndEncodedGuestPath(t *testing.T) {
 		var requestPath string
 		var body map[string]any
 		server, addr := cliFixture(t, func(w http.ResponseWriter, r *http.Request) {
-			if r.Method == http.MethodGet && r.URL.Path == "/v1/sandboxes" {
+			if r.Method == http.MethodGet && r.URL.Path == "/v1/sandboxes/resolve" {
 				w.Header().Set("Content-Type", "application/json")
 				_, _ = io.WriteString(w, `{"sandboxes":[{"id":"sbx-123","name":"demo"}]}`)
 				return
@@ -575,7 +581,7 @@ func TestSandboxListEscapesHumanNamesAndPreservesJSONNames(t *testing.T) {
 func TestForegroundJSONDoesNotSucceedWhenLogStreamReportsTruncation(t *testing.T) {
 	server, addr := cliFixture(t, func(w http.ResponseWriter, r *http.Request) {
 		switch {
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/sandboxes":
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/sandboxes/resolve":
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = io.WriteString(w, `{"sandboxes":[{"id":"sbx-123","name":"demo"}]}`)
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/sandboxes/sbx-123/cmd":
@@ -605,7 +611,7 @@ func TestForegroundJSONDoesNotSucceedWhenLogStreamReportsTruncation(t *testing.T
 func TestFileListHumanOutputEscapesControlsWhileReadAndJSONPreserveText(t *testing.T) {
 	const hostile = "entry\x1b[2J\x1b]0;owned\x07\tvalue\n"
 	server, addr := cliFixture(t, func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/v1/sandboxes" {
+		if r.URL.Path == "/v1/sandboxes/resolve" {
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = io.WriteString(w, `{"sandboxes":[{"id":"sbx-123","name":"demo"}]}`)
 			return
@@ -673,7 +679,7 @@ func TestForegroundJSONCaptureHasEightMiBTotalBound(t *testing.T) {
 			canceled := make(chan struct{})
 			server, addr := cliFixture(t, func(w http.ResponseWriter, r *http.Request) {
 				switch {
-				case r.Method == http.MethodGet && r.URL.Path == "/v1/sandboxes":
+				case r.Method == http.MethodGet && r.URL.Path == "/v1/sandboxes/resolve":
 					w.Header().Set("Content-Type", "application/json")
 					_, _ = io.WriteString(w, `{"sandboxes":[{"id":"sbx-123","name":"demo"}]}`)
 				case r.Method == http.MethodPost && r.URL.Path == "/v1/sandboxes/sbx-123/cmd":
@@ -771,7 +777,7 @@ func TestForegroundCancellationSignalsOnlyOwnedCommandAndReturns130(t *testing.T
 		requests = append(requests, r.Method+" "+r.URL.RequestURI())
 		mu.Unlock()
 		switch {
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/sandboxes":
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/sandboxes/resolve":
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = io.WriteString(w, `{"sandboxes":[{"id":"sbx-123","name":"demo"}]}`)
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/sandboxes/sbx-123/cmd":

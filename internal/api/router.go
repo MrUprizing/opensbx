@@ -41,6 +41,7 @@ func (h *Handler) RegisterRoutes(v1 *gin.RouterGroup) {
 	sb := v1.Group("/sandboxes")
 	sb.GET("/:id/terminal", h.terminal)
 	sb.GET("", h.listSandboxes)
+	sb.GET("/resolve", h.resolveSandbox)
 	sb.POST("", h.createSandbox)
 	sb.POST("/ensure", h.ensureSandbox)
 	sb.PUT("/:id/tags", h.setSandboxTags)

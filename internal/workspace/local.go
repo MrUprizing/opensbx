@@ -81,7 +81,7 @@ func Local(ctx context.Context, root string, dst io.Writer) (Report, error) {
 
 // Pin each directory separately. Opening a full relative path from the top
 // could follow a replaced parent into an excluded sibling inside the root.
-func (p *localProject) walk(ctx context.Context, dir *os.Root, expected os.FileInfo, prefix string, depth int, rules []ignoreRule) error {
+func (p *localProject) walk(ctx context.Context, dir *os.Root, expected os.FileInfo, prefix string, depth int, rules *ignoreRules) error {
 	opened, err := dir.Stat(".")
 	if err != nil {
 		return err
@@ -132,7 +132,7 @@ func (p *localProject) walk(ctx context.Context, dir *os.Root, expected os.FileI
 
 // Read in batches and retain only selected entries, bounding the sort even
 // when a project contains many ignored files.
-func (p *localProject) selectEntries(ctx context.Context, dir *os.Root, prefix string, rules []ignoreRule) ([]os.FileInfo, error) {
+func (p *localProject) selectEntries(ctx context.Context, dir *os.Root, prefix string, rules *ignoreRules) ([]os.FileInfo, error) {
 	f, err := dir.Open(".")
 	if err != nil {
 		return nil, err

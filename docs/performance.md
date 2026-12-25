@@ -78,16 +78,32 @@ live JSON report; avoid race instrumentation when collecting timing data.
   durability, contention or cold-disk measurements. File mode benefits from
   SQLite/OS caches; memory mode excludes persistent-storage costs.
 
+### Workspace preparation
+
+```sh
+go test ./internal/workspace -run '^$' -bench '^Benchmark(IgnoreRules|ImportArchive)$' -benchmem -count=3
+```
+
+`BenchmarkIgnoreRules` matches 9,000 basenames against 0, 100 or 1,000
+nonmatching single-extension rules. Parsing, directory traversal and file
+reads are outside the timer. Compound globs still use the ordered matcher.
+`BenchmarkImportArchive` uses an in-memory HTTP response containing a gzip
+archive of one highly compressible 32 MiB file. It measures decompression,
+verification, filtering, temporary storage and cleanup. The reported
+throughput uses expanded bytes. Network and guest upload times are excluded.
+
 ### SQLite at larger sizes
 
 `BenchmarkSQLiteScale` uses temporary files with 1,000 or 100,000 sandbox
 rows and the same number of commands belonging to the first sandbox. The
 short CI lookup benchmark always hits the first key. The scale benchmark
 also measures the last key, a miss, a name lookup and the first and late
-pages of native command history:
+pages of native command history. The `resolve-` cases measure public
+identity lookup by name, ambiguous ID prefix and missing target, without
+loading tags or calling the runtime:
 
 ```sh
-go test ./internal/database -run '^$' -bench '^BenchmarkSQLiteScale$/./^(native-|name-)' -benchmem -benchtime=100x -count=3
+go test ./internal/database -run '^$' -bench '^BenchmarkSQLiteScale$/./^(native-|name-|resolve-)' -benchmem -benchtime=100x -count=3
 go test ./internal/database -run '^$' -bench '^BenchmarkSQLiteScale$/./^history$' -benchmem -benchtime=500x -count=3
 go test ./internal/database -run '^$' -bench '^BenchmarkSQLiteScale$/./^history-page$' -benchmem -benchtime=500x -count=3
 go test ./internal/database -run '^$' -bench '^BenchmarkSQLiteScale$/./^mixed-' -benchmem -benchtime=4096x -count=3

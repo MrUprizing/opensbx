@@ -47,12 +47,25 @@ func Protected(name string) bool {
 // Each directory is tested before descent, so a negation can only restore a
 // child if its parent was included. Match each rule against the current entry,
 // never against an already included ancestor.
+type ignoreRules struct {
+	parent     *ignoreRules
+	count      int
+	names      map[string]ignoreMatch
+	extensions map[string]ignoreMatch
+	patterns   []ignoreRule
+}
+
+type ignoreMatch struct {
+	order   int
+	include bool
+}
+
 type ignoreRule struct {
+	ignoreMatch
 	parts    []string
 	depth    int
 	anchored bool
 	dirOnly  bool
-	include  bool
 }
 
 const (
@@ -60,7 +73,7 @@ const (
 	maxIgnoreRules = 10000
 )
 
-func readIgnore(dir *os.Root, depth int, rules []ignoreRule) ([]ignoreRule, error) {
+func readIgnore(dir *os.Root, depth int, rules *ignoreRules) (*ignoreRules, error) {
 	const file = ".gitignore"
 	info, err := dir.Lstat(file)
 	if errors.Is(err, os.ErrNotExist) {
@@ -84,7 +97,11 @@ func readIgnore(dir *os.Root, depth int, rules []ignoreRule) ([]ignoreRule, erro
 	return parseIgnore(strings.TrimPrefix(string(data), "\ufeff"), depth, rules)
 }
 
-func parseIgnore(data string, depth int, rules []ignoreRule) ([]ignoreRule, error) {
+func parseIgnore(data string, depth int, parent *ignoreRules) (*ignoreRules, error) {
+	rules := &ignoreRules{parent: parent}
+	if parent != nil {
+		rules.count = parent.count
+	}
 	for line := range strings.SplitSeq(data, "\n") {
 		line = strings.TrimSuffix(line, "\r")
 		if strings.HasPrefix(line, "#") {
@@ -99,8 +116,28 @@ func parseIgnore(data string, depth int, rules []ignoreRule) ([]ignoreRule, erro
 		if line == "" {
 			continue
 		}
-		if len(rules) == maxIgnoreRules || len(line) > 4096 || strings.ContainsRune(line, 0) {
+		if rules.count == maxIgnoreRules || len(line) > 4096 || strings.ContainsRune(line, 0) {
 			return nil, errors.New("invalid or excessive .gitignore rules")
+		}
+		rules.count++
+		r.order = rules.count
+		// Index only unanchored basenames and single extensions. Escapes,
+		// directory constraints and compound globs keep path.Match semantics.
+		if !r.dirOnly && !strings.ContainsAny(line, `/\?[`) {
+			if !strings.Contains(line, "*") {
+				if rules.names == nil {
+					rules.names = make(map[string]ignoreMatch)
+				}
+				rules.names[line] = r.ignoreMatch
+				continue
+			}
+			if strings.HasPrefix(line, "*.") && !strings.ContainsAny(line[2:], ".*") {
+				if rules.extensions == nil {
+					rules.extensions = make(map[string]ignoreMatch)
+				}
+				rules.extensions[line[1:]] = r.ignoreMatch
+				continue
+			}
 		}
 		r.depth = depth
 		r.anchored = strings.Contains(line, "/")
@@ -113,24 +150,42 @@ func parseIgnore(data string, depth int, rules []ignoreRule) ([]ignoreRule, erro
 			}
 			r.parts[i] = part
 		}
-		rules = append(rules, r)
+		rules.patterns = append(rules.patterns, r)
 	}
 	return rules, nil
 }
 
-func ignored(rules []ignoreRule, name string, dir bool) bool {
-	parts := strings.Split(name, "/")
-	for i := len(rules) - 1; i >= 0; i-- {
-		r := rules[i]
-		if r.dirOnly && !dir {
-			continue
+func ignored(rules *ignoreRules, name string, dir bool) bool {
+	base := name[strings.LastIndexByte(name, '/')+1:]
+	var parts []string
+	for ; rules != nil; rules = rules.parent {
+		// The last matching rule wins. Only later globs can override an
+		// indexed hit, and child rules always take priority over parents.
+		last := rules.names[base]
+		if ext := rules.extensions[path.Ext(base)]; ext.order > last.order {
+			last = ext
 		}
-		target := parts[r.depth:]
-		if !r.anchored {
-			target = parts[len(parts)-1:]
+		for i := len(rules.patterns) - 1; i >= 0; i-- {
+			r := &rules.patterns[i]
+			if r.order < last.order {
+				break
+			}
+			if r.dirOnly && !dir {
+				continue
+			}
+			target := []string{base}
+			if r.anchored {
+				if parts == nil {
+					parts = strings.Split(name, "/")
+				}
+				target = parts[r.depth:]
+			}
+			if matchParts(r.parts, target) {
+				return !r.include
+			}
 		}
-		if matchParts(r.parts, target) {
-			return !r.include
+		if last.order != 0 {
+			return !last.include
 		}
 	}
 	return false

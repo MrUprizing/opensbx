@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -49,7 +50,7 @@ func archiveClient(data []byte) *http.Client {
 
 const tarURL = "https://example.com/source"
 
-func TestTarballChecksWireHashBeforeWriting(t *testing.T) {
+func TestTarballChecksWireHashBeforeReturningArchive(t *testing.T) {
 	src := remoteTar(t,
 		&tar.Header{Name: "./", Typeflag: tar.TypeDir},
 		&tar.Header{Name: "./bin/", Typeflag: tar.TypeDir, Mode: 0755},
@@ -60,14 +61,16 @@ func TestTarballChecksWireHashBeforeWriting(t *testing.T) {
 	)
 	src = append(src, make([]byte, 512)...)
 	for _, data := range [][]byte{src, remoteGzip(t, src)} {
-		var dst bytes.Buffer
 		client := archiveClient(data)
-		err := tarball(t.Context(), client, tarURL, strings.Repeat("0", 64), &dst)
+		archive, err := tarball(t.Context(), client, tarURL, strings.Repeat("0", 64))
 		require.ErrorContains(t, err, "SHA-256 mismatch")
-		require.Zero(t, dst.Len())
-		err = tarball(t.Context(), client, tarURL, fmt.Sprintf("%X", sha256.Sum256(data)), &dst)
+		require.Nil(t, archive)
+		archive, err = tarball(t.Context(), client, tarURL, fmt.Sprintf("%X", sha256.Sum256(data)))
 		require.NoError(t, err)
-		require.NoError(t, transfer.NormalizeTar(bytes.NewReader(dst.Bytes()), io.Discard))
+		defer archive.Cleanup()
+		require.Empty(t, archive.Commit)
+		var dst bytes.Buffer
+		require.NoError(t, transfer.NormalizeTar(io.TeeReader(archive, &dst), io.Discard))
 		tr := tar.NewReader(&dst)
 		dir, err := tr.Next()
 		require.NoError(t, err)
@@ -85,9 +88,11 @@ func TestTarballChecksWireHashBeforeWriting(t *testing.T) {
 		require.ErrorIs(t, err, io.EOF)
 	}
 	for _, digest := range []string{"", "0123", strings.Repeat("z", 64)} {
-		require.ErrorContains(t, Tarball(t.Context(), "file:///tmp/bad", digest, io.Discard), "SHA-256")
+		_, err := Tarball(t.Context(), "file:///tmp/bad", digest)
+		require.ErrorContains(t, err, "SHA-256")
 	}
-	require.ErrorIs(t, Tarball(t.Context(), "http://localhost", strings.Repeat("1", 64), io.Discard), errRemoteURL)
+	_, err := Tarball(t.Context(), "http://localhost", strings.Repeat("1", 64))
+	require.ErrorIs(t, err, errRemoteURL)
 }
 
 func TestTarballRejectsUnsafeAndIncompleteSources(t *testing.T) {
@@ -115,10 +120,9 @@ func TestTarballRejectsUnsafeAndIncompleteSources(t *testing.T) {
 		"second archive":  append(bytes.Clone(valid), valid...),
 	} {
 		t.Run(name, func(t *testing.T) {
-			var dst bytes.Buffer
-			err := tarball(t.Context(), archiveClient(data), tarURL, fmt.Sprintf("%x", sha256.Sum256(data)), &dst)
+			archive, err := tarball(t.Context(), archiveClient(data), tarURL, fmt.Sprintf("%x", sha256.Sum256(data)))
 			require.Error(t, err)
-			require.Zero(t, dst.Len())
+			require.Nil(t, archive)
 		})
 	}
 }
@@ -128,11 +132,55 @@ func TestTarballStagingFailure(t *testing.T) {
 	for _, name := range []string{"TMPDIR", "TMP", "TEMP"} {
 		t.Setenv(name, dir)
 	}
-	var dst bytes.Buffer
 	data := remoteTar(t)
-	err := tarball(t.Context(), archiveClient(data), tarURL, fmt.Sprintf("%x", sha256.Sum256(data)), &dst)
+	archive, err := tarball(t.Context(), archiveClient(data), tarURL, fmt.Sprintf("%x", sha256.Sum256(data)))
 	require.Error(t, err)
-	require.Zero(t, dst.Len())
+	require.Nil(t, archive)
+}
+
+func TestArchiveCleanupAfterVerificationAndUse(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{"TMPDIR", "TMP", "TEMP"} {
+		t.Setenv(name, dir)
+	}
+	data := remoteTar(t, &tar.Header{Name: "README", Size: 42})
+	_, err := importArchive(t.Context(), archiveClient(data), tarURL, nil, "")
+	require.ErrorContains(t, err, "SHA-256 mismatch")
+	entries, err := os.ReadDir(dir)
+	require.NoError(t, err)
+	require.Empty(t, entries)
+
+	sum := sha256.Sum256(data)
+	archive, err := importArchive(t.Context(), archiveClient(data), tarURL, sum[:], "")
+	require.NoError(t, err)
+	archive.Cleanup()
+	_, err = archive.Read(make([]byte, 1))
+	require.ErrorIs(t, err, os.ErrClosed)
+	entries, err = os.ReadDir(dir)
+	require.NoError(t, err)
+	require.Empty(t, entries)
+}
+
+func BenchmarkImportArchive(b *testing.B) {
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gz)
+	const size = 32 << 20
+	require.NoError(b, tw.WriteHeader(&tar.Header{Name: "file", Size: size}))
+	_, err := tw.Write(bytes.Repeat([]byte("ABCDEFGH"), size/8))
+	require.NoError(b, err)
+	require.NoError(b, tw.Close())
+	require.NoError(b, gz.Close())
+	client := archiveClient(buf.Bytes())
+	sum := sha256.Sum256(buf.Bytes())
+	b.SetBytes(size)
+	for b.Loop() {
+		archive, err := importArchive(b.Context(), client, tarURL, sum[:], "")
+		if err != nil {
+			b.Fatal(err)
+		}
+		archive.Cleanup()
+	}
 }
 
 func TestTarballLimitsIncludeExcludedFiles(t *testing.T) {
@@ -151,6 +199,6 @@ func TestTarballLimitsIncludeExcludedFiles(t *testing.T) {
 		headers[i] = &tar.Header{Name: fmt.Sprintf(".git/%d", i)}
 	}
 	tooMany := remoteTar(t, headers...)
-	err := tarball(t.Context(), archiveClient(tooMany), tarURL, fmt.Sprintf("%x", sha256.Sum256(tooMany)), io.Discard)
+	_, err := tarball(t.Context(), archiveClient(tooMany), tarURL, fmt.Sprintf("%x", sha256.Sum256(tooMany)))
 	require.ErrorIs(t, err, transfer.ErrInvalidArchive)
 }

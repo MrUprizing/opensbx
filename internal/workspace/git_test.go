@@ -2,7 +2,6 @@ package workspace
 
 import (
 	"archive/tar"
-	"bytes"
 	"fmt"
 	"io"
 	"net/http"
@@ -38,10 +37,10 @@ func TestGitResolvesAndPinsArchive(t *testing.T) {
 				}
 				return fixtureResponse(http.StatusOK, string(data)), nil
 			})
-			var dst bytes.Buffer
-			commit, err := githubSource(t.Context(), client, testRepo, ref, &dst)
+			archive, err := githubSource(t.Context(), client, testRepo, ref)
 			require.NoError(t, err)
-			require.Equal(t, testCommit, commit)
+			defer archive.Cleanup()
+			require.Equal(t, testCommit, archive.Commit)
 			var want []string
 			if !strings.EqualFold(ref, testCommit) {
 				if ref == "" {
@@ -50,7 +49,7 @@ func TestGitResolvesAndPinsArchive(t *testing.T) {
 				want = append(want, "https://api.github.com/repos/org/repo/commits/"+url.PathEscape(ref))
 			}
 			require.Equal(t, append(want, "https://codeload.github.com/org/repo/tar.gz/"+testCommit), requests)
-			tr := tar.NewReader(&dst)
+			tr := tar.NewReader(archive)
 			h, err := tr.Next()
 			require.NoError(t, err)
 			require.Equal(t, "README", h.Name)
@@ -67,15 +66,15 @@ func TestGitRejectsUnsupportedSources(t *testing.T) {
 		"https://token@github.com/org/repo", testRepo + "?secret=token", testRepo + "#main",
 		"https://github.com/org/%2e%2e", "https://github.com/org/../repo", "https://github.com/org/..",
 	} {
-		_, err := Git(t.Context(), raw, "", io.Discard)
+		_, err := Git(t.Context(), raw, "")
 		require.Error(t, err, raw)
 		require.NotContains(t, err.Error(), "token")
 	}
 	for _, ref := range []string{"../main", "bad ref", "x.lock", ".hidden", "a//b", "HEAD~1", "refs/heads/main?x"} {
-		_, err := Git(t.Context(), testRepo, ref, io.Discard)
+		_, err := Git(t.Context(), testRepo, ref)
 		require.ErrorContains(t, err, "invalid Git reference", ref)
 	}
-	_, err := githubSource(t.Context(), archiveClient([]byte(`{"sha":"../bad"}`)), testRepo, "main", io.Discard)
+	_, err := githubSource(t.Context(), archiveClient([]byte(`{"sha":"../bad"}`)), testRepo, "main")
 	require.ErrorContains(t, err, "invalid GitHub commit")
 }
 
@@ -88,11 +87,9 @@ func TestGitRejectsMismatchedArchives(t *testing.T) {
 		{root, {Name: testRoot + "../escape"}},
 		{{Name: "global", Typeflag: tar.TypeXGlobalHeader, PAXRecords: map[string]string{"comment": "other"}}, root},
 	} {
-		var dst bytes.Buffer
-		commit, err := githubSource(t.Context(), archiveClient(remoteTar(t, entries...)), testRepo, testCommit, &dst)
+		archive, err := githubSource(t.Context(), archiveClient(remoteTar(t, entries...)), testRepo, testCommit)
 		require.Error(t, err)
-		require.Empty(t, commit)
-		require.Zero(t, dst.Len())
+		require.Nil(t, archive)
 	}
 }
 
@@ -105,7 +102,7 @@ func TestGitRejectsRedirectAndReadFailure(t *testing.T) {
 			resp.Header.Set("Location", "https://other.example.com/repo")
 			return resp, nil
 		})
-		_, err := githubSource(t.Context(), client, testRepo, ref, io.Discard)
+		_, err := githubSource(t.Context(), client, testRepo, ref)
 		require.ErrorContains(t, err, "301")
 		require.Equal(t, 1, calls)
 	}
@@ -114,6 +111,6 @@ func TestGitRejectsRedirectAndReadFailure(t *testing.T) {
 		resp.Body = io.NopCloser(iotest.ErrReader(io.ErrUnexpectedEOF))
 		return resp, nil
 	})
-	_, err := githubSource(t.Context(), client, testRepo, "main", io.Discard)
+	_, err := githubSource(t.Context(), client, testRepo, "main")
 	require.ErrorIs(t, err, io.ErrUnexpectedEOF)
 }

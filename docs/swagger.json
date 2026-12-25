@@ -536,6 +536,52 @@
                 }
             }
         },
+        "/sandboxes/resolve": {
+            "get": {
+                "security": [
+                    {
+                        "ApiKeyAuth": []
+                    }
+                ],
+                "description": "Return up to two published identities. Exact matches take precedence. Zero means missing and two means ambiguous.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "sandboxes"
+                ],
+                "summary": "Resolve a sandbox name, public ID or ID prefix",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Exact name, public ID or public ID prefix",
+                        "name": "target",
+                        "in": "query",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/models.SandboxMatches"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.ErrorResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.ErrorResponse"
+                        }
+                    }
+                }
+            }
+        },
         "/sandboxes/workspace": {
             "post": {
                 "security": [
@@ -3235,6 +3281,28 @@
                 },
                 "url": {
                     "type": "string"
+                }
+            }
+        },
+        "models.SandboxIdentity": {
+            "type": "object",
+            "properties": {
+                "id": {
+                    "type": "string"
+                },
+                "name": {
+                    "type": "string"
+                }
+            }
+        },
+        "models.SandboxMatches": {
+            "type": "object",
+            "properties": {
+                "sandboxes": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/models.SandboxIdentity"
+                    }
                 }
             }
         },

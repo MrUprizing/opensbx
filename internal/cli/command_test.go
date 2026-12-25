@@ -34,7 +34,7 @@ func TestMachineReadableCommandOutput(t *testing.T) {
 
 func TestCommandListPagination(t *testing.T) {
 	useCLI(t, func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/v1/sandboxes" {
+		if r.URL.Path == "/v1/sandboxes/resolve" {
 			serveCLIResponse(w, r)
 			return
 		}
@@ -93,7 +93,7 @@ func TestRunJSONRequiresTextAndPreservesGuestExit(t *testing.T) {
 func TestInteractiveExecStreamsRedirectedInputUntilEOF(t *testing.T) {
 	const payload = "abc\x00def"
 	useCLI(t, func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/v1/sandboxes" {
+		if r.URL.Path == "/v1/sandboxes/resolve" {
 			serveCLIResponse(w, r)
 			return
 		}
@@ -166,7 +166,7 @@ func TestExecInterruptBeforeAndAfterIdentity(t *testing.T) {
 			defer cancel()
 			useCLI(t, func(w http.ResponseWriter, r *http.Request) {
 				switch {
-				case r.URL.Path == "/v1/sandboxes":
+				case r.URL.Path == "/v1/sandboxes/resolve":
 					serveCLIResponse(w, r)
 				case r.URL.Path == "/v1/sandboxes/sbx-123/cmd":
 					if !beforeID {

@@ -493,6 +493,20 @@ definitions:
       url:
         type: string
     type: object
+  models.SandboxIdentity:
+    properties:
+      id:
+        type: string
+      name:
+        type: string
+    type: object
+  models.SandboxMatches:
+    properties:
+      sandboxes:
+        items:
+          $ref: '#/definitions/models.SandboxIdentity'
+        type: array
+    type: object
   models.SandboxNetwork:
     properties:
       main_port:
@@ -2027,6 +2041,36 @@ paths:
       security:
       - ApiKeyAuth: []
       summary: Ensure a named sandbox exists
+      tags:
+      - sandboxes
+  /sandboxes/resolve:
+    get:
+      description: Return up to two published identities. Exact matches take precedence.
+        Zero means missing and two means ambiguous.
+      parameters:
+      - description: Exact name, public ID or public ID prefix
+        in: query
+        name: target
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/models.SandboxMatches'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/internal_api.ErrorResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/internal_api.ErrorResponse'
+      security:
+      - ApiKeyAuth: []
+      summary: Resolve a sandbox name, public ID or ID prefix
       tags:
       - sandboxes
   /sandboxes/workspace:

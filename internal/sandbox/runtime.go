@@ -54,8 +54,14 @@ type Summary struct {
 	URL           string
 }
 
+type Identity struct {
+	ID   SandboxID
+	Name string
+}
+
 // IdentityService manages persistent public identities independently of native IDs.
 type IdentityService interface {
+	ResolveTarget(context.Context, string) ([]Identity, error)
 	Ensure(context.Context, CreateOptions, bool) (Created, error)
 	ListFiltered(context.Context, map[string]string) ([]Summary, error)
 	SetTags(context.Context, SandboxID, map[string]string) error

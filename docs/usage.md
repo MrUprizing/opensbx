@@ -219,6 +219,12 @@ A published primary TCP port uses `http://NAME.localhost:PORT`. Deleting the
 sandbox frees the name. A later sandbox can use the same URL with a different
 ID; keep the ID when a script must target one specific instance.
 
+The CLI uses full public IDs directly. For names and ID prefixes it calls
+`GET /v1/sandboxes/resolve?target=frontend`. This returns at most two
+`{"id": "...", "name": "..."}` entries in `sandboxes`, without querying the
+runtime. Exact names and IDs take precedence. An empty array means missing;
+two entries mean the target is ambiguous.
+
 `sandbox ensure NAME --image IMAGE` creates a missing sandbox or returns the
 existing one. Concurrent compatible requests share one sandbox. Each request
 resolves the local OCI image and compares its root and platform manifest,

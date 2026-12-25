@@ -58,6 +58,29 @@ type sandboxList struct {
 	Message   string                  `json:"message,omitempty"`
 }
 
+// @Summary Resolve a sandbox name, public ID or ID prefix
+// @Description Return up to two published identities. Exact matches take precedence. Zero means missing and two means ambiguous.
+// @Tags sandboxes
+// @Param target query string true "Exact name, public ID or public ID prefix"
+// @Produce json
+// @Success 200 {object} models.SandboxMatches
+// @Failure 400,500 {object} ErrorResponse
+// @Security ApiKeyAuth
+// @Router /sandboxes/resolve [get]
+func (h *Handler) resolveSandbox(c *gin.Context) {
+	query, err := url.ParseQuery(c.Request.URL.RawQuery)
+	if err != nil || len(query) != 1 || len(query["target"]) != 1 || query.Get("target") == "" {
+		badRequest(c, "expected one nonempty target")
+		return
+	}
+	result, err := h.app.ResolveTarget(c.Request.Context(), query.Get("target"))
+	if err != nil {
+		internalError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, result)
+}
+
 // createSandbox handles POST /v1/sandboxes.
 // @Summary      Create a sandbox
 // @Description  Create from a prepared local OCI image, with optional name, tags and isolation controls.

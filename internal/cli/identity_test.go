@@ -120,7 +120,8 @@ func TestSandboxTagsViewReplaceClearAndInspect(t *testing.T) {
 			var calls atomic.Int32
 			useCLI(t, func(w http.ResponseWriter, r *http.Request) {
 				if calls.Add(1) == 1 {
-					assert.Equal(t, "GET /v1/sandboxes", r.Method+" "+r.RequestURI)
+					assert.Equal(t, "GET /v1/sandboxes/resolve", r.Method+" "+r.URL.Path)
+					assert.NotEmpty(t, r.URL.Query().Get("target"))
 					serveCLIResponse(w, r)
 					return
 				}

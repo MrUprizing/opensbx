@@ -58,7 +58,8 @@ security: {read_only: true}
 			var calls atomic.Int32
 			_, addr := cliFixture(t, func(w http.ResponseWriter, r *http.Request) {
 				if calls.Add(1) == 1 && tc.resolve {
-					assert.Equal(t, "GET /v1/sandboxes", r.Method+" "+r.RequestURI)
+					assert.Equal(t, "GET /v1/sandboxes/resolve", r.Method+" "+r.URL.Path)
+					assert.NotEmpty(t, r.URL.Query().Get("target"))
 					w.Header().Set("Content-Type", "application/json")
 					_, _ = io.WriteString(w, `{"sandboxes":[{"id":"sbx-123","name":"demo","ports":["127.0.0.1:4000:80"],"env":["SECRET=private"]}]}`)
 					return

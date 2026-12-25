@@ -18,42 +18,48 @@ import (
 	"opensbx/internal/transfer"
 )
 
+// Archive exposes a verified, filtered tar for upload. The caller must defer Cleanup.
+type Archive struct {
+	io.Reader
+	Commit  string
+	Cleanup func()
+}
+
 // Tarball verifies SHA-256 over the downloaded bytes (including gzip framing)
-// before writing any workspace data to dst.
-func Tarball(ctx context.Context, raw, digest string, dst io.Writer) error {
+// before returning the staged data to the caller.
+func Tarball(ctx context.Context, raw, digest string) (*Archive, error) {
 	ctx, cancel := context.WithTimeout(ctx, remoteTimeout)
 	defer cancel()
-	return tarball(ctx, remoteClient(), raw, digest, dst)
+	return tarball(ctx, remoteClient(), raw, digest)
 }
 
-func tarball(ctx context.Context, client *http.Client, raw, digest string, dst io.Writer) error {
+func tarball(ctx context.Context, client *http.Client, raw, digest string) (*Archive, error) {
 	var want [sha256.Size]byte
 	if len(digest) != hex.EncodedLen(len(want)) {
-		return errors.New("workspace tarball requires a SHA-256 digest")
+		return nil, errors.New("workspace tarball requires a SHA-256 digest")
 	}
 	if _, err := hex.Decode(want[:], []byte(digest)); err != nil {
-		return errors.New("invalid workspace SHA-256 digest")
+		return nil, errors.New("invalid workspace SHA-256 digest")
 	}
-	return importArchive(ctx, client, raw, want[:], "", dst)
+	return importArchive(ctx, client, raw, want[:], "")
 }
 
-func importArchive(ctx context.Context, client *http.Client, raw string, digest []byte, commit string, dst io.Writer) error {
+func importArchive(ctx context.Context, client *http.Client, raw string, digest []byte, commit string) (*Archive, error) {
 	body, err := remoteGet(ctx, client, raw, maxDownloadBytes)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer body.Close()
 	// Stage a single private tar, never host paths derived from the archive.
 	stage, cleanup, err := transfer.Stage("opensbx-workspace-*")
 	if err != nil {
-		return err
+		return nil, err
 	}
-	defer cleanup()
 	if err := stageArchive(ctx, body, digest, commit, stage, maxDownloadBytes, transfer.MaxTransferBytes); err != nil {
-		return err
+		cleanup()
+		return nil, err
 	}
-	_, err = io.Copy(dst, localReader{ctx, io.NewSectionReader(stage, 0, transfer.MaxTransferBytes)})
-	return err
+	return &Archive{Reader: io.NewSectionReader(stage, 0, transfer.MaxTransferBytes), Commit: commit, Cleanup: cleanup}, nil
 }
 
 func stageArchive(ctx context.Context, src io.Reader, digest []byte, commit string, dst io.Writer, download, expanded int64) error {

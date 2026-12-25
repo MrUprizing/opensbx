@@ -19,36 +19,33 @@ var (
 // Git imports GitHub's public source archive at a pinned commit. There is no
 // local checkout, packfile expansion, credential helper, submodule or LFS
 // client. Contents follow the provider's archive and export rules.
-func Git(ctx context.Context, raw, ref string, dst io.Writer) (string, error) {
+func Git(ctx context.Context, raw, ref string) (*Archive, error) {
 	ctx, cancel := context.WithTimeout(ctx, remoteTimeout)
 	defer cancel()
-	return githubSource(ctx, remoteClient(), raw, ref, dst)
+	return githubSource(ctx, remoteClient(), raw, ref)
 }
 
-func githubSource(ctx context.Context, client *http.Client, raw, ref string, dst io.Writer) (string, error) {
+func githubSource(ctx context.Context, client *http.Client, raw, ref string) (*Archive, error) {
 	// Keep both resolution and the archive on their fixed provider endpoints.
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	u, err := url.Parse(raw)
 	if err != nil || checkRemoteURL(u) != nil || !strings.EqualFold(u.Host, "github.com") ||
 		u.RawQuery != "" || u.ForceQuery || u.RawPath != "" {
-		return "", errors.New("Git workspaces require a public https://github.com/OWNER/REPO URL")
+		return nil, errors.New("Git workspaces require a public https://github.com/OWNER/REPO URL")
 	}
 	repo := strings.TrimSuffix(strings.TrimSuffix(u.Path, "/"), ".git")
 	if !githubPath.MatchString(repo) || strings.HasSuffix(repo, "/.") || strings.HasSuffix(repo, "/..") {
-		return "", errors.New("invalid GitHub repository path")
+		return nil, errors.New("invalid GitHub repository path")
 	}
 	commit := strings.ToLower(ref)
 	if !gitCommit.MatchString(ref) {
 		commit, err = resolveGitHubRef(ctx, client, repo, ref)
 		if err != nil {
-			return "", err
+			return nil, err
 		}
 	}
 	archive := "https://codeload.github.com" + repo + "/tar.gz/" + commit
-	if err := importArchive(ctx, client, archive, nil, commit, dst); err != nil {
-		return "", err
-	}
-	return commit, nil
+	return importArchive(ctx, client, archive, nil, commit)
 }
 
 func resolveGitHubRef(ctx context.Context, client *http.Client, repo, ref string) (string, error) {

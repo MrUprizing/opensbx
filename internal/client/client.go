@@ -19,6 +19,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"opensbx/internal/client/resourceid"
 	"opensbx/internal/localauth"
 	"opensbx/internal/terminaltext"
 	"opensbx/models"
@@ -336,31 +337,30 @@ func (c *Client) Logs(ctx context.Context, sandboxID, commandID string, stdout, 
 }
 
 func (c *Client) Resolve(ctx context.Context, target string) (string, error) {
-	result, err := c.ListSandboxes(ctx, nil, false)
-	if err != nil {
+	if err := ctx.Err(); err != nil {
 		return "", err
 	}
-	var matches []models.SandboxSummary
-	for _, item := range result.Sandboxes {
-		if item.ID == target || item.Name == target {
-			matches = append(matches, item)
-		}
+	// The sbx- namespace is reserved. The operation itself checks ownership.
+	if resourceid.FullSandboxID(target) {
+		return target, nil
 	}
-	if len(matches) == 0 {
-		for _, item := range result.Sandboxes {
-			if target != "" && strings.HasPrefix(item.ID, target) {
-				matches = append(matches, item)
-			}
-		}
+	var result models.SandboxMatches
+	path := Path("sandboxes", "resolve") + "?target=" + url.QueryEscape(target)
+	if err := c.Request(ctx, http.MethodGet, path, nil, &result); err != nil {
+		return "", err
 	}
-	if len(matches) == 1 {
-		return matches[0].ID, nil
-	}
-	if len(matches) == 0 {
+	switch len(result.Sandboxes) {
+	case 0:
 		return "", fmt.Errorf("sandbox %q not found; use opensbx ls", target)
+	case 1:
+		item := result.Sandboxes[0]
+		if !resourceid.Valid(item.ID) || target == "" || item.Name != target && !strings.HasPrefix(item.ID, target) {
+			return "", errors.New("invalid sandbox identity in resolution response")
+		}
+		return item.ID, nil
 	}
 	var choices []string
-	for _, item := range matches {
+	for _, item := range result.Sandboxes {
 		choices = append(choices, terminaltext.Escape(item.ID+" ("+item.Name+")", false))
 	}
 	return "", fmt.Errorf("sandbox %q is ambiguous: %s; use a full ID", target, strings.Join(choices, ", "))

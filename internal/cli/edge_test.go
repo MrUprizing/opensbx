@@ -45,7 +45,7 @@ func TestManagementFailuresDoNotPrintSuccess(t *testing.T) {
 	src := filepath.Join(t.TempDir(), "input")
 	require.NoError(t, os.WriteFile(src, []byte("hello"), 0600))
 	useCLI(t, func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/v1/sandboxes" && r.Method == "GET" {
+		if r.URL.Path == "/v1/sandboxes/resolve" && r.Method == "GET" {
 			serveCLIResponse(w, r)
 			return
 		}
@@ -87,7 +87,7 @@ func TestMalformedResponsesAreNotReportedAsSuccess(t *testing.T) {
 	} {
 		t.Run(tc.args, func(t *testing.T) {
 			useCLI(t, func(w http.ResponseWriter, r *http.Request) {
-				if r.Method == "GET" && r.URL.Path == "/v1/sandboxes" {
+				if r.Method == "GET" && r.URL.Path == "/v1/sandboxes/resolve" {
 					serveCLIResponse(w, r)
 					return
 				}

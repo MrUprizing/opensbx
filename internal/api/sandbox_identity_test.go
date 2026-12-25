@@ -43,6 +43,25 @@ func (a identityApp) Ensure(_ context.Context, opts sandbox.CreateOptions, start
 	return a.result, a.err
 }
 
+func (a identityApp) ResolveTarget(_ context.Context, target string) ([]sandbox.Identity, error) {
+	if target != a.result.Name {
+		return nil, a.err
+	}
+	return []sandbox.Identity{{ID: a.result.ID, Name: a.result.Name}}, a.err
+}
+
+func TestResolveSandboxOnlyReturnsPublicIdentity(t *testing.T) {
+	app := identityApp{result: sandbox.Created{ID: "sbx-123", Name: "demo", Image: "local", Tags: map[string]string{"env": "test"}}}
+	r := testRoutes(app)
+	const path = "/sandboxes/resolve"
+	for _, query := range []string{"", "?target=", "?target=a&target=b", "?tag=a&target=b", "?target=%zz"} {
+		requireAPIError(t, r.request("GET", path+query, ""), 400, "BAD_REQUEST")
+	}
+	require.JSONEq(t, `{"sandboxes":[{"id":"sbx-123","name":"demo"}]}`, r.request("GET", path+"?target=demo", "").Body.String())
+	require.JSONEq(t, `{"sandboxes":[]}`, r.request("GET", path+"?target=absent", "").Body.String())
+	requireAPIError(t, testRoutes(&mcpDockerStub{}).request("GET", path+"?target=demo", ""), 400, "BAD_REQUEST")
+}
+
 func (a identityApp) ListFiltered(_ context.Context, tags map[string]string) ([]sandbox.Summary, error) {
 	a.calls <- identityCall{method: "list", tags: tags}
 	return []sandbox.Summary{{ID: "sb", ImageRef: "local:v1", Tags: a.result.Tags}}, a.err
@@ -205,6 +224,7 @@ func TestSandboxIdentityContractsAndAuth(t *testing.T) {
 	secured := gin.New()
 	group := secured.Group("/v1", APIKeyAuth("key"))
 	New(conflicting).RegisterRoutes(group)
+	requireAPIError(t, routes{secured}.request("GET", "/sandboxes/resolve?target=dev", ""), 401, "UNAUTHORIZED")
 	group.POST("/mcp", MCPMetadataLogger(), gin.WrapH(NewMCPHandler(conflicting)))
 	requireAPIError(t, routes{secured}.request("POST", "/mcp", `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"sandbox_ensure","arguments":`+create+`}}`), 401, "UNAUTHORIZED")
 	conflictSession := newMCPTestSession(t, conflicting)

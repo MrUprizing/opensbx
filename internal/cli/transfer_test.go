@@ -83,7 +83,7 @@ func TestFilePushBinaryAndDirectory(t *testing.T) {
 	require.NoError(t, os.WriteFile(src, data, 0700))
 	const guest = "/work/a & b?x#\n"
 	useCLI(t, func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/v1/sandboxes" {
+		if r.URL.Path == "/v1/sandboxes/resolve" {
 			serveCLIResponse(w, r)
 			return
 		}
@@ -137,7 +137,7 @@ func TestFilePullPublishesOnlyCompleteValidArchive(t *testing.T) {
 			dir := t.TempDir()
 			dst := filepath.Join(dir, "renamed")
 			useCLI(t, func(w http.ResponseWriter, r *http.Request) {
-				if r.URL.Path == "/v1/sandboxes" {
+				if r.URL.Path == "/v1/sandboxes/resolve" {
 					serveCLIResponse(w, r)
 					return
 				}
@@ -171,7 +171,7 @@ func TestFilePullTreatsGuestBasenameAsData(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			archive := transferArchive(t, name, data)
 			useCLI(t, func(w http.ResponseWriter, r *http.Request) {
-				if r.URL.Path == "/v1/sandboxes" {
+				if r.URL.Path == "/v1/sandboxes/resolve" {
 					serveCLIResponse(w, r)
 					return
 				}
@@ -228,7 +228,7 @@ func TestFilePushUnreadableSourceDoesNotStartUpload(t *testing.T) {
 		require.ErrorIs(t, err, os.ErrPermission)
 	}
 	useCLI(t, func(w http.ResponseWriter, r *http.Request) {
-		assert.Equal(t, "GET /v1/sandboxes", r.Method+" "+r.RequestURI)
+		assert.Equal(t, "GET /v1/sandboxes/resolve?target=demo", r.Method+" "+r.RequestURI)
 		serveCLIResponse(w, r)
 	})
 	var out bytes.Buffer

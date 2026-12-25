@@ -11,6 +11,13 @@ import (
 
 var _ sandbox.IdentityService = (*Service)(nil)
 
+func (s *Service) ResolveTarget(ctx context.Context, target string) ([]sandbox.Identity, error) {
+	if target == "" {
+		return nil, sandbox.ErrInvalidInput
+	}
+	return s.repo.WithContext(ctx).ResolveTarget(s.caps.Runtime, target)
+}
+
 func (s *Service) Ensure(ctx context.Context, opts sandbox.CreateOptions, start bool) (sandbox.Created, error) {
 	return s.provision(ctx, opts, provisionRequest{ensure: true, start: start})
 }

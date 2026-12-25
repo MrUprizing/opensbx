@@ -18,6 +18,41 @@ func namedAttempt(id, name string) Operation {
 	return Operation{ID: id, PublicID: "public-" + id, RuntimeKind: "docker", Kind: "create", PublicName: name, NativeName: "private-" + id, Token: id}
 }
 
+func TestResolveTargetOnlyMatchesPublishedPublicIdentities(t *testing.T) {
+	r := executionRepo(t, ":memory:")
+	for _, row := range []Sandbox{
+		{ID: "sbx-ab1", Name: "web"},
+		{ID: "sbx-ab2", Name: "worker"},
+		{ID: "sbx-ab3", Name: "sbx-ab3"},
+		{ID: "sbx-ab4", Name: "sbx"},
+		{ID: "sbx-ab10", Name: "reserve", Warm: true},
+		{ID: "sbx-ab11", Name: "failed", RecoveryError: "rollback"},
+		{ID: "sbx-ab12", Name: "foreign", RuntimeKind: "container"},
+	} {
+		row.NativeID, row.AttemptToken = "private-"+row.ID, row.ID
+		row.Security = testsupport.CompatiblePolicy()
+		if row.RuntimeKind == "" {
+			row.RuntimeKind, row.Isolation = "docker", "default"
+		}
+		require.NoError(t, r.CreateOwnership(row))
+	}
+	for target, want := range map[string][]sandbox.Identity{
+		"web":     {{ID: "sbx-ab1", Name: "web"}},
+		"sbx-ab3": {{ID: "sbx-ab3", Name: "sbx-ab3"}},
+		"sbx":     {{ID: "sbx-ab4", Name: "sbx"}},
+		"sbx-ab":  {{ID: "sbx-ab1", Name: "web"}, {ID: "sbx-ab2", Name: "worker"}},
+	} {
+		got, err := r.NativeView().ResolveTarget("docker", target)
+		require.NoError(t, err)
+		require.Equal(t, want, got, target)
+	}
+	for _, target := range []string{"we", "Web", "sbx-*", "sbx-%", "sbx-_", "private-sbx-ab1", "reserve", "foreign", "failed", "sbx-ab10", "sbx-ab11", "sbx-ab12"} {
+		got, err := r.ResolveTarget("docker", target)
+		require.NoError(t, err)
+		require.Empty(t, got, target)
+	}
+}
+
 func TestNameReservationSurvivesRecoveryUntilAdoptionOrDeletion(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "names.db")
 	r := executionRepo(t, path)

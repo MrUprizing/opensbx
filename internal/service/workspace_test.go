@@ -147,6 +147,11 @@ func TestWorkspacePublicationAndRollback(t *testing.T) {
 				items, err := s.List(ctx)
 				require.NoError(t, err)
 				require.Empty(t, items)
+				for _, target := range []string{opts.Name, string(id), "sbx-"} {
+					matches, err := s.ResolveTarget(ctx, target)
+					require.NoError(t, err)
+					require.Empty(t, matches)
+				}
 				_, err = s.Inspect(ctx, id)
 				require.ErrorIs(t, err, sandbox.ErrNotFound)
 				_, err = s.Route(ctx, opts.Name)
@@ -163,6 +168,9 @@ func TestWorkspacePublicationAndRollback(t *testing.T) {
 				require.NoError(t, <-done)
 				require.Equal(t, id, result.ID)
 				require.Equal(t, "running", result.State)
+				matches, err := s.ResolveTarget(ctx, opts.Name)
+				require.NoError(t, err)
+				require.Equal(t, []sandbox.Identity{{ID: id, Name: opts.Name}}, matches)
 				items, err := s.ListFiltered(ctx, opts.Tags)
 				require.NoError(t, err)
 				require.Len(t, items, 1)

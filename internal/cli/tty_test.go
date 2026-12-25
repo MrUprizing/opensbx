@@ -66,7 +66,7 @@ func TestTTYReadAndStatsFailures(t *testing.T) {
 	defer master.Close()
 	defer slave.Close()
 	useCLI(t, func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/v1/sandboxes" {
+		if r.URL.Path == "/v1/sandboxes/resolve" {
 			serveCLIResponse(w, r)
 			return
 		}
@@ -117,7 +117,7 @@ func TestTTYTransferProgressStaysOnStderr(t *testing.T) {
 	require.NoError(t, os.WriteFile(src, []byte("test"), 0600))
 	archive := transferArchive(t, "tool", []byte("test"))
 	useCLI(t, func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/v1/sandboxes" {
+		if r.URL.Path == "/v1/sandboxes/resolve" {
 			serveCLIResponse(w, r)
 			return
 		}

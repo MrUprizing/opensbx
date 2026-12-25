@@ -154,6 +154,6 @@ func TestRemoteDownloadFailures(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	_, err = Git(ctx, "https://github.com/org/repo", "main", io.Discard)
+	_, err = Git(ctx, "https://github.com/org/repo", "main")
 	require.ErrorIs(t, err, context.Canceled)
 }

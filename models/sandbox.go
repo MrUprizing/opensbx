@@ -72,6 +72,15 @@ type SandboxTags struct {
 	Tags map[string]string `json:"tags" binding:"required"`
 }
 
+type SandboxIdentity struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+type SandboxMatches struct {
+	Sandboxes []SandboxIdentity `json:"sandboxes"`
+}
+
 // CreateSandboxResponse is shared by create, ensure, clone and restore.
 type CreateSandboxResponse struct {
 	Action         string `json:"action" enums:"created,reused,started"`

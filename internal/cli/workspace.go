@@ -77,23 +77,29 @@ func (w workspaceOptions) preview(ctx context.Context, out io.Writer, asJSON boo
 }
 
 func (w workspaceOptions) create(ctx context.Context, c *client.Client, create models.CreateSandboxRequest) (models.CreateSandboxResponse, error) {
-	file, cleanup, err := transfer.Stage("opensbx-workspace-*.tar")
-	if err != nil {
-		return models.CreateSandboxResponse{}, err
-	}
-	defer cleanup()
-
 	req := models.CreateWorkspaceRequest{CreateSandboxRequest: create, Destination: w.destination}
-	switch {
-	case w.dir != "":
-		_, err = workspace.Local(ctx, w.dir, file)
-	case w.git != "":
-		req.Commit, err = workspace.Git(ctx, w.git, w.ref, file)
-	default:
-		err = workspace.Tarball(ctx, w.tarball, w.sha256, file)
+	if w.dir != "" {
+		file, cleanup, err := transfer.Stage("opensbx-workspace-*.tar")
+		if err != nil {
+			return models.CreateSandboxResponse{}, err
+		}
+		defer cleanup()
+		if _, err := workspace.Local(ctx, w.dir, file); err != nil {
+			return models.CreateSandboxResponse{}, err
+		}
+		return c.CreateWorkspace(ctx, req, io.NewSectionReader(file, 0, transfer.MaxTransferBytes))
+	}
+	var archive *workspace.Archive
+	var err error
+	if w.git != "" {
+		archive, err = workspace.Git(ctx, w.git, w.ref)
+	} else {
+		archive, err = workspace.Tarball(ctx, w.tarball, w.sha256)
 	}
 	if err != nil {
 		return models.CreateSandboxResponse{}, err
 	}
-	return c.CreateWorkspace(ctx, req, io.NewSectionReader(file, 0, transfer.MaxTransferBytes))
+	defer archive.Cleanup()
+	req.Commit = archive.Commit
+	return c.CreateWorkspace(ctx, req, archive)
 }
