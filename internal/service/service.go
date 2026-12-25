@@ -15,6 +15,7 @@ import (
 	"opensbx/internal/runtimeio"
 	"opensbx/internal/sandbox"
 	"opensbx/internal/snapshots"
+	"opensbx/internal/transfer"
 	"strconv"
 	"strings"
 	"time"
@@ -51,7 +52,23 @@ func (s *Service) Create(ctx context.Context, opts sandbox.CreateOptions) (sandb
 	return s.provision(ctx, opts, provisionRequest{})
 }
 
+func (s *Service) CreateWorkspace(ctx context.Context, opts sandbox.CreateOptions, w sandbox.Workspace) (sandbox.Created, error) {
+	if !s.caps.Workspace {
+		return sandbox.Created{}, sandbox.ErrUnsupported
+	}
+	if !transfer.ValidDestination(w.Destination) || w.Archive == nil || w.Size <= 0 || w.Size > transfer.MaxTransferBytes {
+		return sandbox.Created{}, fmt.Errorf("%w: invalid workspace archive or destination", sandbox.ErrInvalidInput)
+	}
+	// Native loopback bindings are reachable independently of Route, from
+	// the moment a guest starts. The backends cannot defer them to adoption.
+	if len(opts.Ports) != 0 {
+		return sandbox.Created{}, fmt.Errorf("%w: workspace creation cannot publish ports during preparation", sandbox.ErrUnsupported)
+	}
+	return s.provision(ctx, opts, provisionRequest{workspace: &w})
+}
+
 type provisionRequest struct {
+	workspace          *sandbox.Workspace
 	pinned             *sandbox.Image
 	base               string
 	ephemeral, reserve bool
@@ -73,6 +90,9 @@ func (s *Service) provision(ctx context.Context, opts sandbox.CreateOptions, req
 	policy, err := resolveSecurity(opts.Security, s.minimum, len(opts.Ports), s.caps.Security)
 	if err != nil {
 		return sandbox.Created{}, err
+	}
+	if req.workspace != nil && policy.ReadOnly {
+		return sandbox.Created{}, fmt.Errorf("%w: persistent workspace requires a writable root filesystem", sandbox.ErrUnsupported)
 	}
 	if math.IsNaN(opts.Resources.CPUs) || math.IsInf(opts.Resources.CPUs, 0) || opts.Resources.CPUs < 0 || opts.Resources.CPUs > 4 || opts.Resources.MemoryMB < 0 || opts.Resources.MemoryMB > 8192 || opts.Timeout < 0 {
 		return sandbox.Created{}, fmt.Errorf("%w: invalid sandbox limits", sandbox.ErrInvalidInput)
@@ -143,7 +163,7 @@ func (s *Service) provision(ctx context.Context, opts sandbox.CreateOptions, req
 func (s *Service) launch(ctx context.Context, opts sandbox.CreateOptions, req provisionRequest, image sandbox.Image, policy sandbox.SecurityPolicy) (result sandbox.Created, err error) {
 	// Only ordinary creations participate. A fill uses the same verified
 	// provisioning path, but cannot recursively consume or train the reserve.
-	eligible := req.pinned == nil && s.warm != nil && s.warm.eligible(opts, policy)
+	eligible := req.pinned == nil && req.workspace == nil && s.warm != nil && s.warm.eligible(opts, policy)
 	checkFilesystem := policy.ReadOnly || policy.StorageMiB > 0
 	// Docker creates anonymous volumes at startup. Never allocate those for
 	// speculative work: removing the container alone can leave volumes behind.
@@ -204,11 +224,15 @@ func (s *Service) launch(ctx context.Context, opts sandbox.CreateOptions, req pr
 		return sandbox.Created{}, errors.New("runtime returned no creation transaction")
 	}
 	result = created.Sandbox()
-	err = created.Adopt(ctx, identity)
-	if result.ID != id {
-		err = errors.Join(err, errors.New("created sandbox public identity mismatch"))
+	if req.workspace != nil {
+		err = s.prepareAndAdopt(ctx, created, id, identity, *req.workspace)
+	} else {
+		err = created.Adopt(ctx, identity)
+		if result.ID != id {
+			err = errors.Join(err, errors.New("created sandbox public identity mismatch"))
+		}
 	}
-	if err == nil {
+	if err == nil && req.workspace == nil {
 		row, readErr := s.repo.FindByID(string(id))
 		if readErr != nil {
 			err = readErr
@@ -232,6 +256,33 @@ func (s *Service) launch(ctx context.Context, opts sandbox.CreateOptions, req pr
 		s.warm.used(key)
 	}
 	return result, nil
+}
+
+// Keep the creation intent live until the upload has succeeded. The native
+// deadline includes setup time and bounds both the session and adoption.
+func (s *Service) prepareAndAdopt(ctx context.Context, created sandbox.Provisioned, id sandbox.SandboxID, identity sandbox.Provenance, w sandbox.Workspace) error {
+	lease, ok := created.(sandbox.WorkspaceProvisioned)
+	if !ok {
+		return sandbox.ErrUnsupported
+	}
+	row, err := s.repo.WithContext(ctx).FindByID(string(id))
+	if err != nil {
+		return err
+	}
+	result := created.Sandbox()
+	if row == nil || row.ExpiresAt == nil || row.RuntimeKind != s.caps.Runtime || row.Name != result.Name ||
+		result.ID != id || row.Ephemeral || row.Warm || len(row.Ports) != 0 || len(result.Ports) != 0 {
+		return errors.New("invalid workspace creation identity or metadata")
+	}
+	ctx, cancel := context.WithDeadline(ctx, *row.ExpiresAt)
+	defer cancel()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := lease.PrepareWorkspace(ctx, w); err != nil {
+		return fmt.Errorf("workspace preparation failed: %w", err)
+	}
+	return lease.Adopt(ctx, identity)
 }
 func (s *Service) SetAddress(addr net.Addr) { _, s.port, _ = net.SplitHostPort(addr.String()) }
 func (s *Service) Route(ctx context.Context, name string) (string, error) {

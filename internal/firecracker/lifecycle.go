@@ -122,7 +122,7 @@ func (c *Client) AdoptCreation(ctx context.Context, row database.Sandbox) error 
 		return err
 	}
 	defer unlock()
-	if err = c.repo.UpdateProvenance(row, true); err == nil {
+	if err = c.repo.WithContext(ctx).UpdateProvenance(row, true); err == nil {
 		c.attempts.Delete(id)
 	}
 	return err
@@ -134,7 +134,13 @@ func (c *Client) CreationFailed(id string) {
 	}
 }
 
-func (c *Client) DiscardCreated(ctx context.Context, id string) error { return c.Remove(ctx, id) }
+func (c *Client) DiscardCreated(ctx context.Context, id string) error {
+	err := c.Remove(ctx, id)
+	if err != nil {
+		c.CreationFailed(id)
+	}
+	return err
+}
 
 func (c *Client) Start(ctx context.Context, id string) (runtimeio.RestartResponse, error) {
 	return c.start(ctx, id, "start")

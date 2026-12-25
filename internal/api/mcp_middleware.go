@@ -29,6 +29,8 @@ func mcpError(err error) ErrorResponse {
 		return ErrorResponse{"TIMEOUT", "operation timed out"}
 	case errors.Is(err, sandbox.ErrInvalidInput):
 		return ErrorResponse{"BAD_REQUEST", "invalid input; check the tool arguments"}
+	case errors.Is(err, errStageBusy):
+		return ErrorResponse{"BUSY", errStageBusy.Error()}
 	case errors.Is(err, sandbox.ErrUnsupported):
 		return ErrorResponse{"UNSUPPORTED", "requested capability unavailable"}
 	case errors.Is(err, sandbox.ErrImageNotFound):
@@ -76,7 +78,7 @@ func mcpToolMiddleware(next mcp.MethodHandler) mcp.MethodHandler {
 			return nil, &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: "missing tool parameters"}
 		}
 		switch call.Params.Name {
-		case "sandbox_create", "sandbox_ensure", "sandbox_list", "sandbox_set_tags", "snapshot_restore", "sandbox_clone":
+		case "sandbox_create", "sandbox_create_with_workspace", "sandbox_ensure", "sandbox_list", "sandbox_set_tags", "snapshot_restore", "sandbox_clone":
 			if args := call.Params.Arguments; len(args) != 0 && !uniqueFields(args, validSandboxField) {
 				return mcpFailure(sandbox.ErrInvalidInput), nil
 			}

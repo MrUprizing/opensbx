@@ -536,6 +536,92 @@
                 }
             }
         },
+        "/sandboxes/workspace": {
+            "post": {
+                "security": [
+                    {
+                        "ApiKeyAuth": []
+                    }
+                ],
+                "description": "Send config first (create JSON plus destination, default /workspace, and optional client-resolved commit), then workspace (application/x-tar). Requires a writable root and no published ports.",
+                "consumes": [
+                    "multipart/form-data"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "sandboxes"
+                ],
+                "summary": "Create a sandbox with a prepared project directory",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "JSON sandbox configuration (1 MiB maximum)",
+                        "name": "config",
+                        "in": "formData",
+                        "required": true
+                    },
+                    {
+                        "type": "file",
+                        "description": "Directory contents as application/x-tar (1 GiB maximum)",
+                        "name": "workspace",
+                        "in": "formData",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "201": {
+                        "description": "Created",
+                        "schema": {
+                            "$ref": "#/definitions/models.CreateSandboxResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.ErrorResponse"
+                        }
+                    },
+                    "408": {
+                        "description": "Request Timeout",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.ErrorResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.ErrorResponse"
+                        }
+                    },
+                    "413": {
+                        "description": "Request Entity Too Large",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.ErrorResponse"
+                        }
+                    },
+                    "415": {
+                        "description": "Unsupported Media Type",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.ErrorResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.ErrorResponse"
+                        }
+                    },
+                    "503": {
+                        "description": "Service Unavailable",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.ErrorResponse"
+                        }
+                    }
+                }
+            }
+        },
         "/sandboxes/{id}": {
             "get": {
                 "security": [
@@ -2493,6 +2579,9 @@
                 },
                 "snapshots": {
                     "type": "boolean"
+                },
+                "workspace": {
+                    "type": "boolean"
                 }
             }
         },
@@ -2687,6 +2776,9 @@
                         "reused",
                         "started"
                     ]
+                },
+                "commit": {
+                    "type": "string"
                 },
                 "sandbox": {
                     "$ref": "#/definitions/models.CreatedSandbox"

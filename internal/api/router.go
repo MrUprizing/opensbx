@@ -13,6 +13,7 @@ func (h *Handler) RegisterHealthCheck(r *gin.Engine) {
 
 // RegisterRoutes attaches all sandbox routes to the given router group.
 func (h *Handler) RegisterRoutes(v1 *gin.RouterGroup) {
+	v1.POST("/sandboxes/workspace", h.createWorkspace)
 	files := v1.Group("/sandboxes/:id/files", requireUTF8Path)
 	files.PUT("/transfer", h.push) // Binary uploads have a separate streaming limit.
 	files.Use(limitRequestBody)

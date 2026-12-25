@@ -67,6 +67,13 @@ Standalone image CLI -> internal/images (no server/runtime required)
   changing raw guest streams, file reads or JSON values. Directory layout retains
   newline/tab but cannot introduce terminal escape effects.
 - `internal/service` owns application policy and sandbox creation compensation.
+- Workspace creation stages a bounded, normalized tar before provisioning.
+  The CLI resolves sources locally; REST and MCP accept bytes only. An upload
+  uses a fresh guest, bypassing warm claims. Only the creation lease may start
+  the fixed guest transfer while the matching live and durable create attempts
+  agree. The existing absolute deadline covers transfer and adoption. Public
+  inventory and ID lookups exclude unadopted owners, including failed creations
+  converted to delete intents. Startup rolls back an interrupted creation.
 - `Service.Run` marks ownership ephemeral before native adoption. Completion,
   stream cancellation, expiry and shutdown converge on the same verified
   deletion path. Startup turns interrupted runs into durable delete intents
@@ -323,7 +330,8 @@ Only requests for the same owner and lifecycle generation share an in-flight
 native lookup. Ownership, generation, pending work and expiration are checked
 before resolution and again after its result; DB lookup failures deny admission. This
 also blocks unconfirmed start/restart and unknown intent kinds, not only deletes.
-Management inspection and recovery remain usable, as do unrelated healthy routes.
+Management inspection of adopted owners and recovery remain usable, as do
+unrelated healthy routes.
 
 This isolates newly admitted OpenSBX proxy requests, not the runtime itself: a
 resource can continue running until cleanup succeeds. It does not revoke already

@@ -31,6 +31,7 @@ type Capabilities struct {
 	Runtime, Version     string
 	Isolation            string
 	Snapshots            bool
+	Workspace            bool
 	ElasticWarm          bool
 	Platform             Platform
 	Pause, FractionalCPU bool

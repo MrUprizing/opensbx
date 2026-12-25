@@ -8,9 +8,7 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"path"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -47,37 +45,14 @@ func (w *stageWriter) Write(p []byte) (int, error) {
 	return w.file.Write(p)
 }
 
-// Only the guest shell interprets this fixed program. Paths are positional
-// arguments, never shell source. Verify stdin length before publishing.
-const putScript = `set -eu
-dest=$1
-parent=$(dirname -- "$dest")
-mkdir -p -- "$parent"
-if [ -e "$dest" ] || [ -L "$dest" ]; then exit 1; fi
-tmp=$(mktemp -d "$parent/.opensbx-transfer.XXXXXX")
-trap 'rm -rf -- "$tmp"' EXIT
-cat > "$tmp/data"
-test "$(wc -c < "$tmp/data")" -eq "$2"
-if [ "$3" = tar ]; then
-  mkdir "$tmp/tree"
-  tar -xpf "$tmp/data" -C "$tmp/tree"
-  # Reserve the exact destination before replacing our own empty directory.
-  mkdir -- "$dest"
-  if ! mv -T -- "$tmp/tree" "$dest"; then
-    rmdir -- "$dest"
-    exit 1
-  fi
-else
-  chmod "$3" "$tmp/data"
-  ln -T -- "$tmp/data" "$dest"
-fi`
+const putScript = transfer.PutScript
 
 const getScript = `set -eu
 test -e "$1" && test ! -L "$1"
 exec tar -C "$(dirname -- "$1")" -cf - -- "$(basename -- "$1")"`
 
 func (f *facade) transfer(ctx context.Context, id, guest, script string, in io.ReadCloser, out io.Writer, extra ...string) error {
-	if !path.IsAbs(guest) || guest == "/" || path.Clean(guest) != guest || strings.ContainsAny(guest, "\x00\r\n") {
+	if !transfer.ValidDestination(guest) {
 		return fmt.Errorf("%w: expected an absolute, clean guest path below /", sandbox.ErrInvalidInput)
 	}
 	app, ok := f.app.(sandbox.SessionRuntime)
@@ -98,22 +73,27 @@ func (f *facade) transfer(ctx context.Context, id, guest, script string, in io.R
 }
 
 func (f *facade) transferPush(ctx context.Context, id, guest, mode string, body io.Reader) error {
+	return stageUpload(ctx, mode, body, nil, func(stage *os.File, size int64) error {
+		return f.transfer(ctx, id, guest, putScript, stage, io.Discard, strconv.FormatInt(size, 10), mode)
+	})
+}
+
+func stageUpload(ctx context.Context, mode string, body io.Reader, excluded func(string) bool, use func(*os.File, int64) error) error {
 	select {
 	case uploadSlots <- struct{}{}:
 		defer func() { <-uploadSlots }()
 	default:
 		return errStageBusy
 	}
-	stage, err := os.CreateTemp("", "opensbx-upload-*")
+	stage, cleanup, err := transfer.Stage("opensbx-upload-*")
 	if err != nil {
 		return err
 	}
 	dst := &stageWriter{ctx: ctx, file: stage}
 	defer func() { stageBytes.Release(dst.reserved) }()
-	defer os.Remove(stage.Name())
-	defer stage.Close()
+	defer cleanup()
 	if mode == "tar" {
-		err = transfer.NormalizeTar(body, dst)
+		err = transfer.NormalizeUpload(body, dst, excluded)
 	} else {
 		_, err = io.Copy(dst, body)
 	}
@@ -123,7 +103,7 @@ func (f *facade) transferPush(ctx context.Context, id, guest, mode string, body 
 	if _, err = stage.Seek(0, io.SeekStart); err != nil {
 		return err
 	}
-	return f.transfer(ctx, id, guest, putScript, stage, io.Discard, strconv.FormatInt(dst.reserved, 10), mode)
+	return use(stage, dst.reserved)
 }
 
 type idleReader struct {

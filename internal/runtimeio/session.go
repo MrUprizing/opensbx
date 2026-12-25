@@ -6,9 +6,7 @@ import (
 )
 
 func (a *Adapter) Session(ctx context.Context, id sandbox.SandboxID, req sandbox.ProcessRequest, session sandbox.Session) (int, error) {
-	engine, ok := a.engine.(interface {
-		Session(context.Context, string, sandbox.ProcessRequest, sandbox.Session) (int, error)
-	})
+	engine, ok := a.engine.(sessionEngine)
 	if !ok {
 		return 0, sandbox.ErrUnsupported
 	}

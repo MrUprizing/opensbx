@@ -68,10 +68,13 @@ func TestProxyFailsClosedForRunningSandboxWithPendingOrUnknownIntent(t *testing.
 				}
 			}
 
-			// Management inspection remains available so operators can observe and
-			// recover a quarantined resource while app traffic is blocked.
+			// Only adopted resources are visible to management during recovery.
 			managed, err := app.Inspect(context.Background(), sandbox.SandboxID("sbx-pending"))
-			if err != nil || !managed.Running {
+			if operation == "create" {
+				if err != sandbox.ErrNotFound || managed.Running {
+					t.Fatalf("unadopted sandbox exposed: detail=%+v err=%v", managed, err)
+				}
+			} else if err != nil || !managed.Running {
 				t.Fatalf("management Inspect should remain available: detail=%+v err=%v", managed, err)
 			}
 			if current, err := repo.Operations("fake"); err != nil || len(current) != 1 {

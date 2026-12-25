@@ -67,6 +67,31 @@ every kernel, hypervisor or runtime flaw. Keep those components up to date.
   the number of sandboxes, host log or catalog growth, or aggregate resource
   use. TTL stops a sandbox; remove it to reclaim its writable layer.
 
+## Project imports
+
+Review `opensbx create IMAGE --copy DIR --dry-run` before copying a project.
+The CLI skips names such as `.env*`, `.git`, `.opensbx`, `.ssh`, `.aws`,
+`.npmrc`, `*.key`, `*.pem`, `credentials.json`, `node_modules`, `vendor`
+and `.venv` even if `.gitignore` explicitly includes them. These checks use
+names only. Secrets in ordinary source or configuration files can still be
+copied. Select a narrow directory, keep it stable during transfer and exclude
+other sensitive paths in `.gitignore`. Explicit `file push` has separate rules.
+
+The CLI resolves public sources on the host, including with `--network none`.
+It uses HTTPS without environment proxies, Git helpers or management credentials.
+Every connection checks the DNS answers and dials a validated numeric address.
+Private, loopback and link-local targets are rejected. GitHub requests use fixed
+endpoints without redirects; tarballs allow up to three validated redirects.
+Keep secrets out of command lines and URLs. Obtain the expected tarball digest
+from a trusted channel. A reported Git commit is client-supplied metadata;
+the daemon does not independently attest the revision.
+
+OpenSBX never executes project setup scripts on the host. It validates a bounded
+archive and runs a fixed transfer command in the guest. The image and its startup
+processes can read or change the transferred data. Use a trusted image and review
+the project before executing commands. Published ports are disallowed because
+native listeners could accept requests before preparation completes.
+
 ## Prewarming
 
 `opensbx warm IMAGE` and `opensbx start --prewarm` start real guests before

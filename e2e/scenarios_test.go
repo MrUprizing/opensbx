@@ -36,6 +36,7 @@ func TestEndToEnd(t *testing.T) {
 		{"SnapshotAndClone", h.snapshots},
 		{"IsolationPolicy", h.isolationPolicy},
 		{"NamedSandboxLifecycle", h.namedLifecycle},
+		{"Workspace", h.workspace},
 		{"CLITransportWorkflow", h.cliWorkflow},
 		{"DeveloperWorkflow", h.developerWorkflow},
 		{"SandboxCommandsFilesDomainAndLifecycle", h.sandboxWorkflow},

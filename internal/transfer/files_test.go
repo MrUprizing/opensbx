@@ -12,6 +12,45 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestTarWriterDryRunAccountsForPAXAndPadding(t *testing.T) {
+	name := strings.Repeat("a", 120)
+	// Measure the actual extended header, directory and trailer with a
+	// one-byte body; then test the full budget without allocating a GiB.
+	dir := (&tar.Header{Typeflag: tar.TypeDir, Mode: 0755}).FileInfo()
+	file := &tar.Header{Typeflag: tar.TypeReg, Mode: 0644, Size: 1}
+	var buf bytes.Buffer
+	w := NewTarWriter(&buf)
+	require.NoError(t, w.Add("empty", dir, nil))
+	require.NoError(t, w.Add(name, file.FileInfo(), strings.NewReader("x")))
+	require.NoError(t, w.Close())
+	require.Greater(t, buf.Len(), 5*blockSize)
+	limit := int64(MaxTransferBytes - buf.Len() + blockSize)
+	for _, size := range []int64{limit, limit + 1} {
+		file.Size = size
+		w := NewTarWriter(nil)
+		require.NoError(t, w.Add("empty", dir, nil))
+		err := w.Add(name, file.FileInfo(), nil)
+		if size == limit {
+			require.NoError(t, err)
+			require.NoError(t, w.Close())
+		} else {
+			require.ErrorIs(t, err, ErrInvalidArchive)
+		}
+	}
+}
+
+func TestTarWriterRejectsUnsafeEntries(t *testing.T) {
+	w := NewTarWriter(nil)
+	file := regular("x", "data").FileInfo()
+	link := (&tar.Header{Typeflag: tar.TypeSymlink}).FileInfo()
+	require.ErrorIs(t, w.Add("link", link, nil), ErrInvalidArchive)
+	require.ErrorIs(t, w.Add("../escape", file, nil), ErrInvalidArchive)
+	require.NoError(t, w.Add("file", file, nil))
+	require.ErrorIs(t, w.Add("file", file, nil), ErrInvalidArchive)
+	require.ErrorIs(t, NewTarWriter(io.Discard).Add("file", file, nil), ErrInvalidArchive)
+	require.ErrorIs(t, NewTarWriter(io.Discard).Add("file", file, strings.NewReader("x")), io.EOF)
+}
+
 func TestExtractDownloadPublishesOnlyOneTree(t *testing.T) {
 	dir := t.TempDir()
 	src := filepath.Join(dir, "input.tar")

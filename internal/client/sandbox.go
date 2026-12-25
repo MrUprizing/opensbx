@@ -23,6 +23,10 @@ func (c *Client) postSandbox(ctx context.Context, path string, req any) (models.
 	if err := c.Request(ctx, http.MethodPost, path, req, &result); err != nil {
 		return models.CreateSandboxResponse{}, err
 	}
+	return c.createdSandbox(result)
+}
+
+func (c *Client) createdSandbox(result models.CreateSandboxResponse) (models.CreateSandboxResponse, error) {
 	if !resourceid.Valid(result.ID) || result.Action == "" {
 		return models.CreateSandboxResponse{}, c.failure(errors.New("invalid or missing sandbox ID or action in response"), http.MethodPost, true)
 	}

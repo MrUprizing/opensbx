@@ -147,7 +147,7 @@ func (c *Client) probeCapabilities(ctx context.Context, requested string) (sandb
 		Runtime: "docker", Isolation: isolation, Version: info.Info.ServerVersion + "/docker-archive-v2",
 		Platform: sandbox.Platform{OS: info.Info.OSType, Architecture: arch},
 		Pause:    true, FractionalCPU: true, Security: security,
-		Snapshots:   runc,
+		Snapshots: runc, Workspace: true,
 		ElasticWarm: runc && info.Info.MemoryLimit && info.Info.SwapLimit && info.Info.CPUCfsQuota && info.Info.CPUCfsPeriod,
 	}, nil
 }

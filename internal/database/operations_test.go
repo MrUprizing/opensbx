@@ -119,6 +119,47 @@ func TestIntentReservationCannotBeNull(t *testing.T) {
 	require.Empty(t, ops)
 }
 
+func TestCreationRollbackKeepsOwnerPrivateUntilDeletion(t *testing.T) {
+	r := executionRepo(t, ":memory:")
+	op := namedAttempt("one", "web")
+	op.NativeID = "native"
+	row := Sandbox{ID: op.PublicID, Name: op.PublicName, NativeID: op.NativeID, RuntimeKind: op.RuntimeKind,
+		AttemptToken: op.Token, Isolation: "default", Security: testsupport.CompatiblePolicy(), Tags: map[string]string{"team": "web"}}
+	require.NoError(t, r.BeginCreate(op))
+	require.NoError(t, r.CommitCreation(op, row))
+	checkHidden := func() {
+		t.Helper()
+		_, err := r.PublishedOwner(row.ID)
+		require.ErrorIs(t, err, sandbox.ErrNotFound)
+		_, inventory, err := r.ListInventory(t.Context())
+		require.NoError(t, err)
+		require.Empty(t, inventory)
+		_, filtered, err := r.ListTagged(t.Context(), row.RuntimeKind, row.Tags)
+		require.NoError(t, err)
+		require.Empty(t, filtered)
+	}
+	checkHidden()
+	for _, table := range []string{"sandboxes", "operations"} {
+		for _, action := range []string{"IGNORE", "ABORT, 'rollback failed'"} {
+			require.NoError(t, r.db.Exec("CREATE TRIGGER prevent_rollback BEFORE UPDATE ON "+table+" BEGIN SELECT RAISE("+action+"); END").Error)
+			_, err := r.BeginOperation(row.RuntimeKind, row.NativeID, "delete", nil)
+			require.Error(t, err)
+			require.NoError(t, r.ValidateOperation(op))
+			stored, err := r.FindByID(row.ID)
+			require.NoError(t, err)
+			require.Empty(t, stored.RecoveryError)
+			checkHidden()
+			require.NoError(t, r.db.Exec("DROP TRIGGER prevent_rollback").Error)
+		}
+	}
+	remove, err := r.BeginOperation(row.RuntimeKind, row.NativeID, "delete", nil)
+	require.NoError(t, err)
+	require.Equal(t, "delete", remove.Kind)
+	checkHidden()
+	require.NoError(t, r.DeleteOperation(*remove))
+	require.NoError(t, r.BeginCreate(namedAttempt("other", row.Name)))
+}
+
 func TestAdoptionRequiresSuccessfulIntentRetirement(t *testing.T) {
 	r := executionRepo(t, ":memory:")
 	op := namedAttempt("one", "web")

@@ -43,6 +43,8 @@ definitions:
         type: boolean
       snapshots:
         type: boolean
+      workspace:
+        type: boolean
     type: object
   models.CapabilityPlatform:
     properties:
@@ -176,6 +178,8 @@ definitions:
         - created
         - reused
         - started
+        type: string
+      commit:
         type: string
       sandbox:
         $ref: '#/definitions/models.CreatedSandbox'
@@ -2023,6 +2027,64 @@ paths:
       security:
       - ApiKeyAuth: []
       summary: Ensure a named sandbox exists
+      tags:
+      - sandboxes
+  /sandboxes/workspace:
+    post:
+      consumes:
+      - multipart/form-data
+      description: Send config first (create JSON plus destination, default /workspace,
+        and optional client-resolved commit), then workspace (application/x-tar).
+        Requires a writable root and no published ports.
+      parameters:
+      - description: JSON sandbox configuration (1 MiB maximum)
+        in: formData
+        name: config
+        required: true
+        type: string
+      - description: Directory contents as application/x-tar (1 GiB maximum)
+        in: formData
+        name: workspace
+        required: true
+        type: file
+      produces:
+      - application/json
+      responses:
+        "201":
+          description: Created
+          schema:
+            $ref: '#/definitions/models.CreateSandboxResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/internal_api.ErrorResponse'
+        "408":
+          description: Request Timeout
+          schema:
+            $ref: '#/definitions/internal_api.ErrorResponse'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/internal_api.ErrorResponse'
+        "413":
+          description: Request Entity Too Large
+          schema:
+            $ref: '#/definitions/internal_api.ErrorResponse'
+        "415":
+          description: Unsupported Media Type
+          schema:
+            $ref: '#/definitions/internal_api.ErrorResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/internal_api.ErrorResponse'
+        "503":
+          description: Service Unavailable
+          schema:
+            $ref: '#/definitions/internal_api.ErrorResponse'
+      security:
+      - ApiKeyAuth: []
+      summary: Create a sandbox with a prepared project directory
       tags:
       - sandboxes
   /snapshots:

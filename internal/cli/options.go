@@ -16,6 +16,7 @@ import (
 type options struct {
 	dataDir                                     string
 	template, snapshot, snapshotName            string
+	workspace                                   workspaceOptions
 	name, image                                 string
 	tags                                        []string
 	start, clearTags                            bool
@@ -60,7 +61,7 @@ func bindOptions(cmd *cobra.Command, spec commandSpec) *options {
 		_ = cmd.MarkFlagFilename("template", "yaml", "yml", "json")
 		if spec.name == "create" {
 			fs.StringVar(&o.snapshot, "snapshot", "", "Restore an exact snapshot name or ID instead of IMAGE")
-			cmd.MarkFlagsMutuallyExclusive("template", "snapshot")
+			o.workspace.bind(cmd)
 			_ = cmd.RegisterFlagCompletionFunc("snapshot", snapshotCompletions)
 		}
 	}
@@ -149,6 +150,14 @@ func (o *options) isolationFlags(cmd *cobra.Command) error {
 func (o *options) validateIsolation() error {
 	s := o.security
 	restricted := s.Profile == "restricted"
+	if o.workspace.enabled() {
+		if len(o.ports) != 0 {
+			return errors.New("workspace creation cannot use --port during preparation")
+		}
+		if restricted || s.ReadOnly != nil && *s.ReadOnly {
+			return errors.New("workspace creation requires a writable root filesystem")
+		}
+	}
 	if len(o.ports) != 0 && (s.Network == "none" || restricted) {
 		return errors.New("isolated networking cannot be combined with --port")
 	}

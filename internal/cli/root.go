@@ -146,7 +146,9 @@ func newLeaf(spec commandSpec, name string, io streams, afterSeparator bool) *co
 	o := bindOptions(cmd, spec)
 	const inheritance = " Resource limits and isolation settings default to the source. Isolation cannot be weakened. Supply --port and --env explicitly; port mappings and environment variables are not copied."
 	if spec.group == "sandbox" && spec.name == "create" {
-		cmd.Long = spec.description + " Image defaults: 1 CPU, 1 GiB memory, 15-minute TTL. Limits: 4 CPUs and 8 GiB. Image pulls are explicit; no runtime/server is started by create.\n\nSnapshots:" + inheritance
+		cmd.Long = spec.description + " Image defaults: 1 CPU, 1 GiB memory, 15-minute TTL. Limits: 4 CPUs and 8 GiB. Image pulls are explicit; no runtime/server is started by create." +
+			"\n\nWith IMAGE, use one of --copy, --git or --tarball to populate a new directory. This requires a writable root filesystem and no published ports." +
+			"\n\nSnapshots:" + inheritance
 	}
 	if spec.name == "clone" {
 		cmd.Long = spec.description + inheritance
@@ -192,6 +194,11 @@ func newLeaf(spec commandSpec, name string, io streams, afterSeparator bool) *co
 			}
 		}
 		if spec.createsSandbox() {
+			if spec.group == "sandbox" && spec.name == "create" {
+				if err := o.workspace.validate(cmd, args); err != nil {
+					return err
+				}
+			}
 			if spec.name == "ensure" {
 				o.name = args[0]
 				if strings.TrimSpace(o.image) == "" {
@@ -242,7 +249,9 @@ func leafExample(spec commandSpec, name string) string {
 		if spec.group == "snapshot" {
 			return "  opensbx " + path + " TARGET --name base"
 		}
-		return "  opensbx " + path + " node:22 --port 3000 --ttl 15m --memory 1GiB --cpus 2\n  opensbx " + path + " --snapshot base --port 3000"
+		return "  opensbx " + path + " node:22 --port 3000 --ttl 15m --memory 1GiB --cpus 2" +
+			"\n  opensbx " + path + " node:22 --copy . --dry-run" +
+			"\n  opensbx " + path + " --snapshot base --port 3000"
 	case "clone":
 		return "  opensbx " + path + " TARGET --ttl 15m --memory 1GiB"
 	case "ensure":

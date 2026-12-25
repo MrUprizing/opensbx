@@ -49,6 +49,6 @@ func capabilityResponse(caps sandbox.Capabilities, minimum string) models.Capabi
 			NoNewPrivileges:     caps.Security.NoNewPrivileges, PIDs: caps.Security.PIDs,
 			Storage: caps.Security.Storage, BoundedTmp: caps.Security.BoundedTmp,
 		},
-		Availability: models.CapabilityAvailability{Pause: caps.Pause, FractionalCPU: caps.FractionalCPU, Snapshots: caps.Snapshots},
+		Availability: models.CapabilityAvailability{Pause: caps.Pause, FractionalCPU: caps.FractionalCPU, Snapshots: caps.Snapshots, Workspace: caps.Workspace && minimum != "restricted"},
 	}
 }

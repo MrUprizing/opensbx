@@ -123,6 +123,78 @@ Value-taking flags must have a value before the separator; a missing value is
 rejected before any HTTP request. Use `--option=--` for a literal separator value
 (for example, `--cwd=--`), or an explicitly quoted empty value when appropriate.
 
+### Project workspaces
+
+Use `create IMAGE` or `sandbox create IMAGE` to populate a new guest directory
+before receiving the sandbox ID. Preview a local project without a running
+daemon, credentials or an image pull:
+
+```sh
+opensbx create node:24 --copy . --dry-run
+```
+
+Review the selected paths, file and directory counts, total file bytes and
+exclusion count. A skipped subtree counts once. `--json` returns the same
+report. A subsequent create reads the directory again. With the daemon running
+and the image already pulled:
+
+```sh
+id=$(opensbx create node:24 --copy . --network none --quiet)
+opensbx exec "$id" --cwd /workspace -- ls -la
+opensbx rm "$id"
+
+opensbx create node:24 --git https://github.com/octocat/Hello-World.git --ref master --json
+opensbx sandbox create node:24 --tarball "$ARCHIVE_URL" --sha256 "$SHA256" --destination /src
+```
+
+Choose one source:
+
+- `--copy DIR` copies the **contents** of the directory, including untracked
+  files. It reads `.gitignore` in that directory and its descendants. Patterns
+  support `*`, `?`, character ranges, `**`, directory rules, leading `/` and
+  `!` exceptions. Excluded directories are skipped. Global Git configuration,
+  parent ignore files and the Git index are unused.
+- `--git URL` accepts a public `https://github.com/OWNER/REPO` URL with an
+  optional `.git` suffix. `--ref` takes a branch, tag or full 40-digit commit
+  ID. The default is `HEAD`. The CLI resolves symbolic references through
+  GitHub's unauthenticated API and downloads the source archive at that commit,
+  stripping its wrapper directory. GitHub rate limits and export rules apply.
+  The result includes `commit` in text and JSON; `--quiet` prints only the ID.
+  There is no checkout, submodule fetch or separate Git LFS download.
+- `--tarball URL` accepts a public HTTPS tar or tar.gz and preserves its
+  directory structure. Supply the trusted SHA-256 of the **downloaded bytes**
+  as 64 hex digits with `--sha256`. A digest mismatch stops before upload.
+  Remote sources have a two-minute budget and a 256 MiB download limit.
+
+All three sources skip [protected names](security.md#project-imports).
+Remote archives use their exported contents without applying `.gitignore`.
+The transfer accepts directories and regular files only, up to 10,000 entries,
+64 path components, 4,096 bytes per path and 1 GiB including tar overhead.
+Allow temporary disk space on the host and in the guest. The image needs the
+[directory transfer utilities](#binary-files-and-directories).
+
+`--destination` defaults to `/workspace`. Use a clean absolute path below `/`
+that does not already exist. The directory does not change the image's default
+working directory. Run setup explicitly with `exec --cwd` after creation.
+Workspaces require a writable root and cannot publish ports. They are unavailable
+with `restricted`, `--template`, snapshots, `run` or `sandbox ensure`.
+Preparation uses a fresh guest and consumes its original TTL. A failed or
+cancelled preparation rolls back; the name stays reserved until cleanup finishes.
+
+**REST:** Check `GET /v1/capabilities` for `availability.workspace`. Send an
+authenticated `POST /v1/sandboxes/workspace` as `multipart/form-data`, with
+exactly these parts in order:
+
+1. `config`: a JSON create request (up to 1 MiB), optionally including
+   `destination` and `commit`. The latter is echoed as client metadata.
+2. `workspace`: an uncompressed `application/x-tar` of the directory contents.
+   Use clean relative names and omit protected entries. The server rejects
+   unsafe entries and accepts neither host paths nor remote source URLs.
+
+The request shares the binary upload staging limit, 30-second idle read
+timeout and 30-minute operation limit. Success returns HTTP 201 with the
+standard creation result. For small uploads see [MCP](mcp.md#prepare-and-reuse-a-sandbox).
+
 ### Names, tags and ensure
 
 With the daemon running and the image already pulled:

@@ -52,6 +52,13 @@ type CreateSandboxRequest struct {
 	Tags map[string]string `json:"tags,omitempty"`                   // Up to 32 key/value pairs.
 }
 
+// CreateWorkspaceRequest is the JSON config part of a workspace upload.
+type CreateWorkspaceRequest struct {
+	CreateSandboxRequest
+	Destination string `json:"destination,omitempty" example:"/workspace"`
+	Commit      string `json:"commit,omitempty"` // Client-resolved revision, for display only.
+}
+
 // EnsureSandboxRequest requires both a name and an image.
 type EnsureSandboxRequest struct {
 	SandboxOptions
@@ -68,6 +75,7 @@ type SandboxTags struct {
 // CreateSandboxResponse is shared by create, ensure, clone and restore.
 type CreateSandboxResponse struct {
 	Action         string `json:"action" enums:"created,reused,started"`
+	Commit         string `json:"commit,omitempty"`
 	CreatedSandbox `json:"sandbox"`
 }
 

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	moby "github.com/moby/moby/client"
+	"opensbx/internal/runtimeio"
 	"opensbx/internal/sandbox"
 )
 
@@ -22,7 +23,7 @@ func (c *Client) attachSession(ctx context.Context, id string, opts moby.ExecCre
 	}
 	defer unlock()
 	repo := c.repo.WithContext(ctx)
-	if err := repo.RequireIdle("docker", id); err != nil {
+	if err := runtimeio.RequireSession(ctx, c.repo, "docker", id, &c.createAttempts); err != nil {
 		return "", empty, err
 	}
 	row, err := repo.FindByNativeID(id)

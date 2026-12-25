@@ -86,7 +86,7 @@ func (c *Client) Ping(ctx context.Context) error {
 
 func (c *Client) Capabilities(ctx context.Context) (sandbox.Capabilities, error) {
 	return sandbox.Capabilities{Runtime: kind, Version: probe.Version, Platform: sandbox.Platform{OS: "linux", Architecture: runtime.GOARCH},
-		Pause: true, Snapshots: true, Security: sandbox.SecurityCapabilities{NetworkNone: true, ReadOnly: true, BoundedTmp: true, DropAllCapabilities: true, NoNewPrivileges: true, PIDs: true}}, ctx.Err()
+		Pause: true, Snapshots: true, Workspace: true, Security: sandbox.SecurityCapabilities{NetworkNone: true, ReadOnly: true, BoundedTmp: true, DropAllCapabilities: true, NoNewPrivileges: true, PIDs: true}}, ctx.Err()
 }
 
 func (c *Client) Materialize(ctx context.Context, image sandbox.Image) (string, error) {
@@ -174,7 +174,7 @@ func (c *Client) guestSocket(ctx context.Context, id string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if err = c.repo.RequireIdle(kind, id); err != nil {
+	if err = runtimeio.RequireSession(ctx, c.repo, kind, id, &c.attempts); err != nil {
 		return "", err
 	}
 	if _, err = c.load(row); err != nil {

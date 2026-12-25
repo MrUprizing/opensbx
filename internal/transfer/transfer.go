@@ -197,6 +197,9 @@ func checkTarEnd(r *countedReader, markerStart int64) error {
 		if err == io.EOF {
 			break
 		}
+		if errors.Is(err, io.ErrUnexpectedEOF) {
+			return invalid("truncated archive stream")
+		}
 		if err != nil {
 			return err
 		}
@@ -247,15 +250,20 @@ func (w *boundedWriter) Write(p []byte) (int, error) {
 // NormalizeTar validates and repacks a complete tar archive containing only
 // regular files and directories. Output contains no unsafe metadata or links.
 func NormalizeTar(src io.Reader, dst io.Writer) error {
-	return normalizeTar(src, dst, nil)
+	return normalizeTar(src, dst, nil, nil)
+}
+
+// NormalizeUpload checks source-specific exclusions before staging each entry.
+func NormalizeUpload(src io.Reader, dst io.Writer, excluded func(string) bool) error {
+	return normalizeTar(src, dst, nil, excluded)
 }
 
 // NormalizeDownload validates a single guest tree before returning it via MCP.
 func NormalizeDownload(src io.Reader, dst io.Writer, guest string) error {
-	return normalizeTar(src, dst, &downloadRoot{expected: path.Base(guest)})
+	return normalizeTar(src, dst, &downloadRoot{expected: path.Base(guest)}, nil)
 }
 
-func normalizeTar(src io.Reader, dst io.Writer, download *downloadRoot) error {
+func normalizeTar(src io.Reader, dst io.Writer, download *downloadRoot, excluded func(string) bool) error {
 	input := &countedReader{r: src}
 	tr := tar.NewReader(input)
 	tw := tar.NewWriter(&boundedWriter{w: dst})
@@ -278,6 +286,9 @@ func normalizeTar(src io.Reader, dst io.Writer, download *downloadRoot) error {
 		name, mode, err := policy.accept(h)
 		if err != nil {
 			return err
+		}
+		if excluded != nil && excluded(name) {
+			return invalid("protected entry")
 		}
 		if err := tw.WriteHeader(normalizedHeader(h, name, mode)); err != nil {
 			return err
@@ -431,6 +442,97 @@ func publishEntry(source, destination string) error {
 	return os.Link(source, destination)
 }
 
+// TarWriter applies the same path, metadata and size policy to selected local
+// entries as CreateTarContents. The caller supplies already opened file data.
+type TarWriter struct {
+	out    *boundedWriter
+	tw     *tar.Writer
+	policy entryPolicy
+	dryRun bool
+}
+
+// NewTarWriter accepts a nil destination to validate and measure the archive
+// without reading file bodies.
+func NewTarWriter(dst io.Writer) *TarWriter {
+	w := &TarWriter{dryRun: dst == nil}
+	if w.dryRun {
+		dst = io.Discard
+	}
+	w.out = &boundedWriter{w: dst}
+	w.tw = tar.NewWriter(w.out)
+	w.policy.seen = make(map[string]entryKind)
+	return w
+}
+
+func (w *TarWriter) header(name string, info os.FileInfo) error {
+	h := &tar.Header{Name: name, Mode: int64(info.Mode().Perm()), ModTime: info.ModTime()}
+	switch {
+	case info.IsDir():
+		h.Typeflag = tar.TypeDir
+	case info.Mode().IsRegular():
+		h.Typeflag, h.Size = tar.TypeReg, info.Size()
+	default:
+		return invalid("links and special files are not allowed")
+	}
+	clean, mode, err := w.policy.accept(h)
+	if err != nil {
+		return err
+	}
+	if err := w.tw.WriteHeader(normalizedHeader(h, clean, mode)); err != nil {
+		return err
+	}
+	// Reserve the body, padding and two end blocks before reading a large file.
+	body := roundBlock(h.Size)
+	if w.out.n+body+2*blockSize > MaxTransferBytes {
+		return invalid("actual output exceeds size limit")
+	}
+	if w.dryRun && h.Size != 0 {
+		// Keep the exact header cost (including PAX) and skip the body.
+		w.out.n += body
+		w.tw = tar.NewWriter(w.out)
+	}
+	return nil
+}
+
+// Add writes one directory or regular file. src is unused for directories and
+// dry runs. On error the caller must discard the archive.
+func (w *TarWriter) Add(name string, info os.FileInfo, src io.Reader) error {
+	if err := w.header(name, info); err != nil || info.IsDir() || w.dryRun {
+		return err
+	}
+	if src == nil && info.Size() != 0 {
+		return invalid("missing file content")
+	}
+	_, err := io.CopyN(w.tw, src, info.Size())
+	return err
+}
+
+func (w *TarWriter) Close() error { return w.tw.Close() }
+
+// OpenTarSource pins a single regular file for selective archiving. Check the
+// handle, not just its name: a link can replace a file after directory lookup.
+func OpenTarSource(dir *os.Root, name string, expected os.FileInfo) (*os.File, error) {
+	if !expected.Mode().IsRegular() {
+		return nil, invalid("links and special files are not allowed")
+	}
+	f, err := dir.OpenFile(name, tarReadFlags, 0)
+	if err != nil {
+		return nil, err
+	}
+	info, err := f.Stat()
+	if err == nil && (!info.Mode().IsRegular() || !os.SameFile(info, expected) || info.Size() != expected.Size()) {
+		err = invalid("source changed during selection")
+	}
+	if err == nil {
+		err = checkTarLinks(f, expected, info)
+	}
+	if err != nil {
+		f.Close()
+		return nil, err
+	}
+	return f, nil
+}
+
 // CreateTarContents writes a bounded archive of a regular file or a directory's
 // contents. It rejects symlinks and special files, including a symlink root.
 func CreateTarContents(srcPath string, dst io.Writer) error {
@@ -441,36 +543,19 @@ func CreateTarContents(srcPath string, dst io.Writer) error {
 	if !rootInfo.Mode().IsRegular() && !rootInfo.IsDir() {
 		return fmt.Errorf("unsupported source %q", srcPath)
 	}
-	out := &boundedWriter{w: dst}
-	tw := tar.NewWriter(out)
-	policy := entryPolicy{seen: make(map[string]entryKind)}
+	w := NewTarWriter(dst)
 	add := func(file, name string, info os.FileInfo) error {
 		if info.Mode()&os.ModeSymlink != 0 || (!info.Mode().IsRegular() && !info.IsDir()) {
 			return fmt.Errorf("unsupported source entry %q", file)
 		}
-		kind := byte(tar.TypeReg)
-		size := info.Size()
-		if info.IsDir() {
-			kind, size = tar.TypeDir, 0
-			name = strings.TrimSuffix(name, "/")
-		}
-		h := &tar.Header{Name: name, Typeflag: kind, Size: size, Mode: int64(info.Mode().Perm()), ModTime: info.ModTime()}
-		clean, mode, err := policy.accept(h)
-		if err != nil {
+		if err := w.header(name, info); err != nil || info.IsDir() {
 			return err
-		}
-		h = normalizedHeader(h, clean, mode)
-		if err := tw.WriteHeader(h); err != nil {
-			return err
-		}
-		if kind == tar.TypeDir {
-			return nil
 		}
 		f, err := os.Open(file)
 		if err != nil {
 			return err
 		}
-		_, copyErr := io.CopyN(tw, f, size)
+		_, copyErr := io.CopyN(w.tw, f, info.Size())
 		closeErr := f.Close()
 		if copyErr != nil {
 			return copyErr
@@ -518,5 +603,5 @@ func CreateTarContents(srcPath string, dst io.Writer) error {
 	if err != nil {
 		return err
 	}
-	return tw.Close()
+	return w.Close()
 }

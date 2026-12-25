@@ -16,7 +16,7 @@ func (c *Client) AdoptCreation(ctx context.Context, row database.Sandbox) error 
 		return err
 	}
 	defer unlock()
-	err = c.repo.UpdateProvenance(row, true)
+	err = c.repo.WithContext(ctx).UpdateProvenance(row, true)
 	if err == nil {
 		c.createAttempts.Delete(row.NativeID)
 	}

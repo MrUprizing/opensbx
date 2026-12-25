@@ -29,7 +29,7 @@ func (c *Client) Session(ctx context.Context, id string, req sandbox.ProcessRequ
 	}
 	release := sync.OnceFunc(unlock)
 	defer release()
-	if err := c.repo.WithContext(open).RequireIdle("container", id); err != nil {
+	if err := runtimeio.RequireSession(open, c.repo, "container", id, &c.createAttempts); err != nil {
 		return 0, err
 	}
 	info, err := c.runningInfo(open, id)

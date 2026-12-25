@@ -23,14 +23,7 @@ func New(engine Engine, cache NativeCache, repo *database.Repository) *Adapter {
 	return &Adapter{engine: engine, cache: cache, repo: repo.PublicView()}
 }
 func (a *Adapter) native(id sandbox.SandboxID) (*database.Sandbox, error) {
-	row, err := a.repo.FindByID(string(id))
-	if err != nil {
-		return nil, err
-	}
-	if row == nil || row.Warm {
-		return nil, sandbox.ErrNotFound
-	}
-	return row, nil
+	return a.repo.PublishedOwner(string(id))
 }
 func (a *Adapter) Ping(ctx context.Context) error { return a.engine.Ping(ctx) }
 func (a *Adapter) Capabilities(ctx context.Context) (sandbox.Capabilities, error) {

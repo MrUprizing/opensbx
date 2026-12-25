@@ -29,9 +29,10 @@ const OperationTimeout = 5 * time.Minute
 const StreamHeaderTimeout = 10 * time.Second
 
 type Client struct {
-	addr, token string
-	http        *http.Client
-	streamHTTP  *http.Client
+	addr, token   string
+	http          *http.Client
+	streamHTTP    *http.Client
+	workspaceHTTP *http.Client
 }
 
 func New(addr, token string) (*Client, error) {
@@ -97,13 +98,22 @@ func NewLocal(addr, token, dataDir string) (*Client, error) {
 	}
 	streamTransport := transport.Clone()
 	streamTransport.ResponseHeaderTimeout = StreamHeaderTimeout
+	workspaceTransport := transport.Clone()
+	workspaceTransport.ResponseHeaderTimeout = workspaceTimeout
 	newHTTP := func(t *http.Transport) *http.Client {
 		return &http.Client{Transport: t, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	}
-	return &Client{addr: addr, token: token, http: newHTTP(transport), streamHTTP: newHTTP(streamTransport)}, nil
+	return &Client{
+		addr: addr, token: token, http: newHTTP(transport),
+		streamHTTP: newHTTP(streamTransport), workspaceHTTP: newHTTP(workspaceTransport),
+	}, nil
 }
 
-func (c *Client) Close() { c.http.CloseIdleConnections(); c.streamHTTP.CloseIdleConnections() }
+func (c *Client) Close() {
+	c.http.CloseIdleConnections()
+	c.streamHTTP.CloseIdleConnections()
+	c.workspaceHTTP.CloseIdleConnections()
+}
 
 type requestError struct {
 	cause   error
@@ -145,24 +155,36 @@ func Path(parts ...string) string {
 	return "/v1/" + strings.Join(parts, "/")
 }
 
+func marshalRequest(body any) ([]byte, error) {
+	b, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	if len(b) > models.MaxRequestBytes {
+		return nil, errors.New("encoded management request exceeds 1 MiB")
+	}
+	return b, nil
+}
+
 func (c *Client) open(ctx context.Context, transport *http.Client, method, path string, body any) (*http.Response, error) {
 	var data io.Reader
 	if body != nil {
-		b, err := json.Marshal(body)
+		b, err := marshalRequest(body)
 		if err != nil {
 			return nil, err
 		}
-		if len(b) > models.MaxRequestBytes {
-			return nil, errors.New("encoded management request exceeds 1 MiB")
-		}
 		data = bytes.NewReader(b)
 	}
+	return c.openBody(ctx, transport, method, path, "application/json", data)
+}
+
+func (c *Client) openBody(ctx context.Context, transport *http.Client, method, path, mediaType string, data io.Reader) (*http.Response, error) {
 	req, err := http.NewRequestWithContext(ctx, method, "http://"+c.addr+path, data)
 	if err != nil {
 		return nil, err
 	}
-	if body != nil {
-		req.Header.Set("Content-Type", "application/json")
+	if data != nil {
+		req.Header.Set("Content-Type", mediaType)
 	}
 	if c.token != "" {
 		req.Header.Set("Authorization", "Bearer "+c.token)
@@ -196,13 +218,17 @@ func (c *Client) open(ctx context.Context, transport *http.Client, method, path 
 }
 
 // Request bounds ordinary operations, but not long-running observation streams.
-func (c *Client) Request(ctx context.Context, method, path string, body, result any) (err error) {
+func (c *Client) Request(ctx context.Context, method, path string, body, result any) error {
 	ctx, cancel := context.WithTimeout(ctx, OperationTimeout)
 	defer cancel()
 	res, err := c.open(ctx, c.http, method, path, body)
 	if err != nil {
 		return err
 	}
+	return c.readResponse(res, method, result)
+}
+
+func (c *Client) readResponse(res *http.Response, method string, result any) (err error) {
 	defer res.Body.Close()
 	defer func() {
 		if err != nil && mutation(method) {

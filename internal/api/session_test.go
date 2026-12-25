@@ -182,12 +182,14 @@ func TestTransferRequiresCompleteArchiveAndSharedCapacity(t *testing.T) {
 
 func TestTransfersRequireAuthenticationBeforeReadingBody(t *testing.T) {
 	_, _, addr := directServer(t, directApp{})
-	req, err := http.NewRequestWithContext(t.Context(), "PUT", "http://"+addr+"/v1/sandboxes/x/files/transfer?path=/tmp/a", nil)
-	require.NoError(t, err)
-	res, err := http.DefaultClient.Do(req)
-	require.NoError(t, err)
-	defer res.Body.Close()
-	require.Equal(t, 401, res.StatusCode)
+	for method, path := range map[string]string{"PUT": "x/files/transfer?path=/tmp/a", "POST": "workspace"} {
+		req, err := http.NewRequestWithContext(t.Context(), method, "http://"+addr+"/v1/sandboxes/"+path, nil)
+		require.NoError(t, err)
+		res, err := http.DefaultClient.Do(req)
+		require.NoError(t, err)
+		res.Body.Close()
+		require.Equal(t, 401, res.StatusCode)
+	}
 }
 
 func TestMCPTransferLimitAppliesToStreamingCopies(t *testing.T) {

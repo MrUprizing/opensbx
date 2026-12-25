@@ -89,6 +89,16 @@ func (r *Repository) FindByAttempt(runtime, token string) (*Sandbox, error) {
 // It must run before native effects; a pending intent is not a license to act
 // on an unrelated row that happens to reuse a public identity.
 func (r *Repository) ValidateOperation(op Operation) error {
+	return r.validateOperation(op, false)
+}
+
+// ValidatePreparation requires a committed owner. Recovery also operates on
+// create intents from before the native resource was bound or recorded.
+func (r *Repository) ValidatePreparation(op Operation) error {
+	return r.validateOperation(op, true)
+}
+
+func (r *Repository) validateOperation(op Operation, preparing bool) error {
 	var stored Operation
 	if err := r.db.First(&stored, "id = ?", op.ID).Error; err != nil {
 		return err
@@ -100,6 +110,11 @@ func (r *Repository) ValidateOperation(op Operation) error {
 	row, err := r.PublicView().FindByID(op.PublicID)
 	if err != nil {
 		return err
+	}
+	if preparing && (op.Kind != "create" || row == nil || row.unavailable() ||
+		row.Name != op.PublicName || op.Deadline == nil || stored.Deadline == nil || row.ExpiresAt == nil ||
+		!row.ExpiresAt.Equal(*op.Deadline) || !stored.Deadline.Equal(*op.Deadline)) {
+		return sandbox.ErrConflict
 	}
 	if row == nil {
 		if op.Kind == "create" {
@@ -168,10 +183,26 @@ func (r *Repository) BeginOperation(runtime, native, kind string, deadline *time
 				return fmt.Errorf("operation %s ownership changed", pending.ID)
 			}
 			if kind == "delete" && pending.Kind == "create" {
+				// Keep the unadopted owner private throughout compensation,
+				// including a daemon restart after the intent becomes delete.
+				marked := tx.Model(&Sandbox{}).Where("id = ?", row.ID).Update("recovery_error", "creation rolled back")
+				if marked.Error != nil {
+					return marked.Error
+				}
+				if marked.RowsAffected != 1 {
+					return fmt.Errorf("cannot mark sandbox %s for creation rollback", row.ID)
+				}
 				op = *pending
 				op.Kind = "delete"
 				op.NativeID = native
-				return tx.Model(&Operation{}).Where("id = ?", op.ID).Updates(map[string]any{"kind": op.Kind, "native_id": native}).Error
+				converted := tx.Model(&Operation{}).Where("id = ?", op.ID).Updates(map[string]any{"kind": op.Kind, "native_id": native})
+				if converted.Error != nil {
+					return converted.Error
+				}
+				if converted.RowsAffected != 1 {
+					return fmt.Errorf("cannot convert creation intent %s to delete", op.ID)
+				}
+				return nil
 			}
 			if pending.Kind == kind && (kind == "delete" || kind == "stop") {
 				op = *pending

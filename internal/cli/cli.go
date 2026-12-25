@@ -170,6 +170,12 @@ func runOperation(ctx context.Context, spec commandSpec, pos, program []string, 
 			}
 		}
 	}
+	if o.workspace.dryRun {
+		if o.quiet {
+			return errors.New("--dry-run does not create a sandbox ID for --quiet")
+		}
+		return o.workspace.preview(ctx, out, o.json)
+	}
 	c, err := client.NewLocal(o.addr, os.Getenv("API_KEY"), o.dataDir)
 	if err != nil {
 		return err
@@ -219,7 +225,12 @@ func runOperation(ctx context.Context, spec commandSpec, pos, program []string, 
 		case "ensure":
 			value, err = c.EnsureSandbox(ctx, models.EnsureSandboxRequest{SandboxOptions: req, Name: o.name, Tags: tags, Start: o.start})
 		default:
-			value, err = c.CreateSandbox(ctx, models.CreateSandboxRequest{SandboxOptions: req, Name: o.name, Tags: tags})
+			create := models.CreateSandboxRequest{SandboxOptions: req, Name: o.name, Tags: tags}
+			if o.workspace.enabled() {
+				value, err = o.workspace.create(ctx, c, create)
+			} else {
+				value, err = c.CreateSandbox(ctx, create)
+			}
 		}
 		if err != nil {
 			return err

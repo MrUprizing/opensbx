@@ -1,7 +1,9 @@
 package api
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"strings"
 
 	"opensbx/models"
@@ -48,6 +50,11 @@ func addMCPSandboxTools(server *mcp.Server, d *facade) {
 		sandboxOptions
 		Name string `json:"name,omitempty" jsonschema:"Optional unique lowercase DNS label outside the sbx- namespace"`
 	}
+	type workspaceArgs struct {
+		sandboxCreateArgs
+		Destination string `json:"destination,omitempty" jsonschema:"New absolute guest directory; defaults to /workspace"`
+		Archive     string `json:"archive" jsonschema:"Base64 tar of project contents, up to 4 MiB decoded and subject to the HTTP request limit"`
+	}
 	type sandboxEnsureArgs struct {
 		sandboxOptions
 		Name  string `json:"name" jsonschema:"Unique lowercase DNS label outside the sbx- namespace"`
@@ -79,6 +86,27 @@ func addMCPSandboxTools(server *mcp.Server, d *facade) {
 				return mcpCreated{}, err
 			}
 			return mcpCreation(d.Create(ctx, models.CreateSandboxRequest{SandboxOptions: opts, Name: args.Name, Tags: args.Tags}))
+		})
+
+	addMCPTool(server, "sandbox_create_with_workspace", "Create a sandbox with a project tar before publishing it. Requires writable root and no ports.", mcpAdd,
+		func(ctx context.Context, args workspaceArgs) (mcpCreated, error) {
+			opts, err := args.request()
+			if err != nil {
+				return mcpCreated{}, err
+			}
+			if len(args.Archive) > base64.StdEncoding.EncodedLen(maxMCPTransferBytes) {
+				return mcpCreated{}, mcpInvalid("MCP transfer exceeds 4 MiB")
+			}
+			payload, err := base64.StdEncoding.DecodeString(args.Archive)
+			if err != nil || len(payload) > maxMCPTransferBytes {
+				return mcpCreated{}, mcpInvalid("archive must encode at most 4 MiB")
+			}
+			ctx, cancel := context.WithTimeout(ctx, transferTimeout)
+			defer cancel()
+			return mcpCreation(d.createWorkspace(ctx, models.CreateWorkspaceRequest{
+				CreateSandboxRequest: models.CreateSandboxRequest{SandboxOptions: opts, Name: args.Name, Tags: args.Tags},
+				Destination:          args.Destination,
+			}, bytes.NewReader(payload), nil))
 		})
 
 	addMCPTool(server, "sandbox_ensure", "Create a named sandbox or reuse one with matching image and isolation. Creation options such as tags apply only on creation. Set start to start a stopped match.", mcpChange,

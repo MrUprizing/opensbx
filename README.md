@@ -51,6 +51,9 @@ automatically. Use `opensbx doctor` to check local prerequisites and server acce
 For a [named sandbox](docs/usage.md#names-tags-and-ensure), run
 `opensbx sandbox ensure frontend --image node:22-alpine --tag project=demo`.
 Repeat the command to reuse the same ID. Add `--start` to start a stopped sandbox.
+Preview a [project workspace](docs/usage.md#project-workspaces) offline with
+`opensbx create node:22-alpine --copy . --dry-run`. Remove `--dry-run` to
+create the sandbox with the selected files in `/workspace`.
 For a one-off command, `opensbx run node:22 -- node --version` removes its sandbox
 after execution. Use `opensbx run -it node:22 -- sh` for an interactive shell.
 See [templates and one-off runs](docs/usage.md#templates-and-one-off-runs) and

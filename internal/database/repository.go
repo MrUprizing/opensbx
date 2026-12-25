@@ -2,7 +2,6 @@ package database
 
 import (
 	"context"
-	"slices"
 
 	"gorm.io/gorm"
 	"opensbx/internal/sandbox"
@@ -99,6 +98,22 @@ func (r *Repository) FindByID(id string) (*Sandbox, error) {
 
 type inventoryKey struct{ db *gorm.DB }
 
+// Public queries share one visibility predicate. A rollback can change a
+// create intent to delete before removing its unadopted owner.
+func published(tx *gorm.DB) *gorm.DB {
+	return tx.Where("warm = ? AND recovery_error = ?", false, "").
+		Where("NOT EXISTS (SELECT 1 FROM operations WHERE public_id = sandboxes.id AND kind = 'create')")
+}
+
+func (r *Repository) PublishedOwner(id string) (*Sandbox, error) {
+	var row Sandbox
+	err := published(r.db).First(&row, "id = ?", id).Error
+	if err == gorm.ErrRecordNotFound {
+		return nil, sandbox.ErrNotFound
+	}
+	return &row, err
+}
+
 // ListInventory pins public ownership for one List call, including native
 // enrichment. Never use this read-only snapshot for authorization or mutations.
 // No transaction is held while the runtime performs IO.
@@ -107,11 +122,10 @@ func (r *Repository) ListInventory(ctx context.Context) (context.Context, []Sand
 	if rows, ok := ctx.Value(key).([]Sandbox); ok {
 		return ctx, rows, nil
 	}
-	rows, err := r.PublicView().WithContext(ctx).FindAll()
-	if err != nil {
+	var rows []Sandbox
+	if err := published(r.db.WithContext(ctx)).Find(&rows).Error; err != nil {
 		return ctx, nil, err
 	}
-	rows = slices.DeleteFunc(rows, func(row Sandbox) bool { return row.Warm })
 	return context.WithValue(ctx, key, rows), rows, nil
 }
 

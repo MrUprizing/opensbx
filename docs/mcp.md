@@ -59,6 +59,17 @@ requested text contains invalid UTF-8. Use `file_pull` for binary files.
 
 ## Prepare and reuse a sandbox
 
+Check `system_capabilities` for `availability.workspace`. To populate a new
+sandbox before publication, use `sandbox_create_with_workspace` with an
+`image`, an `archive` containing the base64-encoded tar of the directory
+contents, and optionally `destination` (default `/workspace`), `name`,
+`tags`, `env`, `security`, `resources` and `timeout`. The root must be writable
+and ports must be omitted. The decoded tar limit is 4 MiB; the entire HTTP
+request including base64 must fit in 1 MiB. Use the [CLI or streaming REST
+endpoint](usage.md#project-workspaces) for larger projects. Filter files
+before uploading: the daemon cannot read local paths or apply `.gitignore`.
+Run commands separately with `command_run` and `cwd` set to the destination.
+
 Use `sandbox_ensure` with `{"name":"frontend","image":"node:24","tags":{"project":"app"}}`
 to create a persistent sandbox or return a compatible owner. Add `start: true`
 to start a stopped sandbox. Supply the same effective security settings on
