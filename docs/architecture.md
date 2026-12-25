@@ -242,8 +242,9 @@ History never restores manual target counts or extends a sandbox's lifetime.
 
 All adapters use `runtimeio.Lifecycle`. A mutation takes shared admission and
 then a cancelable lock for its native ID. The key stays registered until its
-last owner or waiter leaves. Commands hold it through registration, not guest
-execution or log streaming. An accepted creation holds admission before the
+last owner or waiter leaves. Commands and file operations check for pending
+work and hold the lock through registration, releasing it before waiting for
+guest completion or streaming output. An accepted creation holds admission before the
 native ID is known and binds the key before publishing ownership.
 Private image references have their own keyed locks.
 
@@ -254,8 +255,9 @@ until provenance adoption or confirmed cleanup. Docker's recovery name and
 ownership token remain independent of the public name. A unique index protects
 committed owner names. A warm claim publishes the requested name and tags in the
 same transaction as the new deadline. Tags belong to the public ID and are
-removed with ownership. Name reuse checks the current owner again after native
-inspection; the proxy also rechecks ownership after resolving the host port.
+removed with ownership. Each committed start, restart or stop advances the
+owner's lifecycle generation in the same transaction as the deadline and ports.
+Name reuse checks ownership and generation again after native inspection.
 
 Startup recovery and shutdown take exclusive admission. A background attempt
 uses its sandbox key, except for lost create responses that require exclusive
@@ -270,6 +272,13 @@ adapter and runtime; a concurrent removal can appear in that list and disappear
 on the next one. Mutations and routing always use live ownership checks.
 
 ## Startup recovery and expiration
+
+Execution schema version 1 requires non-null intent names and native IDs.
+An empty native ID is valid while a Docker create response is unknown.
+On reopen, the daemon compares table, index and trigger definitions with a
+fresh in-memory schema. It rejects incompatible stores without migrating them.
+After recovery, both minimum profiles validate each persisted policy against
+creation rules and the runtime's supported controls before serving requests.
 
 The server explicitly calls the selected client's `Recover(ctx)` after acquiring
 process/database locks and validating the runtime and image store, before opening
@@ -310,8 +319,9 @@ replays another backend's intents or discovers new ownership from an inventory.
 `Service.Route` admits a route only while ownership still matches the selected
 runtime, no lifecycle intent is pending, any active deadline is still in the
 future, and the live native routing snapshot reports running.
-Ownership, pending work and expiration are checked before native resolution and
-again after its singleflight result; DB lookup failures deny admission. This
+Only requests for the same owner and lifecycle generation share an in-flight
+native lookup. Ownership, generation, pending work and expiration are checked
+before resolution and again after its result; DB lookup failures deny admission. This
 also blocks unconfirmed start/restart and unknown intent kinds, not only deletes.
 Management inspection and recovery remain usable, as do unrelated healthy routes.
 

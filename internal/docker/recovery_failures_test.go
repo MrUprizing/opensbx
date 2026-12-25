@@ -114,7 +114,7 @@ func TestRecoveryRetainsUnconfirmedRestart(t *testing.T) {
 }
 
 func TestLostCreateResponseResolvesNameBeforeDeleting(t *testing.T) {
-	for _, scenario := range []string{"no owner", "late owner", "foreign owner", "conflicting public ID", "attempt lookup fails", "native lookup fails"} {
+	for _, scenario := range []string{"no owner", "late owner", "foreign owner", "conflicting public ID", "attempt lookup fails", "native lookup fails", "missing ID", "bind owner fails", "bind discovery fails"} {
 		t.Run(scenario, func(t *testing.T) {
 			c, f := newDockerFixture(t)
 			op := database.Operation{ID: "docker:attempt", Token: "attempt", PublicID: "public", NativeName: "demo-attempt", RuntimeKind: "docker", Kind: "create"}
@@ -131,12 +131,22 @@ func TestLostCreateResponseResolvesNameBeforeDeleting(t *testing.T) {
 			}
 			require.NoError(t, c.repo.BeginCreate(op))
 			switch scenario {
+			case "bind owner fails", "bind discovery fails":
+				if scenario == "bind owner fails" {
+					require.NoError(t, c.repo.CreateOwnership(row))
+				}
+				require.NoError(t, f.db.Exec(`CREATE TRIGGER fail_bind BEFORE UPDATE ON operations
+					BEGIN SELECT RAISE(ABORT, 'cannot bind'); END`).Error)
 			case "attempt lookup fails":
 				f.failSandboxQuery(2)
 			case "native lookup fails":
 				f.failSandboxQuery(3)
 			}
 			f.handlers["GET /containers/demo-attempt/json"] = func(w http.ResponseWriter, r *http.Request) {
+				if scenario == "missing ID" {
+					dockerJSON(`{"Config":{"Labels":{"io.opensbx.attempt":"attempt"}},"State":{"Running":true}}`)(w, r)
+					return
+				}
 				if scenario == "late owner" {
 					assert.NoError(t, c.repo.CreateOwnership(row))
 				}
@@ -152,6 +162,10 @@ func TestLostCreateResponseResolvesNameBeforeDeleting(t *testing.T) {
 				require.Nil(t, owner)
 			case "attempt lookup fails", "native lookup fails":
 				require.ErrorIs(t, err, errFixtureQuery)
+			case "missing ID":
+				require.ErrorContains(t, err, "identity is missing")
+			case "bind owner fails", "bind discovery fails":
+				require.ErrorContains(t, err, "cannot bind")
 			default:
 				require.ErrorContains(t, err, "owner does not match attempt")
 			}

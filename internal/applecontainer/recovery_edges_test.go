@@ -19,7 +19,8 @@ func TestStartupAndLiveRecoveryRejectInvalidIntentsBeforeInventory(t *testing.T)
 		kind, native, token, message string
 	}{
 		{"stop", "invalid", fixtureID, "invalid recovery runtime or native identity"},
-		{"create", fixtureID, "foreign", "creation intent lacks exact ownership token"},
+		{"create", fixtureID, "foreign", "recovery intent lacks exact ownership token"},
+		{"delete", fixtureID, "foreign", "recovery intent lacks exact ownership token"},
 		{"start", fixtureID, fixtureID, "start/restart intent lacks an absolute deadline"},
 		{"restart", fixtureID, fixtureID, "start/restart intent lacks an absolute deadline"},
 		{"unknown", fixtureID, fixtureID, `unknown pending operation "unknown"`},
@@ -70,12 +71,17 @@ func TestReconcileStartUsesObservedStateAndRetainsUnsettledIntent(t *testing.T) 
 		{"stopped", listJSON(fixtureID, "stopped", ports), "", false},
 		{"stopping", listJSON(fixtureID, "stopping", "[]"), "not settled", true},
 		{"malformed ports", listJSON(fixtureID, "running", "[{}]"), "published port", false},
+		{"missing ports", listJSON(fixtureID, "running", "null"), "missing Apple published port", false},
+		{"wrong image", listJSON(fixtureID, "running", "[]"), "image identity mismatch", false},
 		{"invalid inventory", "{", "invalid container list", false},
 		{"isolation drift", listJSON(fixtureID, "running", "[]"), "stop failed", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			row := fixtureOwner()
 			steps := []cliStep{inventoryStep(tc.inventory)}
+			if tc.name == "wrong image" {
+				row.NativeImage = "node:25"
+			}
 			if tc.name == "isolation drift" {
 				row.Security.ReadOnly = true
 				steps = append(steps, cliStep{argv: "stop " + fixtureID, err: errors.New("unavailable")})

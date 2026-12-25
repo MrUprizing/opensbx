@@ -30,21 +30,17 @@ func (c *Client) AdoptCreation(ctx context.Context, row database.Sandbox) error 
 }
 
 func (c *Client) checkOwnership(ctx context.Context, op database.Operation) error {
-	starting := op.Kind == "start" || op.Kind == "restart"
 	info, err := c.cli.ContainerInspect(ctx, op.NativeID, moby.ContainerInspectOptions{})
 	if errdefs.IsNotFound(err) {
-		if starting {
-			return sandbox.ErrNotFound
-		}
-		return nil
+		return sandbox.ErrNotFound
 	}
 	if err != nil {
 		return runtimeio.DeferRecovery(err)
 	}
-	if info.Container.ID != op.NativeID || op.Token == "" || info.Container.Config == nil || info.Container.Config.Labels[ownerLabel] != op.Token {
+	if !matchesOwner(info.Container, op.NativeID, op.Token) {
 		return fmt.Errorf("native ownership mismatch for %s", op.NativeID)
 	}
-	if starting {
+	if op.Kind == "start" || op.Kind == "restart" {
 		return c.verifyStoredSecurity(ctx, op.NativeID, info.Container)
 	}
 	return nil
@@ -168,7 +164,9 @@ func (c *Client) reconcile(ctx context.Context, op database.Operation) error {
 				return errors.New("creation owner does not match attempt")
 			}
 			ref = row.NativeID
-			op.NativeID = ref
+			if err := repo.BindCreation(&op, ref); err != nil {
+				return err
+			}
 		}
 	}
 	info, err := c.cli.ContainerInspect(ctx, ref, moby.ContainerInspectOptions{})
@@ -190,13 +188,18 @@ func (c *Client) reconcile(ctx context.Context, op database.Operation) error {
 			return runtimeio.DeferRecovery(fmt.Errorf("native state for %s is not settled", ref))
 		}
 		if op.Kind == "create" && op.NativeID == "" {
-			op.NativeID = info.Container.ID
-			row, err := repo.FindByNativeID(op.NativeID)
+			if info.Container.ID == "" {
+				return errors.New("native creation identity is missing")
+			}
+			row, err := repo.FindByNativeID(info.Container.ID)
 			if err != nil {
 				return err
 			}
 			if row != nil && (row.ID != op.PublicID || row.AttemptToken != op.Token || row.RuntimeKind != op.RuntimeKind) {
 				return errors.New("creation owner does not match attempt")
+			}
+			if err := repo.BindCreation(&op, info.Container.ID); err != nil {
+				return err
 			}
 		}
 	}
@@ -225,9 +228,6 @@ func (c *Client) reconcile(ctx context.Context, op database.Operation) error {
 		c.cancelTimer(op.NativeID)
 		return nil
 	case "start", "restart":
-		if op.Deadline == nil {
-			return errors.New("start/restart intent lacks an absolute deadline")
-		}
 		// A lost response cannot prove whether restart happened. Observe, do not
 		// repeat it: stopped/missing resources remain stopped/missing.
 		deadline := op.Deadline
@@ -246,7 +246,11 @@ func (c *Client) reconcile(ctx context.Context, op database.Operation) error {
 				}
 				deadline = nil
 			}
-			ports = database.JSONMap(extractPorts(info.Container.NetworkSettings.Ports))
+			if info.Container.NetworkSettings != nil {
+				ports = database.JSONMap(extractPorts(info.Container.NetworkSettings.Ports))
+			} else if deadline != nil {
+				return runtimeio.DeferRecovery(errors.New("native network settings are missing"))
+			}
 		}
 		if err := repo.CompleteOperation(op, ports, deadline); err != nil {
 			return err

@@ -1,11 +1,14 @@
 package database
 
 import (
+	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"opensbx/internal/testsupport"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -20,6 +23,8 @@ func TestRejectIncompatibleSchemasWithoutModifyingState(t *testing.T) {
 		"CREATE TABLE sandboxes (id text PRIMARY KEY); INSERT INTO sandboxes VALUES ('old')",
 		"PRAGMA user_version = 99",
 		"PRAGMA application_id = 42; PRAGMA user_version = 1",
+		fmt.Sprintf("PRAGMA application_id = %d; PRAGMA user_version = 99", applicationID),
+		fmt.Sprintf("PRAGMA application_id = %d; PRAGMA user_version = %d", applicationID, schemaVersion),
 	} {
 		path := filepath.Join(t.TempDir(), "sandbox.db")
 		db, err := sql.Open("sqlite", path)
@@ -37,6 +42,130 @@ func TestRejectIncompatibleSchemasWithoutModifyingState(t *testing.T) {
 	}
 }
 
+func TestRejectChangedSchemaWithValidMarkers(t *testing.T) {
+	for _, change := range []string{
+		"DROP TABLE commands",
+		"ALTER TABLE sandboxes DROP COLUMN generation",
+		"ALTER TABLE operations DROP COLUMN native_name",
+		"DROP TRIGGER delete_sandbox_tags",
+		"DROP INDEX idx_sandboxes_runtime_name; CREATE INDEX idx_sandboxes_runtime_name ON sandboxes(runtime_kind, name)",
+	} {
+		t.Run(change, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "sandbox.db")
+			r := executionRepo(t, path)
+			require.NoError(t, r.BeginCreate(namedAttempt("one", "web")))
+			require.NoError(t, r.db.Exec(change).Error)
+			pool, err := r.db.DB()
+			require.NoError(t, err)
+			require.NoError(t, pool.Close())
+			before, err := os.ReadFile(path)
+			require.NoError(t, err)
+			_, err = Open(path)
+			require.ErrorContains(t, err, "incompatible execution database")
+			after, err := os.ReadFile(path)
+			require.NoError(t, err)
+			require.Equal(t, before, after)
+		})
+	}
+}
+
+func TestDatabaseOpenPropagatesSchemaReadAndCreationFailures(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "empty.db")
+	require.NoError(t, os.WriteFile(path, nil, 0600))
+	_, err := Open("file:" + filepath.ToSlash(path) + "?mode=ro")
+	require.ErrorContains(t, err, "readonly")
+	require.NoError(t, os.WriteFile(path, []byte("not an SQLite database"), 0600))
+	_, err = Open(path)
+	require.Error(t, err)
+
+	r := executionRepo(t, ":memory:")
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	require.ErrorIs(t, initialize(r.db.WithContext(ctx)), context.Canceled)
+	// Losing access between reading the markers and checking definitions
+	// must propagate the read failure, never initialize or repair the store.
+	ctx, cancel = context.WithCancel(t.Context())
+	defer cancel()
+	require.NoError(t, r.db.Callback().Row().Before("gorm:row").Register("test:interrupt-schema-read", func(tx *gorm.DB) {
+		if strings.HasPrefix(tx.Statement.SQL.String(), "SELECT sql FROM sqlite_schema") {
+			cancel()
+		}
+	}))
+	require.ErrorIs(t, r.db.WithContext(ctx).Transaction(initialize), context.Canceled)
+}
+
+func TestIntentReservationCannotBeNull(t *testing.T) {
+	r := executionRepo(t, ":memory:")
+	op := namedAttempt("one", "")
+	require.NoError(t, r.BeginCreate(op))
+	require.Error(t, r.db.Exec("UPDATE operations SET id = NULL").Error)
+	require.Error(t, r.db.Exec("UPDATE operations SET kind = NULL").Error)
+	require.Error(t, r.db.Exec("UPDATE operations SET public_name = NULL").Error)
+	require.Error(t, r.db.Exec("UPDATE operations SET native_id = NULL").Error)
+	require.Error(t, r.db.Exec("UPDATE operations SET native_name = NULL").Error)
+	changed := op
+	changed.NativeName = "other-attempt"
+	require.Error(t, r.ValidateOperation(changed))
+	require.Error(t, r.BindCreation(&changed, "foreign"))
+	require.Error(t, r.DeleteOperation(changed))
+	op.NativeID = "discovered-after-lost-response"
+	require.NoError(t, r.DeleteOperation(op))
+	ops, err := r.Operations(op.RuntimeKind)
+	require.NoError(t, err)
+	require.Empty(t, ops)
+}
+
+func TestAdoptionRequiresSuccessfulIntentRetirement(t *testing.T) {
+	r := executionRepo(t, ":memory:")
+	op := namedAttempt("one", "web")
+	op.NativeID = "native"
+	row := Sandbox{ID: op.PublicID, Name: op.PublicName, NativeID: op.NativeID, RuntimeKind: op.RuntimeKind, AttemptToken: op.Token,
+		Isolation: "default", Security: testsupport.CompatiblePolicy()}
+	require.NoError(t, r.BeginCreate(op))
+	require.NoError(t, r.CommitCreation(op, row))
+	stale := op
+	stale.Token = "other-token"
+	require.ErrorContains(t, r.DeleteOperation(stale), "ownership changed")
+	row.ImageManifest = "verified"
+	for _, action := range []string{"IGNORE", "ABORT, 'retirement failed'"} {
+		require.NoError(t, r.db.Exec("CREATE TRIGGER prevent_retirement BEFORE DELETE ON operations BEGIN SELECT RAISE("+action+"); END").Error)
+		require.Error(t, r.UpdateProvenance(row, true))
+		stored, err := r.FindByID(row.ID)
+		require.NoError(t, err)
+		require.Empty(t, stored.ImageManifest)
+		require.NoError(t, r.ValidateOperation(op))
+		require.NoError(t, r.db.Exec("DROP TRIGGER prevent_retirement").Error)
+	}
+	require.NoError(t, r.UpdateProvenance(row, true))
+	stop, err := r.BeginOperation(row.RuntimeKind, row.NativeID, "stop", nil)
+	require.NoError(t, err)
+	require.Error(t, r.DeleteOperation(*stop))
+	require.NoError(t, r.ValidateOperation(*stop))
+	require.NoError(t, r.ClearOperation(*stop))
+}
+
+func TestRetiredCreationCannotAdoptAgainOrEraseOwner(t *testing.T) {
+	r := executionRepo(t, ":memory:")
+	op := namedAttempt("one", "web")
+	op.NativeID = "native"
+	row := Sandbox{ID: op.PublicID, Name: op.PublicName, NativeID: op.NativeID, RuntimeKind: op.RuntimeKind, AttemptToken: op.Token,
+		Isolation: "default", Security: testsupport.CompatiblePolicy(), ImageRoot: "first", Tags: map[string]string{"env": "prod"}}
+	require.NoError(t, r.BeginCreate(op))
+	require.NoError(t, r.CommitCreation(op, row))
+	require.NoError(t, r.UpdateProvenance(row, true))
+	require.NoError(t, r.SaveCommand(Command{ID: "cmd", SandboxID: row.ID}))
+	stale := row
+	stale.ImageRoot = "second"
+	require.Error(t, r.UpdateProvenance(stale, true))
+	require.Error(t, r.DeleteOperation(op))
+	got, err := r.NamedOwner(op.RuntimeKind, row.Name)
+	require.NoError(t, err)
+	require.Equal(t, &row, got)
+	cmd, err := r.FindCommandByID("cmd")
+	require.NoError(t, err)
+	require.NotNil(t, cmd)
+}
+
 func TestSandboxDeadlineAndOperationSurviveSQLiteReopen(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "durable.db")
 	deadline := time.Date(2032, 4, 5, 6, 7, 8, 9, time.UTC)
@@ -45,6 +174,9 @@ func TestSandboxDeadlineAndOperationSurviveSQLiteReopen(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	var version int
+	require.NoError(t, firstSQL.QueryRow("PRAGMA user_version").Scan(&version))
+	require.Equal(t, 1, version)
 	repo := NewRepository(db)
 	if err := repo.CreateOwnership(Sandbox{Isolation: "default", Security: testsupport.CompatiblePolicy(),
 		ID: "public-id", NativeID: "native-id", RuntimeKind: "docker", AttemptToken: "owner-token",

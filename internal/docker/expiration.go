@@ -8,8 +8,6 @@ import (
 	"time"
 
 	"opensbx/internal/sandbox"
-
-	moby "github.com/moby/moby/client"
 )
 
 // timerEntry holds a timer and a cancel channel to avoid goroutine leaks.
@@ -26,11 +24,11 @@ func (c *Client) RenewExpiration(ctx context.Context, id string, timeout int) er
 		return lockErr
 	}
 	defer unlock()
-	info, err := c.cli.ContainerInspect(ctx, id, moby.ContainerInspectOptions{})
+	info, err := c.inspectOwned(ctx, id)
 	if err != nil {
-		return wrapNotFound(err)
+		return err
 	}
-	if info.Container.State == nil || !info.Container.State.Running {
+	if info.State == nil || !info.State.Running {
 		if err := c.repo.RequireIdle("docker", id); err != nil {
 			return err
 		}

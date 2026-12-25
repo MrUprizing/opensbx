@@ -146,6 +146,7 @@ type ensureRuntime struct {
 	starts    int
 	startErr  error
 	onInspect func()
+	onStart   func()
 }
 
 func (r *ensureRuntime) Inspect(context.Context, sandbox.SandboxID) (sandbox.Detail, error) {
@@ -160,6 +161,9 @@ func (r *ensureRuntime) Start(context.Context, sandbox.SandboxID) (sandbox.Start
 		return sandbox.Started{}, r.startErr
 	}
 	r.starts++
+	if r.onStart != nil {
+		r.onStart()
+	}
 	r.state = "running"
 	return sandbox.Started{}, nil
 }
@@ -173,6 +177,11 @@ func TestEnsureLifecycleAndOwnershipRechecks(t *testing.T) {
 	before, err := s.repo.NamedOwner("fake", opts.Name)
 	require.NoError(t, err)
 	r := &ensureRuntime{Runtime: s.Runtime, state: "exited"}
+	r.onStart = func() {
+		op, err := s.repo.BeginOperation("fake", before.NativeID, "start", before.ExpiresAt)
+		require.NoError(t, err)
+		require.NoError(t, s.repo.CompleteOperation(*op, nil, before.ExpiresAt))
+	}
 	s.Runtime = r
 	opts.Timeout, opts.Tags = time.Hour, map[string]string{"env": "changed"}
 	stopped, err := s.Ensure(ctx, opts, false)
@@ -249,6 +258,13 @@ func TestEnsureFailsClosedWhenObservationFails(t *testing.T) {
 	_, err = s.Ensure(ctx, opts, true)
 	require.ErrorIs(t, err, sandbox.ErrConflict)
 	require.NoError(t, s.repo.ClearOperation(*pending))
+	r.onInspect = func() {
+		op, err := s.repo.BeginOperation("fake", owner.NativeID, "restart", owner.ExpiresAt)
+		require.NoError(t, err)
+		require.NoError(t, s.repo.CompleteOperation(*op, nil, owner.ExpiresAt))
+	}
+	_, err = s.Ensure(ctx, opts, false)
+	require.ErrorIs(t, err, sandbox.ErrConflict)
 	r.onInspect = nil
 	reused, err := s.Ensure(ctx, opts, true)
 	require.NoError(t, err)

@@ -48,12 +48,15 @@ func checkName(tx *gorm.DB, runtime, name, reserveID string) error {
 }
 
 func namedRow(tx *gorm.DB, runtime, name string) (*Sandbox, error) {
-	var row Sandbox
-	err := runtimeOwners(tx, runtime).Where("name <> '' AND name = ?", name).Take(&row).Error
-	if err == gorm.ErrRecordNotFound {
-		return nil, nil
+	var rows []Sandbox
+	err := runtimeOwners(tx, runtime).Where("name <> '' AND name = ?", name).Limit(2).Find(&rows).Error
+	if err != nil || len(rows) == 0 {
+		return nil, err
 	}
-	return &row, err
+	if len(rows) != 1 {
+		return nil, sandbox.ErrConflict
+	}
+	return &rows[0], nil
 }
 
 func (s Sandbox) unavailable() bool {

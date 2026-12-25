@@ -38,6 +38,7 @@ func TestExecWithStdinUsesTwoMinuteDeadlineAndHonorsShorterCallerDeadline(t *tes
 			t.Cleanup(base.CloseIdleConnections)
 			transport := &execDeadlineTransport{base: base, deadlines: make(chan time.Time, 1)}
 			dc, _ := newDockerFixtureWithRoundTripper(t, transport)
+			seedDockerLifecycleOwner(t, dc, "container-1")
 
 			parent := context.Background()
 			var cancel context.CancelFunc = func() {}

@@ -28,6 +28,9 @@ func (c *Client) Start(ctx context.Context, id string) (runtimeio.RestartRespons
 	if err != nil {
 		return runtimeio.RestartResponse{}, wrapNotFound(err)
 	}
+	if pre.Container.State == nil {
+		return runtimeio.RestartResponse{}, sandbox.ErrNotRunning
+	}
 	if pre.Container.State.Running {
 		return runtimeio.RestartResponse{}, sandbox.ErrAlreadyRunning
 	}
@@ -91,9 +94,6 @@ func (c *Client) stopLocked(ctx context.Context, id string) error {
 		return err
 	}
 	defer c.retryOperation(*op)
-	if err := c.checkOwnership(ctx, *op); err != nil {
-		return err
-	}
 	info, err := c.cli.ContainerInspect(ctx, id, moby.ContainerInspectOptions{})
 	if err != nil {
 		if errdefs.IsNotFound(err) {
@@ -104,6 +104,12 @@ func (c *Client) stopLocked(ctx context.Context, id string) error {
 			return sandbox.ErrNotFound
 		}
 		return runtimeio.DeferRecovery(wrapNotFound(err))
+	}
+	if !matchesOwner(info.Container, id, op.Token) {
+		return fmt.Errorf("native ownership mismatch for %s", id)
+	}
+	if info.Container.State == nil {
+		return runtimeio.DeferRecovery(errors.New("missing Docker state before stop"))
 	}
 	if !info.Container.State.Running {
 		if err := c.repo.CompleteOperation(*op, nil, nil); err != nil {
@@ -176,9 +182,30 @@ func (c *Client) Restart(ctx context.Context, id string) (runtimeio.RestartRespo
 	}, nil
 }
 
+func isRunning(state *container.State) bool {
+	return state != nil && state.Running && !state.Paused && !state.Restarting && !state.Dead &&
+		(state.Status == "" || state.Status == "running")
+}
+
+func verifyRunning(info container.InspectResponse) error {
+	if !isRunning(info.State) {
+		return sandbox.ErrNotRunning
+	}
+	if info.NetworkSettings == nil {
+		return errors.New("missing Docker network settings after start")
+	}
+	return nil
+}
+
 func (c *Client) verifyStarted(ctx context.Context, op database.Operation, info container.InspectResponse) error {
+	if !matchesOwner(info, op.NativeID, op.Token) {
+		return sandbox.ErrNotFound
+	}
 	err := c.verifyStoredSecurity(ctx, op.NativeID, info)
-	if c.isolation() != "gvisor" || !errors.Is(err, sandbox.ErrUnsupported) {
+	if err == nil {
+		return verifyRunning(info)
+	}
+	if !errors.Is(err, sandbox.ErrUnsupported) {
 		return err
 	}
 	// Immediately reconcile an unconfirmed guest instead of waiting for the
@@ -205,11 +232,12 @@ func (c *Client) removeLocked(ctx context.Context, id string) error {
 		return err
 	}
 	defer c.retryOperation(*op)
-	if err := c.checkOwnership(ctx, *op); err != nil {
-		return err
-	}
-	_, err = c.cli.ContainerRemove(ctx, id, moby.ContainerRemoveOptions{Force: true})
-	if err != nil && !errdefs.IsNotFound(err) {
+	if err := c.checkOwnership(ctx, *op); err == nil {
+		_, err = c.cli.ContainerRemove(ctx, id, moby.ContainerRemoveOptions{Force: true})
+		if err != nil && !errdefs.IsNotFound(err) {
+			return err
+		}
+	} else if !errors.Is(err, sandbox.ErrNotFound) {
 		return err
 	}
 	c.cancelTimer(id)
@@ -235,14 +263,14 @@ func (c *Client) Pause(ctx context.Context, id string) error {
 	if err := c.repo.RequireIdle("docker", id); err != nil {
 		return err
 	}
-	info, err := c.cli.ContainerInspect(ctx, id, moby.ContainerInspectOptions{})
+	info, err := c.inspectOwned(ctx, id)
 	if err != nil {
-		return wrapNotFound(err)
+		return err
 	}
-	if info.Container.State.Paused {
+	if info.State != nil && info.State.Paused {
 		return sandbox.ErrAlreadyPaused
 	}
-	if !info.Container.State.Running {
+	if !isRunning(info.State) {
 		return sandbox.ErrNotRunning
 	}
 
@@ -261,15 +289,12 @@ func (c *Client) Resume(ctx context.Context, id string) error {
 	if err := c.repo.RequireIdle("docker", id); err != nil {
 		return err
 	}
-	info, err := c.cli.ContainerInspect(ctx, id, moby.ContainerInspectOptions{})
+	info, err := c.inspectOwned(ctx, id)
 	if err != nil {
-		return wrapNotFound(err)
-	}
-	if !info.Container.State.Paused {
-		return sandbox.ErrNotPaused
-	}
-	if err := c.verifyStoredSecurity(ctx, id, info.Container); err != nil {
 		return err
+	}
+	if info.State == nil || !info.State.Paused {
+		return sandbox.ErrNotPaused
 	}
 
 	_, err = c.cli.ContainerUnpause(ctx, id, moby.ContainerUnpauseOptions{})

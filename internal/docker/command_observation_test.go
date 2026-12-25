@@ -95,6 +95,7 @@ func TestCancellationAtExecStreamBoundaries(t *testing.T) {
 			}
 			c, f := newDockerFixtureWithRoundTripper(t, tr)
 			if stage == "output EOF" {
+				seedDockerLifecycleOwner(t, c, f.containerID)
 				result, err := c.execWithStdin(ctx, f.containerID, []string{"true"}, nil)
 				require.ErrorIs(t, err, context.Canceled)
 				require.Zero(t, result)
@@ -151,6 +152,7 @@ func TestExecCancellationAtInspectCompletion(t *testing.T) {
 			var err error
 			switch stage {
 			case "file":
+				seedDockerLifecycleOwner(t, c, f.containerID)
 				_, err = c.execWithStdin(ctx, f.containerID, []string{"true"}, nil)
 			case "probe":
 				_, err = c.probeIdentity(ctx, f.containerID, "nonce", "", nil)
@@ -510,7 +512,7 @@ func (r canceledInput) Read([]byte) (int, error) {
 }
 
 func TestSynchronousExecRequiresConfirmedCompletion(t *testing.T) {
-	c, f := newDockerFixture(t)
+	c, f := newOwnedFixture(t)
 	var inspections atomic.Int32
 	f.handlers["GET /exec/exec-1/json"] = func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = fmt.Fprintf(w, `{"ID":"exec-1","ContainerID":"container-1","Running":%t,"ExitCode":7}`, inspections.Add(1) == 1)

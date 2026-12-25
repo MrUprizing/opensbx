@@ -111,43 +111,41 @@ func (c *Client) Create(ctx context.Context, req runtimeio.CreateSandboxRequest)
 	if err != nil {
 		return runtimeio.CreateSandboxResponse{}, fmt.Errorf("create intent %s retained for recovery: %w", op.ID, err)
 	}
+	if result.ID == "" {
+		return response, fmt.Errorf("create intent %s retained for recovery: Docker returned no container ID", op.ID)
+	}
+	owner := database.Sandbox{
+		ID: op.PublicID, NativeID: result.ID, Name: name, RuntimeKind: "docker", AttemptToken: token,
+		Isolation: isolation, Security: &req.Security, ImageRef: req.ImageRef, ImageRoot: req.ImageRoot,
+		Warm: req.Warm, Ephemeral: req.Ephemeral, Tags: req.Tags, Port: mainPort, ExpiresAt: &deadline,
+	}
+	unlock, err := c.lifecycle.Bind(ctx, result.ID)
+	if err == nil {
+		defer unlock()
+	}
 	defer func() {
 		if committed {
 			return
 		}
-		c.cancelTimer(result.ID)
 		cleanupCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		if _, err := c.cli.ContainerRemove(cleanupCtx, result.ID, moby.ContainerRemoveOptions{Force: true}); err != nil && !errdefs.IsNotFound(err) {
-			// Retain ownership if a newly created resource could not be rolled back.
-			saveErr := c.repo.CreateOwnership(database.Sandbox{Warm: req.Warm, Ephemeral: req.Warm, ID: op.PublicID, NativeID: result.ID, Name: name, ImageRoot: req.ImageRoot, Port: mainPort, RuntimeKind: "docker", Isolation: isolation, AttemptToken: token, ExpiresAt: &deadline, Security: &req.Security})
-			createErr = errors.Join(createErr, fmt.Errorf("rollback sandbox %s: %w", result.ID, err), saveErr)
-		} else {
-			createErr = errors.Join(createErr, c.repo.DeleteOperation(op))
-		}
+		createErr = errors.Join(createErr, c.rollbackCreation(cleanupCtx, op, owner))
 	}()
-	unlock, err := c.lifecycle.Bind(ctx, result.ID)
 	if err != nil {
 		return response, err
 	}
-	defer unlock()
 	if err := c.repo.BindCreation(&op, result.ID); err != nil {
 		return response, err
 	}
-	if req.Security.Constrained() || isolation == "gvisor" {
-		if len(result.Warnings) != 0 {
-			return response, fmt.Errorf("%w: Docker returned a warning for a constrained sandbox", sandbox.ErrUnsupported)
-		}
-		created, err := c.cli.ContainerInspect(ctx, result.ID, moby.ContainerInspectOptions{})
-		if err != nil {
-			return response, err
-		}
-		if err := verifyIsolation(created.Container, isolation); err != nil {
-			return response, err
-		}
-		if err := verifySecurity(created.Container, req.Security); err != nil {
-			return response, err
-		}
+	if (req.Security.Constrained() || isolation == "gvisor") && len(result.Warnings) != 0 {
+		return response, fmt.Errorf("%w: Docker returned a warning for a constrained sandbox", sandbox.ErrUnsupported)
+	}
+	created, err := c.cli.ContainerInspect(ctx, result.ID, moby.ContainerInspectOptions{})
+	if err != nil {
+		return response, err
+	}
+	if err := c.verifyOwnerSecurity(&owner, created.Container); err != nil {
+		return response, err
 	}
 
 	if _, err := c.cli.ContainerStart(ctx, result.ID, moby.ContainerStartOptions{}); err != nil {
@@ -160,10 +158,10 @@ func (c *Client) Create(ctx context.Context, req runtimeio.CreateSandboxRequest)
 		return runtimeio.CreateSandboxResponse{}, err
 	}
 
-	if err := verifyIsolation(info.Container, isolation); err != nil {
+	if err := c.verifyOwnerSecurity(&owner, info.Container); err != nil {
 		return response, err
 	}
-	if err := verifySecurity(info.Container, req.Security); err != nil {
+	if err := verifyRunning(info.Container); err != nil {
 		return response, err
 	}
 	if !matchesLimits(info.Container.HostConfig, limits) {
@@ -172,19 +170,8 @@ func (c *Client) Create(ctx context.Context, req runtimeio.CreateSandboxRequest)
 	assignedPorts := extractPorts(info.Container.NetworkSettings.Ports)
 
 	// A successful create must have durable ownership metadata.
-	if err := c.repo.CommitCreation(op, database.Sandbox{
-		Warm: req.Warm, Ephemeral: req.Ephemeral, ImageRef: req.ImageRef,
-		Security:    &req.Security,
-		Isolation:   isolation,
-		ID:          op.PublicID,
-		NativeID:    result.ID,
-		Name:        name,
-		Tags:        req.Tags,
-		ImageRoot:   req.ImageRoot,
-		Ports:       database.JSONMap(assignedPorts),
-		Port:        mainPort,
-		RuntimeKind: "docker", AttemptToken: token, ExpiresAt: &deadline,
-	}); err != nil {
+	owner.Ports = database.JSONMap(assignedPorts)
+	if err := c.repo.CommitCreation(op, owner); err != nil {
 		return runtimeio.CreateSandboxResponse{}, err
 	}
 	c.createAttempts.Store(result.ID, op)
@@ -196,6 +183,30 @@ func (c *Client) Create(ctx context.Context, req runtimeio.CreateSandboxRequest)
 		Name:  name,
 		Ports: portKeys(assignedPorts),
 	}, nil
+}
+
+// A failed inspect may mean the returned ID now resolves to another guest.
+// Keep the intent for recovery until absence or ownership is confirmed.
+func (c *Client) rollbackCreation(ctx context.Context, op database.Operation, owner database.Sandbox) error {
+	repo := c.repo.WithContext(ctx)
+	if err := repo.ValidateOperation(op); err != nil {
+		return err
+	}
+	info, err := c.cli.ContainerInspect(ctx, owner.NativeID, moby.ContainerInspectOptions{})
+	if errdefs.IsNotFound(err) {
+		return repo.DeleteOperation(op)
+	}
+	if err != nil {
+		return err
+	}
+	if !matchesOwner(info.Container, owner.NativeID, op.Token) {
+		return fmt.Errorf("native ownership mismatch for %s; refusing rollback", owner.NativeID)
+	}
+	if _, err := c.cli.ContainerRemove(ctx, owner.NativeID, moby.ContainerRemoveOptions{Force: true}); err != nil && !errdefs.IsNotFound(err) {
+		// A failed bind may leave only the token linking this owner to the intent.
+		return errors.Join(fmt.Errorf("rollback sandbox %s: %w", owner.NativeID, err), c.repo.CreateOwnership(owner))
+	}
+	return repo.DeleteOperation(op)
 }
 
 func (c *Client) DiscardCreated(ctx context.Context, id string) error {

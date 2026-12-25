@@ -224,6 +224,103 @@ func blockWrites(t *testing.T, v *testMachine, event string) func() {
 	}
 }
 
+func TestListSurvivesPendingAndCompletedDelete(t *testing.T) {
+	c, v := testClient(t)
+	ctx := t.Context()
+	keep := createTestSandbox(t, c, testRequest()).ID
+	id := createTestSandbox(t, c, testRequest()).ID
+	// The adapter pins its inventory before asking Firecracker to enrich it.
+	pinned, rows, err := c.repo.ListInventory(ctx)
+	require.NoError(t, err)
+	require.Len(t, rows, 2)
+	check := func(ctx context.Context) {
+		t.Helper()
+		items, err := c.List(ctx)
+		require.NoError(t, err)
+		require.Len(t, items, 1)
+		require.Equal(t, keep, items[0].ID)
+		require.Equal(t, "running", items[0].State)
+	}
+
+	allow := blockWrites(t, v, "DELETE ON operations")
+	require.ErrorContains(t, c.Remove(ctx, id), "write blocked")
+	require.NoDirExists(t, c.path(id))
+	op, err := c.repo.Pending(kind, id)
+	require.NoError(t, err)
+	require.NotNil(t, op)
+	require.Equal(t, "delete", op.Kind)
+	check(ctx)
+	allow()
+	require.NoError(t, c.recovery.Run(ctx, op.ID))
+	_, err = c.owned(id)
+	require.ErrorIs(t, err, sandbox.ErrNotFound)
+	check(pinned)
+}
+
+func TestListDoesNotHideInvalidMetadataOrUnrelatedIntent(t *testing.T) {
+	c, v := testClient(t)
+	ctx := t.Context()
+	id := createTestSandbox(t, c, testRequest()).ID
+	row, err := c.owned(id)
+	require.NoError(t, err)
+	m, err := c.load(row)
+	require.NoError(t, err)
+	path := filepath.Join(c.path(id), "metadata.json")
+	require.NoError(t, os.Remove(path))
+	stop, err := c.repo.BeginOperation(kind, id, "stop", nil)
+	require.NoError(t, err)
+	_, err = c.List(ctx)
+	require.ErrorIs(t, err, os.ErrNotExist)
+	require.NoError(t, c.repo.ClearOperation(*stop))
+
+	_, err = c.repo.BeginOperation(kind, id, "delete", nil)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(path, []byte("{"), 0600))
+	_, err = c.List(ctx)
+	require.ErrorContains(t, err, "unexpected end")
+	m.Request.Token = randomID()
+	require.NoError(t, c.save(m))
+	_, err = c.List(ctx)
+	require.ErrorContains(t, err, "ownership or configuration mismatch")
+
+	require.NoError(t, os.Remove(path))
+	pinned, _, err := c.repo.ListInventory(ctx)
+	require.NoError(t, err)
+	// The intent matches the pinned row, but no longer matches the live owner.
+	_, err = v.db.Exec("UPDATE sandboxes SET attempt_token = ? WHERE id = ?", randomID(), row.ID)
+	require.NoError(t, err)
+	_, err = c.List(pinned)
+	require.ErrorIs(t, err, os.ErrNotExist)
+	_, err = c.List(ctx)
+	require.ErrorIs(t, err, os.ErrNotExist)
+	_, err = v.db.Exec("UPDATE sandboxes SET attempt_token = ? WHERE id = ?", row.AttemptToken, row.ID)
+	require.NoError(t, err)
+	canceled, cancel := context.WithCancel(pinned)
+	cancel()
+	_, err = c.List(canceled)
+	require.ErrorIs(t, err, context.Canceled)
+}
+
+func TestListSurvivesInterruptedCreationRollback(t *testing.T) {
+	c, v := testClient(t)
+	ctx := t.Context()
+	created, err := c.Create(ctx, testRequest())
+	require.NoError(t, err)
+	op, err := c.repo.Pending(kind, created.ID)
+	require.NoError(t, err)
+	require.NotNil(t, op)
+	allow := blockWrites(t, v, "DELETE ON operations")
+	require.ErrorContains(t, c.reconcile(ctx, *op), "write blocked")
+	items, err := c.List(ctx)
+	require.NoError(t, err)
+	require.Empty(t, items)
+	require.NoError(t, os.Mkdir(c.path(created.ID), 0700))
+	_, err = c.List(ctx)
+	require.ErrorIs(t, err, os.ErrNotExist)
+	allow()
+	require.NoError(t, c.reconcile(ctx, *op))
+}
+
 func TestCreationFailuresReleaseOnlyTheirOwnAttempt(t *testing.T) {
 	c, v := testClient(t)
 	ctx := t.Context()

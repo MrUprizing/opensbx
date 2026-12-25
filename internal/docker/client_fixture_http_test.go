@@ -19,7 +19,7 @@ func (f *dockerAPIFixture) inspectWithHostConfig(w http.ResponseWriter, host str
 	f.mu.Lock()
 	labels, _ := json.Marshal(f.containerLabels)
 	f.mu.Unlock()
-	_, _ = fmt.Fprintf(w, `{"Id":%q,"Config":{"Labels":%s},"HostConfig":%s,"NetworkSettings":{"Ports":{}}}`, f.containerID, labels, host)
+	_, _ = fmt.Fprintf(w, `{"Id":%q,"Config":{"Labels":%s},"State":{"Running":true},"HostConfig":%s,"NetworkSettings":{"Ports":{}}}`, f.containerID, labels, host)
 }
 
 func (f *dockerAPIFixture) serveHTTP(w http.ResponseWriter, r *http.Request) {
@@ -136,6 +136,10 @@ func (f *dockerAPIFixture) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		f.containerLabels = payload.Config.Labels
 		f.mu.Unlock()
 		w.WriteHeader(http.StatusCreated)
+		if f.createWarning {
+			_, _ = fmt.Fprintf(w, `{"Id":%q,"Warnings":["unsupported option"]}`, f.containerID)
+			break
+		}
 		_, _ = fmt.Fprintf(w, `{"Id":%q,"Warnings":[]}`, f.containerID)
 	case r.Method == http.MethodGet && path == "/containers/json":
 		f.mu.Lock()

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math"
 	"strings"
+	"sync"
 	"time"
 
 	"opensbx/internal/runtimeio"
@@ -32,13 +33,22 @@ func (c *Client) file(ctx context.Context, id, path, script, content string) (st
 	if err := runtimeio.ValidateGuestPath(path); err != nil {
 		return "", err
 	}
+	unlock, err := c.lifecycle.Lock(ctx, id)
+	if err != nil {
+		return "", err
+	}
+	release := sync.OnceFunc(unlock)
+	defer release()
+	if err := c.repo.WithContext(ctx).RequireIdle("container", id); err != nil {
+		return "", err
+	}
 	if err := c.running(ctx, id); err != nil {
 		return "", err
 	}
 	// Only the fixed script is shell source, and only inside the guest. A path
 	// beginning with '-' is made explicitly relative by the fixed script.
 	args := []string{"exec", "--interactive", id, "/bin/sh", "-c", runtimeio.FilePath + script, "opensbx-file", path}
-	b, err := c.run(ctx, strings.NewReader(content), args...)
+	b, err := c.runWithStart(ctx, strings.NewReader(content), release, args...)
 	var status cliExitStatus
 	if errors.As(err, &status) {
 		if classified := runtimeio.FileExitError(script, int(status)); classified != nil {

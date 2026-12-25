@@ -28,6 +28,20 @@ type Runner interface {
 	Start([]string, io.Reader, io.Writer, io.Writer) (Process, error)
 }
 
+// Native attached processes release lifecycle admission after Start, before Wait.
+type attachedRunner interface {
+	runWithStart(context.Context, []string, io.Reader, io.Writer, io.Writer, func()) error
+}
+
+func (c *Client) runAttached(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer, started func()) error {
+	if runner, ok := c.runner.(attachedRunner); ok {
+		return runner.runWithStart(ctx, args, in, out, stderr, started)
+	}
+	// Synchronous injected runners have no separate registration phase.
+	started()
+	return c.runner.Run(ctx, args, in, out, stderr)
+}
+
 type Process interface {
 	Wait() error
 	Kill() error
@@ -52,10 +66,20 @@ func cliEnv() []string {
 }
 
 func (r cliRunner) Run(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer) error {
+	return r.runWithStart(ctx, args, in, out, stderr, nil)
+}
+
+func (r cliRunner) runWithStart(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer, started func()) error {
 	cmd := exec.CommandContext(ctx, r.path, args...)
 	cmd.Env, cmd.Stdin, cmd.Stdout, cmd.Stderr = cliEnv(), in, out, stderr
 	cmd.WaitDelay = 3 * time.Second
-	err := cmd.Run()
+	err := cmd.Start()
+	if err == nil {
+		if started != nil {
+			started()
+		}
+		err = cmd.Wait()
+	}
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
@@ -118,11 +142,20 @@ func (b *boundedBuffer) snapshot() (string, bool) {
 }
 
 func (c *Client) run(ctx context.Context, in io.Reader, args ...string) ([]byte, error) {
+	return c.runWithStart(ctx, in, nil, args...)
+}
+
+func (c *Client) runWithStart(ctx context.Context, in io.Reader, started func(), args ...string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
 	out := &boundedBuffer{limit: outputLimit}
 	diag := &boundedBuffer{limit: 8192, tail: true}
-	err := c.runner.Run(ctx, args, in, out, diag)
+	var err error
+	if started != nil {
+		err = c.runAttached(ctx, args, in, out, diag, started)
+	} else {
+		err = c.runner.Run(ctx, args, in, out, diag)
+	}
 	s, overflow := out.snapshot()
 	if err != nil {
 		// Arguments and native diagnostics can contain credentials or host paths.

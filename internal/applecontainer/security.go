@@ -1,7 +1,6 @@
 package applecontainer
 
 import (
-	"context"
 	"fmt"
 	"slices"
 	"strings"
@@ -50,16 +49,4 @@ func verifySecurity(info containerInfo, p sandbox.SecurityPolicy) error {
 		return fmt.Errorf("%w: Apple Container did not confirm the requested isolation policy", sandbox.ErrUnsupported)
 	}
 	return nil
-}
-
-func (c *Client) verifyCreation(ctx context.Context, id string, p sandbox.SecurityPolicy) error {
-	inventory, err := c.inventory(ctx)
-	if err != nil {
-		return err
-	}
-	info, err := ownedInventoryEntry(inventory, id)
-	if err != nil {
-		return err
-	}
-	return verifySecurity(info, p)
 }

@@ -8,12 +8,91 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	"github.com/stretchr/testify/require"
 	"opensbx/internal/database"
 	"opensbx/internal/runtimeio"
 	"opensbx/internal/sandbox"
 )
+
+func TestFileOperationsRequireIdleBeforeCheckingNativeState(t *testing.T) {
+	c, repo, _ := lifecycleFixture(t, expectCLI(t))
+	require.NoError(t, repo.CreateOwnership(fixtureOwner()))
+	_, err := repo.BeginOperation("container", fixtureID, "delete", nil)
+	require.NoError(t, err)
+	ctx := t.Context()
+	_, err = c.ReadFile(ctx, fixtureID, "file")
+	require.ErrorContains(t, err, "pending delete")
+	_, err = c.ListDir(ctx, fixtureID, ".")
+	require.ErrorContains(t, err, "pending delete")
+	require.ErrorContains(t, c.WriteFile(ctx, fixtureID, "file", "data"), "pending delete")
+	require.ErrorContains(t, c.DeleteFile(ctx, fixtureID, "file"), "pending delete")
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	require.ErrorIs(t, c.DeleteFile(canceled, fixtureID, "file"), context.Canceled)
+}
+
+func TestFileOperationsRequireRunningOwnedGuestBeforeRegistration(t *testing.T) {
+	c, repo, _ := lifecycleFixture(t, expectCLI(t, inventoryStep("null"),
+		inventoryStep("[]"), inventoryStep(listJSON(fixtureID, "stopped", "[]"))))
+	require.NoError(t, repo.CreateOwnership(fixtureOwner()))
+	ctx := t.Context()
+	require.ErrorContains(t, c.WriteFile(ctx, fixtureID, "file", "data"), "invalid container list")
+	require.ErrorIs(t, c.DeleteFile(ctx, fixtureID, "file"), sandbox.ErrNotFound)
+	_, err := c.ReadFile(ctx, fixtureID, "file")
+	require.ErrorIs(t, err, sandbox.ErrNotRunning)
+}
+
+type fileRegistrationRunner struct {
+	Runner
+	registering, start, streaming, finish chan struct{}
+}
+
+func (r fileRegistrationRunner) runWithStart(_ context.Context, _ []string, _ io.Reader, out, _ io.Writer, started func()) error {
+	close(r.registering)
+	<-r.start
+	started()
+	close(r.streaming)
+	<-r.finish
+	_, err := io.WriteString(out, "data")
+	return err
+}
+
+func TestFileOperationsReleaseLifecycleAfterRegistrationBeforeStreaming(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		list := inventoryStep(listJSON(fixtureID, "running", "[]"))
+		r := fileRegistrationRunner{
+			Runner:      expectCLI(t, list, list, cliStep{argv: "stop " + fixtureID}),
+			registering: make(chan struct{}), start: make(chan struct{}),
+			streaming: make(chan struct{}), finish: make(chan struct{}),
+		}
+		c, repo, _ := lifecycleFixture(t, r)
+		require.NoError(t, repo.CreateOwnership(fixtureOwner()))
+		done := make(chan error, 1)
+		go func() {
+			data, err := c.ReadFile(t.Context(), fixtureID, "file")
+			if err == nil && data != "data" {
+				err = fmt.Errorf("unexpected output %q", data)
+			}
+			done <- err
+		}()
+		<-r.registering
+		stop := make(chan error, 1)
+		go func() { stop <- c.Stop(t.Context(), fixtureID) }()
+		synctest.Wait()
+		require.Empty(t, stop)
+		close(r.start)
+		<-r.streaming
+		synctest.Wait()
+		require.Len(t, stop, 1)
+		require.NoError(t, <-stop)
+		require.Empty(t, done)
+		close(r.finish)
+		require.NoError(t, <-done)
+	})
+}
 
 func TestDeleteAndListFileOperationsUseFixedScriptsAndReturnGuestErrors(t *testing.T) {
 	id := "opensbx-22222222222222222222222222222222"

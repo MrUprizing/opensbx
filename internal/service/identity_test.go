@@ -96,7 +96,11 @@ func (r *runtimeEngineFake) Create(ctx context.Context, req runtimeio.CreateSand
 			nativeID = r.savedNativeID
 		}
 		row := database.Sandbox{RuntimeKind: "fake", AttemptToken: nativeID, ID: publicID, NativeID: nativeID, Name: "fixture", ImageRoot: req.ImageRoot, NativeImage: req.Image, Port: "3000/tcp", Ports: database.JSONMap{"3000/tcp": "39001"}, Security: &req.Security}
-		if err := r.repo.CreateOwnership(row); err != nil {
+		op := database.Operation{ID: "fake:" + row.ID, Kind: "create", PublicID: row.ID, PublicName: row.Name, NativeID: row.NativeID, RuntimeKind: row.RuntimeKind, Token: row.AttemptToken}
+		if err := r.repo.BeginCreate(op); err != nil {
+			return runtimeio.CreateSandboxResponse{}, err
+		}
+		if err := r.repo.CommitCreation(op, row); err != nil {
 			return runtimeio.CreateSandboxResponse{}, err
 		}
 	}

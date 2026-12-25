@@ -183,10 +183,6 @@ func (f *dockerAPIFixture) serveExecInspect(w http.ResponseWriter, execID string
 		_, _ = fmt.Fprintf(w, `{"ID":%q,"Running":false,"ExitCode":%d}`, execID, exitCode)
 	case "direct":
 		exitCode := f.directExecExitCode
-		if f.directExecInspectCount < len(f.directExecExitCodes) {
-			exitCode = f.directExecExitCodes[f.directExecInspectCount]
-		}
-		f.directExecInspectCount++
 		containerID := f.containerID
 		f.mu.Unlock()
 		_, _ = fmt.Fprintf(w, `{"ID":%q,"ContainerID":%q,"Running":false,"ExitCode":%d}`, execID, containerID, exitCode)

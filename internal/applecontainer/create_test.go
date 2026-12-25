@@ -14,11 +14,14 @@ import (
 
 func TestCreatePinsLocalImageUsesWholeCPUAndRollsBackNothingOnValidation(t *testing.T) {
 	r := &scriptedRunner{t: t}
+	var id string
+	state := "stopped"
 	r.run = func(args []string, _ io.Reader, out, _ io.Writer) error {
 		switch {
 		case reflect.DeepEqual(args, []string{"image", "list", "--format", "json"}):
 			_, _ = io.WriteString(out, `[{"ID":"sha256:img","Configuration":{"Name":"node:24","Descriptor":{"Digest":"sha256:img"}},"Variants":[{"Platform":{"Architecture":"arm64","OS":"linux"},"Size":55}]}]`)
 		case len(args) >= 1 && args[0] == "create":
+			id = args[4]
 			if !reflect.DeepEqual(args[len(args)-4:], []string{"--tty", "node:24", "-c", `trap 'exit 0' TERM INT; sleep infinity & wait "$!"`}) {
 				t.Errorf("create argv tail = %#v", args)
 			}
@@ -30,7 +33,10 @@ func TestCreatePinsLocalImageUsesWholeCPUAndRollsBackNothingOnValidation(t *test
 					t.Errorf("cpus argv = %#v", args)
 				}
 			}
-		case len(args) == 2 && args[0] == "start" && validID(args[1]):
+		case reflect.DeepEqual(args, []string{"list", "--all", "--format", "json"}):
+			_, _ = io.WriteString(out, strings.NewReplacer(`"CPUs":1`, `"CPUs":2`, "1073741824", "536870912").Replace(listJSON(id, state, "[]")))
+		case reflect.DeepEqual(args, []string{"start", id}):
+			state = "running"
 		default:
 			t.Fatalf("unrecognized CLI argv: %#v", args)
 		}
@@ -45,8 +51,8 @@ func TestCreatePinsLocalImageUsesWholeCPUAndRollsBackNothingOnValidation(t *test
 	}
 	defer c.clearTimer(created.ID)
 	adoptAppleCreation(t, c, created.ID)
-	if len(r.calls) != 3 {
-		t.Fatalf("CLI calls = %d, want local inspect/create/start", len(r.calls))
+	if len(r.calls) != 5 {
+		t.Fatalf("CLI calls = %d, want image lookup/create/list/start/list", len(r.calls))
 	}
 	before := len(r.calls)
 	for _, cpu := range []float64{1.5, 0.5, 5, -1} {
@@ -170,6 +176,7 @@ func TestCreatePinsCanonicalOpenSBXCacheReferenceWithoutNativePull(t *testing.T)
 	const ref = "opensbx.invalid/cache@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 	runner := &scriptedRunner{t: t}
 	var nativeID string
+	state := "stopped"
 	runner.run = func(args []string, _ io.Reader, out, _ io.Writer) error {
 		switch {
 		case reflect.DeepEqual(args, []string{"image", "list", "--format", "json"}):
@@ -183,6 +190,9 @@ func TestCreatePinsCanonicalOpenSBXCacheReferenceWithoutNativePull(t *testing.T)
 				t.Fatalf("create did not pin exact cache reference: %#v", args)
 			}
 		case len(args) == 2 && args[0] == "start" && args[1] == nativeID:
+			state = "running"
+		case reflect.DeepEqual(args, []string{"list", "--all", "--format", "json"}):
+			_, _ = io.WriteString(out, strings.Replace(listJSON(nativeID, state, "[]"), "node:24", ref, 1))
 		default:
 			t.Fatalf("unexpected native command; image pull must not be invoked: %#v", args)
 		}
@@ -198,8 +208,8 @@ func TestCreatePinsCanonicalOpenSBXCacheReferenceWithoutNativePull(t *testing.T)
 	}
 	defer client.clearTimer(created.ID)
 	adoptAppleCreation(t, client, created.ID)
-	if len(runner.calls) != 3 {
-		t.Fatalf("native calls=%v, want inventory/create/start only", runner.calls)
+	if len(runner.calls) != 5 {
+		t.Fatalf("native calls=%v, want image lookup/create/list/start/list", runner.calls)
 	}
 }
 

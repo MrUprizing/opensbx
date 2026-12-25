@@ -4,9 +4,12 @@ package firecracker
 
 import (
 	"context"
+	"errors"
 	"io"
+	"os"
 	"time"
 
+	"opensbx/internal/database"
 	"opensbx/internal/firecracker/rootfs"
 	"opensbx/internal/runtimeio"
 	"opensbx/internal/sandbox"
@@ -47,6 +50,15 @@ func (c *Client) List(ctx context.Context) ([]runtimeio.SandboxSummary, error) {
 			continue
 		}
 		m, err := c.load(&row)
+		if errors.Is(err, os.ErrNotExist) {
+			deleted, checkErr := c.removedFromInventory(ctx, &row)
+			if checkErr != nil {
+				return nil, checkErr
+			}
+			if deleted {
+				continue
+			}
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -57,6 +69,40 @@ func (c *Client) List(ctx context.Context) ([]runtimeio.SandboxSummary, error) {
 		out = append(out, runtimeio.SandboxSummary{ID: row.NativeID, Name: row.Name, Image: row.ImageRoot, Status: state, State: state, Ports: m.Request.Ports, ExpiresAt: row.ExpiresAt})
 	}
 	return out, nil
+}
+
+// Reconciliation removes metadata before committing a delete or rolling back
+// an interrupted create. Read the intent first: once retired, the owner is gone.
+func (c *Client) removedFromInventory(ctx context.Context, row *database.Sandbox) (bool, error) {
+	repo := c.repo.WithContext(ctx)
+	op, err := repo.Pending(kind, row.NativeID)
+	if err != nil {
+		return false, err
+	}
+	owner, err := repo.FindByNativeID(row.NativeID)
+	if err != nil {
+		return false, err
+	}
+	if owner == nil {
+		return true, nil
+	}
+	if owner.RuntimeKind != kind || owner.ID != row.ID || owner.AttemptToken != row.AttemptToken {
+		return false, nil
+	}
+	if op == nil || op.NativeID != row.NativeID || op.PublicID != row.ID || op.Token != row.AttemptToken {
+		return false, nil
+	}
+	if op.Kind == "create" {
+		// A create awaiting adoption must still have its metadata. Only skip
+		// the row once rollback has removed the entire instance directory.
+		_, err := os.Stat(c.path(row.NativeID))
+		if !errors.Is(err, os.ErrNotExist) {
+			return false, err
+		}
+	} else if op.Kind != "delete" {
+		return false, nil
+	}
+	return true, validateIntent(*op)
 }
 
 func (c *Client) Routing(ctx context.Context, id string) (runtimeio.RoutingState, error) {

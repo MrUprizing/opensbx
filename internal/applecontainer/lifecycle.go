@@ -3,6 +3,7 @@ package applecontainer
 import (
 	"context"
 	"errors"
+	"maps"
 	"time"
 
 	"opensbx/internal/database"
@@ -73,77 +74,112 @@ func (c *Client) Stop(ctx context.Context, id string) error {
 	defer unlock()
 	return c.stopLocked(ctx, id)
 }
-func (c *Client) startLocked(ctx context.Context, id string) (runtimeio.RestartResponse, error) {
-	info, err := c.lookup(ctx, id)
-	if err != nil {
-		return runtimeio.RestartResponse{}, err
-	}
-	if info.Status.State == "running" {
-		return runtimeio.RestartResponse{}, sandbox.ErrAlreadyRunning
-	}
-	deadline := c.now().Add(runtimeio.DefaultTTL)
-	op, err := c.repo.BeginOperation("container", id, "start", &deadline)
-	if err != nil {
-		return runtimeio.RestartResponse{}, err
-	}
-	defer c.retryOperation(*op)
-	return c.finishStart(ctx, id, *op)
+
+type launchConfig struct {
+	image       string
+	cpus        float64
+	memoryBytes int64
+	ports       map[string]string
+	security    sandbox.SecurityPolicy
 }
 
-func (c *Client) finishStart(ctx context.Context, id string, op database.Operation) (runtimeio.RestartResponse, error) {
-	if _, err := c.run(ctx, nil, "start", id); err != nil {
-		return runtimeio.RestartResponse{}, err
+func verifyLaunchImage(info containerInfo, expected string) error {
+	ref := info.Configuration.Image.Reference
+	if ref == "" || expected != "" && ref != expected {
+		return errors.New("runtime: Apple container image identity mismatch")
 	}
-	c.clearFinished(id)
-	c.scheduleDeadline(id, *op.Deadline, op.Deadline.Sub(c.now()))
-	info, err := c.lookup(ctx, id)
+	return nil
+}
+
+// A successful CLI invocation alone cannot confirm the guest or its configuration.
+func (c *Client) verifyLaunch(ctx context.Context, id string, want launchConfig, running bool) error {
+	info, err := c.inventoryEntry(ctx, id)
 	if err != nil {
-		return runtimeio.RestartResponse{}, err
+		return err
+	}
+	if running && info.Status.State != "running" {
+		return sandbox.ErrNotRunning
+	}
+	if err := verifyLaunchImage(info, want.image); err != nil {
+		return err
+	}
+	if err := verifySecurity(info, want.security); err != nil {
+		return err
 	}
 	ports, err := networkPorts(info)
 	if err != nil {
-		return runtimeio.RestartResponse{}, err
+		return err
 	}
-	if err := c.repo.CompleteOperation(op, database.JSONMap(ports), op.Deadline); err != nil {
-		return runtimeio.RestartResponse{}, err
+	cfg := info.Configuration
+	if cfg.Resources.CPUs != want.cpus || cfg.Resources.MemoryInBytes != want.memoryBytes || !maps.Equal(ports, want.ports) {
+		return errors.New("runtime: Apple container did not confirm the requested resources or published ports")
 	}
-	return runtimeio.RestartResponse{Status: "started", Ports: keys(ports), ExpiresAt: op.Deadline}, nil
+	return nil
 }
+
 func (c *Client) Start(ctx context.Context, id string) (runtimeio.RestartResponse, error) {
-	unlock, lockErr := c.lifecycle.Lock(ctx, id)
-	if lockErr != nil {
-		return runtimeio.RestartResponse{}, lockErr
-	}
-	defer unlock()
-	return c.startLocked(ctx, id)
+	return c.start(ctx, id, false)
 }
+
 func (c *Client) Restart(ctx context.Context, id string) (runtimeio.RestartResponse, error) {
+	return c.start(ctx, id, true)
+}
+
+func (c *Client) start(ctx context.Context, id string, restart bool) (runtimeio.RestartResponse, error) {
 	unlock, lockErr := c.lifecycle.Lock(ctx, id)
 	if lockErr != nil {
 		return runtimeio.RestartResponse{}, lockErr
 	}
 	defer unlock()
-	info, err := c.lookup(ctx, id)
+	row, err := c.owned(id)
 	if err != nil {
 		return runtimeio.RestartResponse{}, err
 	}
+	info, err := c.inventoryEntry(ctx, id)
+	if err != nil {
+		return runtimeio.RestartResponse{}, err
+	}
+	if err := verifySecurity(info, *row.Security); err != nil {
+		return runtimeio.RestartResponse{}, err
+	}
+	kind := "start"
+	if restart {
+		kind = "restart"
+	} else if info.Status.State == "running" {
+		return runtimeio.RestartResponse{}, sandbox.ErrAlreadyRunning
+	}
+	if err := verifyLaunchImage(info, row.NativeImage); err != nil {
+		return runtimeio.RestartResponse{}, err
+	}
+	cfg := info.Configuration
+	want := launchConfig{
+		image: cfg.Image.Reference, cpus: cfg.Resources.CPUs, memoryBytes: cfg.Resources.MemoryInBytes,
+		ports: row.Ports, security: *row.Security,
+	}
 	deadline := c.now().Add(runtimeio.DefaultTTL)
-	op, err := c.repo.BeginOperation("container", id, "restart", &deadline)
+	op, err := c.repo.BeginOperation("container", id, kind, &deadline)
 	if err != nil {
 		return runtimeio.RestartResponse{}, err
 	}
 	defer c.retryOperation(*op)
-	if info.Status.State != "stopped" {
+	if restart && info.Status.State != "stopped" {
 		if _, err := c.run(ctx, nil, "stop", id); err != nil {
 			return runtimeio.RestartResponse{}, err
 		}
 	}
 	// Never recreate an existing sandbox to repair a port collision.
-	result, err := c.finishStart(ctx, id, *op)
-	if err == nil {
-		result.Status = "restarted"
+	if _, err := c.run(ctx, nil, "start", id); err != nil {
+		return runtimeio.RestartResponse{}, err
 	}
-	return result, err
+	if err := c.verifyLaunch(ctx, id, want, true); err != nil {
+		return runtimeio.RestartResponse{}, err
+	}
+	if err := c.repo.CompleteOperation(*op, database.JSONMap(want.ports), op.Deadline); err != nil {
+		return runtimeio.RestartResponse{}, err
+	}
+	c.clearFinished(id)
+	c.scheduleDeadline(id, deadline, deadline.Sub(c.now()))
+	return runtimeio.RestartResponse{Status: kind + "ed", Ports: keys(want.ports), ExpiresAt: op.Deadline}, nil
 }
 
 func (c *Client) Remove(ctx context.Context, id string) error {

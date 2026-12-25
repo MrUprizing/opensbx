@@ -41,7 +41,11 @@ func (e *engineFake) Create(ctx context.Context, req CreateSandboxRequest) (Crea
 	}
 	if e.createRow {
 		row := database.Sandbox{RuntimeKind: "fake", AttemptToken: e.nativeID, ID: req.PublicID, NativeID: e.nativeID, Name: "fixture", ImageRoot: req.ImageRoot, NativeImage: req.Image, Ports: database.JSONMap{"3000/tcp": "39001"}, Port: "3000/tcp", Security: &req.Security}
-		if err := e.repo.Save(row); err != nil {
+		op := database.Operation{ID: "fake:" + row.ID, Kind: "create", PublicID: row.ID, PublicName: row.Name, NativeID: row.NativeID, RuntimeKind: row.RuntimeKind, Token: row.AttemptToken}
+		if err := e.repo.BeginCreate(op); err != nil {
+			return CreateSandboxResponse{}, err
+		}
+		if err := e.repo.CommitCreation(op, row); err != nil {
 			return CreateSandboxResponse{}, err
 		}
 	}

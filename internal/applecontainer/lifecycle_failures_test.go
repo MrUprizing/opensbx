@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"strings"
 	"testing"
 	"time"
 
@@ -87,7 +88,7 @@ func TestRenewStoppedSandboxDoesNotScheduleExpiration(t *testing.T) {
 
 func TestPendingStartBlocksOtherMutations(t *testing.T) {
 	list := inventoryStep(listJSON(fixtureID, "stopped", "[]"))
-	c, repo, _ := lifecycleFixture(t, expectCLI(t, list, list, list))
+	c, repo, _ := lifecycleFixture(t, expectCLI(t, list, list, list, inventoryStep(listJSON(fixtureID, "running", "[]"))))
 	require.NoError(t, repo.CreateOwnership(fixtureOwner()))
 	op, err := repo.BeginOperation("container", fixtureID, "start", timePointer(c.now().Add(time.Hour)))
 	require.NoError(t, err)
@@ -99,9 +100,24 @@ func TestPendingStartBlocksOtherMutations(t *testing.T) {
 	require.ErrorContains(t, err, "pending start")
 	_, err = c.Restart(ctx, fixtureID)
 	require.ErrorContains(t, err, "pending start")
+	// Native start may have succeeded even though its confirmation is pending.
+	require.ErrorContains(t, c.RenewExpiration(ctx, fixtureID, 60), "pending start")
 	pending, err := repo.Pending("container", fixtureID)
 	require.NoError(t, err)
 	require.Equal(t, op, pending)
+	require.Nil(t, c.getTimerEntry(fixtureID))
+}
+
+func TestStartAndRestartRequireOwnershipAndReadableInventoryBeforeIntent(t *testing.T) {
+	c, repo, _ := lifecycleFixture(t, expectCLI(t, inventoryStep("null"), inventoryStep("[]")))
+	_, err := c.Start(t.Context(), fixtureID)
+	require.ErrorIs(t, err, sandbox.ErrNotFound)
+	require.NoError(t, repo.CreateOwnership(fixtureOwner()))
+	_, err = c.Restart(t.Context(), fixtureID)
+	require.ErrorContains(t, err, "invalid container list")
+	_, err = c.Start(t.Context(), fixtureID)
+	require.ErrorIs(t, err, sandbox.ErrNotFound)
+	require.NoError(t, repo.RequireIdle("container", fixtureID))
 	require.Nil(t, c.getTimerEntry(fixtureID))
 }
 
@@ -202,6 +218,61 @@ func TestAmbiguousLifecycleFailuresKeepPendingWork(t *testing.T) {
 			require.Equal(t, tc.kind, op.Kind)
 		})
 	}
+}
+
+func TestStartAndRestartRequireConfirmedRunningConfiguration(t *testing.T) {
+	running := listJSON(fixtureID, "running", "[]")
+	for _, kind := range []string{"start", "restart"} {
+		for name, after := range map[string]string{
+			"missing":   "[]",
+			"stopped":   listJSON(fixtureID, "stopped", "[]"),
+			"stopping":  listJSON(fixtureID, "stopping", "[]"),
+			"unknown":   listJSON(fixtureID, "unknown", "[]"),
+			"ownership": strings.Replace(running, ownerLabel, "other", 1),
+			"image":     strings.Replace(running, "node:24", "node:25", 1),
+			"memory":    strings.Replace(running, "1073741824", "536870912", 1),
+			"CPU":       strings.Replace(running, `"CPUs":1`, `"CPUs":2`, 1),
+			"ports":     listJSON(fixtureID, "running", `[{"HostPort":43210,"ContainerPort":80,"Proto":"tcp"}]`),
+		} {
+			t.Run(kind+"/"+name, func(t *testing.T) {
+				steps := []cliStep{inventoryStep(listJSON(fixtureID, "stopped", "[]"))}
+				if kind == "restart" {
+					steps = []cliStep{inventoryStep(running), {argv: "stop " + fixtureID}}
+				}
+				steps = append(steps, cliStep{argv: "start " + fixtureID}, inventoryStep(after))
+				c, repo, _ := lifecycleFixture(t, expectCLI(t, steps...))
+				row := fixtureOwner()
+				row.NativeImage = "node:24"
+				require.NoError(t, repo.CreateOwnership(row))
+				call := c.Start
+				if kind == "restart" {
+					call = c.Restart
+				}
+				result, err := call(t.Context(), fixtureID)
+				require.Error(t, err)
+				require.Zero(t, result)
+				op, err := repo.Pending("container", fixtureID)
+				require.NoError(t, err)
+				require.NotNil(t, op)
+				require.Equal(t, kind, op.Kind)
+				stored, err := repo.FindByID(row.ID)
+				require.NoError(t, err)
+				require.NotNil(t, stored)
+				require.Nil(t, stored.ExpiresAt)
+				require.Empty(t, stored.Ports)
+			})
+		}
+	}
+}
+
+func TestStartRejectsImageMismatchBeforeMutation(t *testing.T) {
+	c, repo, _ := lifecycleFixture(t, expectCLI(t, inventoryStep(listJSON(fixtureID, "stopped", "[]"))))
+	row := fixtureOwner()
+	row.NativeImage = "node:25"
+	require.NoError(t, repo.CreateOwnership(row))
+	_, err := c.Start(t.Context(), fixtureID)
+	require.ErrorContains(t, err, "image identity mismatch")
+	require.NoError(t, repo.RequireIdle("container", fixtureID))
 }
 
 func TestExpiryRetriesOwnershipReadFailureWithoutStopping(t *testing.T) {

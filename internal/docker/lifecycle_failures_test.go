@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"net/http"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -84,6 +85,24 @@ func TestMissingContainerDuringLifecycle(t *testing.T) {
 	require.NotNil(t, row)
 	require.Nil(t, row.ExpiresAt)
 	require.NotContains(t, f.requests, "POST /containers/container-1/restart")
+	require.NoError(t, c.Remove(t.Context(), id))
+	require.NotContains(t, f.requests, "DELETE /containers/container-1")
+	requireNoCreatedSandbox(t, c, id)
+}
+
+func TestStopDefersWhenOwnedContainerHasNoState(t *testing.T) {
+	c, f := newOwnedFixture(t)
+	const inspect = "GET /containers/container-1/json"
+	f.handlers[inspect] = dockerJSON(`{"Id":"container-1","Config":{"Labels":{"io.opensbx.attempt":"attempt-container-1"}}}`)
+	err := c.Stop(t.Context(), f.containerID)
+	require.True(t, runtimeio.IsDeferredRecovery(err))
+	require.Equal(t, []string{inspect}, f.requests)
+	op, err := c.repo.Pending("docker", f.containerID)
+	require.NoError(t, err)
+	require.NotNil(t, op)
+	delete(f.handlers, inspect)
+	require.NoError(t, c.recovery.Run(t.Context(), op.ID))
+	require.NoError(t, c.repo.RequireIdle("docker", f.containerID))
 }
 
 func TestOwnershipFailurePreservesIntentWithoutMutation(t *testing.T) {
@@ -158,9 +177,9 @@ func TestCreateFailureRollsBackUnconfirmedGuest(t *testing.T) {
 			req.Security.ReadOnly = true
 			switch failure {
 			case "warning":
-				f.handlers["POST /containers/create"] = dockerJSON(`{"Id":"container-1","Warnings":["unsupported option"]}`)
+				f.createWarning = true
 			case "inspect":
-				f.fail["GET /containers/container-1/json"] = 500
+				f.responses = map[string][]int{"GET /containers/container-1/json": {500, 0}}
 			case "policy changed":
 				var inspected atomic.Bool
 				f.handlers["GET /containers/container-1/json"] = func(w http.ResponseWriter, _ *http.Request) {
@@ -244,6 +263,9 @@ func TestNameReservationDistinguishesExistingAndInFlightOwners(t *testing.T) {
 func TestCreateRollsBackWhenShutdownStartsBeforeBinding(t *testing.T) {
 	c, f := newDockerFixture(t)
 	f.handlers["POST /containers/create"] = func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		f.containerLabels = map[string]string{ownerLabel: strings.TrimPrefix(r.URL.Query().Get("name"), "opensbx-")}
+		f.mu.Unlock()
 		ctx, cancel := context.WithCancel(t.Context())
 		cancel()
 		c.Shutdown(ctx)

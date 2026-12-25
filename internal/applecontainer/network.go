@@ -23,12 +23,19 @@ func keys(m map[string]string) []string {
 }
 
 func networkPorts(info containerInfo) (map[string]string, error) {
+	if info.Configuration.PublishedPorts == nil {
+		return nil, errors.New("missing Apple published port configuration")
+	}
 	ports := make(map[string]string, len(info.Configuration.PublishedPorts))
 	for _, p := range info.Configuration.PublishedPorts {
-		if p.HostPort < 2 || p.HostPort > 65535 || p.ContainerPort < 2 || p.ContainerPort > 65535 || (p.Proto != "tcp" && p.Proto != "udp") || p.Count > 1 {
+		if p.HostPort < 2 || p.HostPort > 65535 || p.ContainerPort < 2 || p.ContainerPort > 65535 || (p.Proto != "tcp" && p.Proto != "udp") || p.Count < 0 || p.Count > 1 {
 			return nil, errors.New("unexpected Apple published port configuration")
 		}
-		ports[strconv.Itoa(p.ContainerPort)+"/"+p.Proto] = strconv.Itoa(p.HostPort)
+		key := strconv.Itoa(p.ContainerPort) + "/" + p.Proto
+		if _, exists := ports[key]; exists {
+			return nil, errors.New("duplicate Apple published port configuration")
+		}
+		ports[key] = strconv.Itoa(p.HostPort)
 	}
 	return ports, nil
 }

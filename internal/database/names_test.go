@@ -190,3 +190,18 @@ func TestOpenRejectsUnversionedOwnershipWithoutDestroyingData(t *testing.T) {
 	require.NoError(t, db.QueryRow(`SELECT count(*) FROM sandboxes WHERE runtime_kind = 'docker' AND name = 'web'`).Scan(&count))
 	require.Equal(t, 2, count)
 }
+
+func TestAmbiguousOwnerFailsClosedEvenAfterIndexLoss(t *testing.T) {
+	r := executionRepo(t, ":memory:")
+	require.NoError(t, r.db.Exec("DROP INDEX idx_sandboxes_runtime_name").Error)
+	for _, id := range []string{"one", "two"} {
+		require.NoError(t, r.CreateOwnership(Sandbox{ID: id, NativeID: id, AttemptToken: id, Name: "web",
+			RuntimeKind: "docker", Isolation: "default", Security: testsupport.CompatiblePolicy()}))
+	}
+	owner, _, err := r.FindRoutingState("web", "docker")
+	require.ErrorIs(t, err, sandbox.ErrConflict)
+	require.Nil(t, owner)
+	owner, err = r.NamedOwner("docker", "web")
+	require.ErrorIs(t, err, sandbox.ErrConflict)
+	require.Nil(t, owner)
+}

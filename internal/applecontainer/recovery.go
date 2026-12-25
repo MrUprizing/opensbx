@@ -39,16 +39,15 @@ func validateIntent(op database.Operation) error {
 	if op.RuntimeKind != "container" || !validID(op.NativeID) {
 		return errors.New("invalid recovery runtime or native identity")
 	}
+	if op.Token != op.NativeID {
+		return errors.New("recovery intent lacks exact ownership token")
+	}
 	switch op.Kind {
-	case "create":
-		if op.Token != op.NativeID {
-			return errors.New("creation intent lacks exact ownership token")
-		}
 	case "start", "restart":
 		if op.Deadline == nil {
 			return errors.New("start/restart intent lacks an absolute deadline")
 		}
-	case "stop", "delete":
+	case "create", "stop", "delete":
 	default:
 		return fmt.Errorf("unknown pending operation %q", op.Kind)
 	}
@@ -94,14 +93,11 @@ func (c *Client) reconcile(ctx context.Context, op database.Operation) error {
 	if err := repo.ValidateOperation(op); err != nil {
 		return err
 	}
-	inventory, err := c.inventory(ctx)
-	if err != nil {
+	info, err := c.inventoryEntry(ctx, op.NativeID)
+	if err != nil && !errors.Is(err, sandbox.ErrNotFound) {
 		return err
 	}
-	info, found := inventory[op.NativeID]
-	if found && info.Configuration.Labels[ownerLabel] != op.NativeID {
-		return fmt.Errorf("native ownership label mismatch for %s; refusing recovery mutation", op.NativeID)
-	}
+	found := err == nil
 	switch op.Kind {
 	case "create", "delete":
 		if found {
@@ -146,6 +142,9 @@ func (c *Client) reconcile(ctx context.Context, op database.Operation) error {
 				if row == nil {
 					return sandbox.ErrNotFound
 				}
+				if err := verifyLaunchImage(info, row.NativeImage); err != nil {
+					return err
+				}
 				if verifySecurity(info, *row.Security) != nil {
 					if err := c.stopNative(ctx, op.NativeID); err != nil {
 						return runtimeio.DeferRecovery(err)
@@ -163,6 +162,7 @@ func (c *Client) reconcile(ctx context.Context, op database.Operation) error {
 			return err
 		}
 		if deadline != nil {
+			c.clearFinished(op.NativeID)
 			c.scheduleDeadline(op.NativeID, *deadline, deadline.Sub(c.now()))
 		} else {
 			c.clearTimer(op.NativeID)

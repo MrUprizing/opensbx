@@ -40,7 +40,7 @@ func (c *Client) attachSession(ctx context.Context, id string, opts moby.ExecCre
 	if err := c.verifyOwnerSecurity(row, native); err != nil {
 		return "", empty, err
 	}
-	if native.State == nil || !native.State.Running || native.State.Paused {
+	if !isRunning(native.State) {
 		return "", empty, sandbox.ErrNotRunning
 	}
 	if err := c.checkWorkingDir(ctx, id, opts.WorkingDir); err != nil {

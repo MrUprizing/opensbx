@@ -300,6 +300,7 @@ func TestCreateIntentRemainsUntilRuntimeioProvenanceAdoption(t *testing.T) {
 	db := database.New(t.TempDir() + "/await-adoption.db")
 	repo := database.NewRepository(db)
 	nativeID := ""
+	state := "stopped"
 	runner := &scriptedRunner{t: t}
 	runner.run = func(args []string, _ io.Reader, out, _ io.Writer) error {
 		switch {
@@ -312,6 +313,9 @@ func TestCreateIntentRemainsUntilRuntimeioProvenanceAdoption(t *testing.T) {
 				return fmt.Errorf("native create ran without the exact public/native intent: ops=%+v err=%v", ops, err)
 			}
 		case len(args) == 2 && args[0] == "start" && args[1] == nativeID:
+			state = "running"
+		case reflect.DeepEqual(args, []string{"list", "--all", "--format", "json"}):
+			_, _ = io.WriteString(out, strings.NewReplacer("node:24", imageRef, "1073741824", "268435456").Replace(listJSON(nativeID, state, "[]")))
 		default:
 			return fmt.Errorf("unexpected create/adoption command %#v", args)
 		}

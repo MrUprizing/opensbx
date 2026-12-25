@@ -195,6 +195,11 @@ func TestRouteRejectsOwnershipDeletedOrReplacedDuringNativeSnapshot(t *testing.T
 }
 
 func TestSingleflightSeparatesReplacementOwnershipSnapshots(t *testing.T) {
+	t.Run("replacement", func(t *testing.T) { checkRouteChange(t, false) })
+	t.Run("same owner restart", func(t *testing.T) { checkRouteChange(t, true) })
+}
+
+func checkRouteChange(t *testing.T, restart bool) {
 	app, runtime, _, repo, _, _, _ := openPreparedService(t, sandbox.Capabilities{Runtime: "fake", Version: "1"})
 	const publicID = "sbx-route-key"
 	original := database.Sandbox{Security: testsupport.CompatiblePolicy(), ID: publicID, NativeID: "native-old", RuntimeKind: "fake", AttemptToken: "old-token", Name: "keyed", Port: "3000/tcp", Ports: database.JSONMap{"3000/tcp": "39001"}}
@@ -228,12 +233,22 @@ func TestSingleflightSeparatesReplacementOwnershipSnapshots(t *testing.T) {
 		unblock()
 		t.Fatal("original route did not hold its backend snapshot")
 	}
-	replacement := original
-	replacement.NativeID = "native-new"
-	replacement.AttemptToken = "new-token"
-	if err := repo.Save(replacement); err != nil {
-		unblock()
-		t.Fatal(err)
+	if restart {
+		op, err := repo.BeginOperation("fake", original.NativeID, "restart", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		runtime.routeValues[original.NativeID] = runtime.routeValues["native-new"]
+		if err := repo.CompleteOperation(*op, database.JSONMap{"3000/tcp": "39002"}, nil); err != nil {
+			t.Fatal(err)
+		}
+	} else {
+		replacement := original
+		replacement.NativeID = "native-new"
+		replacement.AttemptToken = "new-token"
+		if err := repo.Save(replacement); err != nil {
+			t.Fatal(err)
+		}
 	}
 	secondDone := make(chan struct {
 		port string

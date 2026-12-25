@@ -237,12 +237,24 @@ func TestCommandQueriesDuringRegistration(t *testing.T) {
 				err = <-execResult
 				if mode == "success" {
 					require.NoError(t, err)
+					waitCtx, cancelWait := context.WithCancel(ctx)
+					interrupted := make(chan error, 1)
+					go func() {
+						_, err := c.WaitCommand(waitCtx, fixtureID, id)
+						interrupted <- err
+					}()
+					synctest.Wait()
+					cancelWait()
+					require.ErrorIs(t, <-interrupted, context.Canceled)
+					require.False(t, process.isKilled())
 				} else {
 					require.Error(t, err)
 				}
 				wantExit := 0
-				if mode == "pipe" || mode == "start" {
+				if mode != "success" {
 					wantExit = 125
+				}
+				if mode == "pipe" || mode == "start" {
 					for range 2 {
 						assert.ErrorContains(t, <-logs, "no longer retained")
 					}

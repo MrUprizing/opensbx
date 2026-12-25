@@ -239,9 +239,8 @@ func (s *Service) Route(ctx context.Context, name string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	// Do not share an earlier owner's in-flight native snapshot with a replacement
-	// that reuses the same public ID. No result is cached after the flight ends.
-	key := fmt.Sprintf("%q:%q:%q:%q", row.ID, row.NativeID, row.RuntimeKind, row.AttemptToken)
+	// A restart can replace the published port without changing ownership.
+	key := fmt.Sprintf("%q:%q:%q:%q:%d", row.ID, row.NativeID, row.RuntimeKind, row.AttemptToken, row.Generation)
 	wait := s.routes.DoChan(key, func() (any, error) {
 		readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 		defer cancel()
@@ -263,7 +262,8 @@ func (s *Service) Route(ctx context.Context, name string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if current.ID != row.ID || current.NativeID != row.NativeID || current.RuntimeKind != row.RuntimeKind || current.AttemptToken != row.AttemptToken {
+	if current.ID != row.ID || current.NativeID != row.NativeID || current.RuntimeKind != row.RuntimeKind ||
+		current.AttemptToken != row.AttemptToken || current.Generation != row.Generation {
 		return "", sandbox.ErrNotFound
 	}
 	if !route.Running {

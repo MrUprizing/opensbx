@@ -6,7 +6,6 @@ import (
 	"io"
 	"strings"
 
-	moby "github.com/moby/moby/client"
 	"opensbx/internal/runtimeio"
 	"opensbx/internal/sandbox"
 	"opensbx/internal/terminaltext"
@@ -16,24 +15,6 @@ import (
 func (c *Client) file(ctx context.Context, id, path, script string, stdin io.Reader) (string, error) {
 	if err := runtimeio.ValidateGuestPath(path); err != nil {
 		return "", err
-	}
-	// File operations launch their own guest exec, outside ExecCommand.
-	row, err := c.repo.WithContext(ctx).FindByNativeID(id)
-	if err != nil {
-		return "", err
-	}
-	if row == nil {
-		return "", sandbox.ErrNotFound
-	}
-	info, err := c.cli.ContainerInspect(ctx, id, moby.ContainerInspectOptions{})
-	if err != nil {
-		return "", wrapNotFound(err)
-	}
-	if err := c.verifyOwnerSecurity(row, info.Container); err != nil {
-		return "", err
-	}
-	if state := info.Container.State; state == nil || !state.Running || state.Paused || state.Restarting {
-		return "", sandbox.ErrNotRunning
 	}
 	cmd := []string{"/bin/sh", "-c", runtimeio.FilePath + script, "opensbx-file", path}
 	result, err := c.execWithStdin(ctx, id, cmd, stdin)
@@ -65,11 +46,7 @@ func (c *Client) WriteFile(ctx context.Context, id, path, content string) error 
 	if strings.HasSuffix(path, "/") {
 		return fmt.Errorf("%w: guest file path cannot end in /", sandbox.ErrInvalidInput)
 	}
-	// file prefixes relative paths with ./; the extra slash also covers /file.
-	if _, err := c.file(ctx, id, path, runtimeio.MakeParentsScript, nil); err != nil {
-		return err
-	}
-	_, err := c.file(ctx, id, path, `cat > "$1"`, strings.NewReader(content))
+	_, err := c.file(ctx, id, path, runtimeio.MakeParentsScript+` && cat > "$1"`, strings.NewReader(content))
 	return err
 }
 

@@ -54,6 +54,7 @@ type Sandbox struct {
 	RuntimeKind   string                  `gorm:"not null;check:runtime_kind <> ''"`
 	Isolation     string                  `gorm:"not null;check:runtime_kind <> 'docker' OR isolation IN ('default','gvisor')"`
 	AttemptToken  string                  `gorm:"not null;check:attempt_token <> ''"`
+	Generation    int64                   `gorm:"not null"` // Advances with each committed lifecycle transition.
 	ExpiresAt     *time.Time              // Absolute deadline, not the next transient retry time.
 	Name          string                  `gorm:"index"`
 	Tags          map[string]string       `gorm:"-"`
@@ -64,14 +65,14 @@ type Sandbox struct {
 // Operation is a write-ahead intent, not evidence that a native call completed.
 // NativeName and Token identify even a create whose response was lost.
 type Operation struct {
-	ID          string `gorm:"primaryKey"`
+	ID          string `gorm:"primaryKey;not null;check:id <> ''"`
 	RuntimeKind string `gorm:"index;not null;check:runtime_kind <> ''"`
 	PublicID    string `gorm:"index;not null;check:public_id <> ''"`
-	PublicName  string // Reserved public name, independent of the native recovery reference.
-	NativeID    string `gorm:"index"`
-	NativeName  string
+	PublicName  string `gorm:"not null"`       // Reserved public name, independent of the native recovery reference.
+	NativeID    string `gorm:"index;not null"` // Empty while a create response is unknown.
+	NativeName  string `gorm:"not null"`
 	Token       string `gorm:"not null;check:token <> ''"`
-	Kind        string
+	Kind        string `gorm:"not null;check:kind <> ''"`
 	Deadline    *time.Time
 }
 

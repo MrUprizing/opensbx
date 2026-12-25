@@ -1,7 +1,10 @@
 package database
 
 import (
+	"database/sql"
 	"fmt"
+	"slices"
+	"strings"
 
 	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
@@ -19,15 +22,27 @@ func New(path string) *gorm.DB {
 
 // Open initializes the daemon's private execution database.
 func Open(path string) (*gorm.DB, error) {
+	db, pool, err := connect(path)
+	if err != nil {
+		return nil, err
+	}
+	if err := db.Transaction(initialize); err != nil {
+		_ = pool.Close()
+		return nil, fmt.Errorf("database: initialize %s: %w", path, err)
+	}
+	return db, nil
+}
+
+func connect(path string) (*gorm.DB, *sql.DB, error) {
 	db, err := gorm.Open(sqlite.Open(path), &gorm.Config{
 		Logger: logger.Default.LogMode(logger.Silent),
 	})
 	if err != nil {
-		return nil, fmt.Errorf("database: open %s: %w", path, err)
+		return nil, nil, fmt.Errorf("database: open %s: %w", path, err)
 	}
 	pool, err := db.DB()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	// SQLite allows only one writer. Queue short transactions in database/sql
 	// instead of racing deferred read-to-write upgrades across connections.
@@ -35,13 +50,9 @@ func Open(path string) (*gorm.DB, error) {
 	pool.SetMaxOpenConns(1)
 	if err := db.Exec("PRAGMA busy_timeout = 250").Error; err != nil {
 		_ = pool.Close()
-		return nil, fmt.Errorf("database: set busy timeout: %w", err)
+		return nil, nil, fmt.Errorf("database: set busy timeout: %w", err)
 	}
-	if err := db.Transaction(initialize); err != nil {
-		_ = pool.Close()
-		return nil, fmt.Errorf("database: initialize %s: %w", path, err)
-	}
-	return db, nil
+	return db, pool, nil
 }
 
 // Only an empty database may acquire the current schema. Publish the marker
@@ -56,11 +67,38 @@ func initialize(tx *gorm.DB) error {
 		return err
 	}
 	if app == applicationID && version == schemaVersion {
-		return nil
+		// Compare against a fresh schema, never run migrations on user state.
+		expected, err := referenceDDL()
+		if err != nil {
+			return err
+		}
+		actual, err := schemaDDL(tx)
+		if err != nil {
+			return err
+		}
+		if slices.Equal(actual, expected) {
+			return nil
+		}
 	}
 	if app != 0 || version != 0 || objects != 0 {
 		return fmt.Errorf("incompatible execution database (schema %d); back up the existing state and select a fresh --data-dir", version)
 	}
+	return createSchema(tx)
+}
+
+func referenceDDL() ([]string, error) {
+	db, pool, err := connect(":memory:")
+	if err != nil {
+		return nil, err
+	}
+	defer pool.Close()
+	if err := createSchema(db); err != nil {
+		return nil, err
+	}
+	return schemaDDL(db)
+}
+
+func createSchema(tx *gorm.DB) error {
 	if err := tx.Migrator().CreateTable(&Sandbox{}, &sandboxTag{}, &Command{}, &Operation{}, &Snapshot{}, &WarmHistory{}); err != nil {
 		return err
 	}
@@ -72,4 +110,21 @@ func initialize(tx *gorm.DB) error {
 				BEGIN DELETE FROM sandbox_tags WHERE sandbox_id = OLD.id; END;
 			PRAGMA application_id = %d;
 			PRAGMA user_version = %d;`, applicationID, schemaVersion)).Error
+}
+
+// Compare complete definitions, including partial predicates and triggers.
+// GORM emits trailing named CHECK constraints in Go map iteration order.
+func schemaDDL(db *gorm.DB) ([]string, error) {
+	var ddl []string
+	if err := db.Raw(`SELECT sql FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*' ORDER BY type, name`).Scan(&ddl).Error; err != nil {
+		return nil, err
+	}
+	for i, sql := range ddl {
+		if strings.HasPrefix(sql, "CREATE TABLE ") && strings.HasSuffix(sql, ")") {
+			parts := strings.Split(strings.TrimSuffix(sql, ")"), ",CONSTRAINT ")
+			slices.Sort(parts[1:])
+			ddl[i] = strings.Join(parts, ",CONSTRAINT ") + ")"
+		}
+	}
+	return ddl, nil
 }

@@ -89,18 +89,7 @@ func (c *Client) Session(ctx context.Context, id string, req sandbox.ProcessRequ
 			defer func() { _ = reader.Close(); _ = session.Input.Close(); <-done }()
 			in = reader
 		}
-		if runner, ok := c.runner.(cliRunner); ok {
-			cmd := exec.CommandContext(ctx, runner.path, args...)
-			cmd.Env, cmd.Stdin, cmd.Stdout, cmd.Stderr = cliEnv(), in, session.Out, session.Err
-			cmd.WaitDelay = 3 * time.Second
-			if err = cmd.Start(); err == nil {
-				release()
-				err = cmd.Wait()
-			}
-		} else {
-			release()
-			err = c.runner.Run(ctx, args, in, session.Out, session.Err)
-		}
+		err = c.runAttached(ctx, args, in, session.Out, session.Err, release)
 	}
 	if ctx.Err() != nil {
 		return 0, ctx.Err()

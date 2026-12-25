@@ -26,12 +26,10 @@ func TestLifecycleReportsPostMutationInspectFailure(t *testing.T) {
 			dc, fixture := newDockerFixture(t)
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 			defer cancel()
-			sequence := []int{http.StatusInternalServerError}
+			sequence := []int{0, http.StatusInternalServerError}
 			if operation == "start" {
 				sequence = []int{0, 0, http.StatusInternalServerError}
 				fixture.running = false
-			} else if operation == "restart" {
-				sequence = []int{0, http.StatusInternalServerError}
 			}
 			fixture.responses = map[string][]int{"GET /containers/container-1/json": sequence}
 			var err error
@@ -52,7 +50,7 @@ func TestLifecycleReportsPostMutationInspectFailure(t *testing.T) {
 			var expected []string
 			switch operation {
 			case "create":
-				expected = []string{"GET /images/alpine/json", "POST /containers/create", "POST /containers/container-1/start", "GET /containers/container-1/json", "DELETE /containers/container-1"}
+				expected = []string{"GET /images/alpine/json", "POST /containers/create", "GET /containers/container-1/json", "POST /containers/container-1/start", "GET /containers/container-1/json", "GET /containers/container-1/json", "DELETE /containers/container-1"}
 			case "start":
 				expected = []string{"GET /containers/container-1/json", "GET /containers/container-1/json", "POST /containers/container-1/start", "GET /containers/container-1/json"}
 			case "restart":
@@ -176,11 +174,7 @@ func TestFileOperationsRejectNonzeroGuestExit(t *testing.T) {
 		t.Run(operation, func(t *testing.T) {
 			dc, fixture := newDockerFixture(t)
 			seedDockerLifecycleOwner(t, dc, "container-1")
-			if operation == "write" {
-				fixture.directExecExitCodes = []int{0, 23}
-			} else {
-				fixture.directExecExitCode = 23
-			}
+			fixture.directExecExitCode = 23
 			fixture.directExecStdout = []byte("partial output")
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 			defer cancel()
@@ -204,20 +198,29 @@ func TestFileOperationsRejectNonzeroGuestExit(t *testing.T) {
 }
 
 func TestWriteFileStopsWhenGuestDirectoryCreationFails(t *testing.T) {
-	dc, fixture := newDockerFixture(t)
-	seedDockerLifecycleOwner(t, dc, "container-1")
+	if runtime.GOOS == "windows" {
+		t.Skip("guest scripts require /bin/sh")
+	}
+	dc, fixture := newOwnedFixture(t)
 	fixture.directExecExitCode = 23
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 
-	err := dc.WriteFile(ctx, "container-1", "/work/file", "content that must not be sent")
+	path := filepath.Join(t.TempDir(), "file")
+	err := dc.WriteFile(ctx, "container-1", path, "payload")
 	require.ErrorContains(t, err, "23")
 	fixture.mu.Lock()
 	created := append([]dockerExecCreate(nil), fixture.execCreates...)
 	stdin := append([]byte(nil), fixture.stdin...)
 	fixture.mu.Unlock()
-	require.Len(t, created, 1, "a failed mkdir must prevent the subsequent file-writing exec")
-	assert.Empty(t, stdin, "file contents must not be sent after directory creation failed")
+	require.Len(t, created, 1)
+	argv := append([]string(nil), created[0].Cmd...)
+	argv[2] = `mkdir() { return 23; }; ` + argv[2]
+	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
+	cmd.Stdin = bytes.NewReader(stdin)
+	require.Error(t, cmd.Run())
+	require.Equal(t, 23, cmd.ProcessState.ExitCode())
+	require.NoFileExists(t, path)
 }
 
 func TestWriteFilePreservesTrailingNewlinesInParent(t *testing.T) {
@@ -234,7 +237,7 @@ func TestWriteFilePreservesTrailingNewlinesInParent(t *testing.T) {
 	commands := append([]dockerExecCreate(nil), fixture.execCreates...)
 	input := bytes.Clone(fixture.stdin)
 	fixture.mu.Unlock()
-	require.Len(t, commands, 2)
+	require.Len(t, commands, 1)
 	for _, execution := range commands {
 		cmd := exec.CommandContext(t.Context(), execution.Cmd[0], execution.Cmd[1:]...)
 		cmd.Dir = dir
@@ -284,9 +287,7 @@ func TestWriteFileKeepsGuestPathOutOfShellSource(t *testing.T) {
 			fixture.mu.Lock()
 			commands := append([]dockerExecCreate(nil), fixture.execCreates...)
 			fixture.mu.Unlock()
-			if len(commands) != 2 {
-				t.Fatalf("WriteFile() created %d exec commands, want mkdir and write", len(commands))
-			}
+			require.Len(t, commands, 1)
 			for _, execution := range commands {
 				foundAsArgument := false
 				for _, arg := range execution.Cmd {
@@ -353,7 +354,7 @@ func TestFileOperationsProtectOptionLikeGuestPaths(t *testing.T) {
 func TestExecWithStdinBoundsCapturedOutput(t *testing.T) {
 	for _, stream := range []string{"stdout", "stderr"} {
 		t.Run(stream, func(t *testing.T) {
-			dc, fixture := newDockerFixture(t)
+			dc, fixture := newOwnedFixture(t)
 			largeOutput := bytes.Repeat([]byte("x"), (4<<20)+1)
 			if stream == "stdout" {
 				fixture.directExecStdout = largeOutput
@@ -372,7 +373,7 @@ func TestExecWithStdinBoundsCapturedOutput(t *testing.T) {
 }
 
 func TestExecWithStdinReturnsWhenCallerCancelsBlockedAttach(t *testing.T) {
-	dc, fixture := newDockerFixture(t)
+	dc, fixture := newOwnedFixture(t)
 	fixture.directExecBlockEntered = make(chan struct{})
 	fixture.directExecBlockRelease = make(chan struct{})
 	ctx, cancel := context.WithCancel(context.Background())
@@ -407,7 +408,7 @@ type failingInput struct{ err error }
 func (r failingInput) Read([]byte) (int, error) { return 0, r.err }
 
 func TestExecWithStdinPreservesInputReadFailure(t *testing.T) {
-	dc, _ := newDockerFixture(t)
+	dc, _ := newOwnedFixture(t)
 	inputErr := errors.New("input stream interrupted")
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()

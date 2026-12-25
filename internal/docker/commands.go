@@ -89,15 +89,12 @@ func (c *Client) ExecCommand(ctx context.Context, sandboxID string, req runtimei
 		return runtimeio.CommandDetail{}, err
 	}
 	// Verify sandbox is running.
-	info, err := c.cli.ContainerInspect(ctx, sandboxID, moby.ContainerInspectOptions{})
+	info, err := c.inspectOwned(ctx, sandboxID)
 	if err != nil {
-		return runtimeio.CommandDetail{}, wrapNotFound(err)
-	}
-	if !info.Container.State.Running {
-		return runtimeio.CommandDetail{}, sandbox.ErrNotRunning
-	}
-	if err := c.verifyStoredSecurity(ctx, sandboxID, info.Container); err != nil {
 		return runtimeio.CommandDetail{}, err
+	}
+	if !isRunning(info.State) {
+		return runtimeio.CommandDetail{}, sandbox.ErrNotRunning
 	}
 	if err := c.checkWorkingDir(ctx, sandboxID, req.Cwd); err != nil {
 		return runtimeio.CommandDetail{}, err
@@ -119,7 +116,7 @@ func (c *Client) ExecCommand(ctx context.Context, sandboxID string, req runtimei
 	for _, key := range envKeys {
 		envSlice = append(envSlice, key+"="+req.Env[key])
 	}
-	restoreEnv, compatibleEnv := identityEnvironment(info.Container.Config.Env, req.Env)
+	restoreEnv, compatibleEnv := identityEnvironment(info.Config.Env, req.Env)
 	wrapped := false
 	identityUnavailable := "shell-sensitive environment requires direct execution; command signals are unavailable"
 	if compatibleEnv {

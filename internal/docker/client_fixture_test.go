@@ -57,6 +57,7 @@ type dockerAPIFixture struct {
 	signalNoAck            bool
 	createBody             container.Config
 	createHost             container.HostConfig
+	createWarning          bool
 	runscRegistered        bool
 	xfsQuota               bool
 	defaultRuntime         string
@@ -74,8 +75,6 @@ type dockerAPIFixture struct {
 	directExecStdout       []byte
 	directExecStderr       []byte
 	directExecExitCode     int
-	directExecExitCodes    []int
-	directExecInspectCount int
 	directExecBlockEntered chan struct{}
 	directExecBlockRelease chan struct{}
 	stopDone               chan struct{}

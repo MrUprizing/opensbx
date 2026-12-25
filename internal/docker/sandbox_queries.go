@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"opensbx/internal/runtimeio"
+	"opensbx/internal/sandbox"
 
 	"github.com/moby/moby/api/types/container"
 	moby "github.com/moby/moby/client"
@@ -91,16 +92,22 @@ func (c *Client) List(ctx context.Context) ([]runtimeio.SandboxSummary, error) {
 	return summaries, nil
 }
 
-// Inspect returns a curated view of a sandbox.
-func (c *Client) Inspect(ctx context.Context, id string) (runtimeio.SandboxDetail, error) {
+func (c *Client) inspectOwned(ctx context.Context, id string) (container.InspectResponse, error) {
 	result, err := c.cli.ContainerInspect(ctx, id, moby.ContainerInspectOptions{})
 	if err != nil {
-		return runtimeio.SandboxDetail{}, wrapNotFound(err)
+		return container.InspectResponse{}, wrapNotFound(err)
 	}
+	return result.Container, c.verifyStoredSecurity(ctx, id, result.Container)
+}
 
-	info := result.Container
-	if err := c.verifyStoredSecurity(ctx, id, info); err != nil {
+// Inspect returns a curated view of a sandbox.
+func (c *Client) Inspect(ctx context.Context, id string) (runtimeio.SandboxDetail, error) {
+	info, err := c.inspectOwned(ctx, id)
+	if err != nil {
 		return runtimeio.SandboxDetail{}, err
+	}
+	if info.State == nil || info.NetworkSettings == nil || info.HostConfig == nil {
+		return runtimeio.SandboxDetail{}, fmt.Errorf("incomplete Docker inspection for %s", id)
 	}
 	detail := runtimeio.SandboxDetail{
 		ID:      info.ID,
@@ -127,6 +134,9 @@ func (c *Client) Inspect(ctx context.Context, id string) (runtimeio.SandboxDetai
 
 // Stats returns a curated snapshot of container resource usage.
 func (c *Client) Stats(ctx context.Context, id string) (runtimeio.SandboxStats, error) {
+	if _, err := c.inspectOwned(ctx, id); err != nil {
+		return runtimeio.SandboxStats{}, err
+	}
 	result, err := c.cli.ContainerStats(ctx, id, moby.ContainerStatsOptions{
 		Stream:                false,
 		IncludePreviousSample: true,
@@ -139,6 +149,9 @@ func (c *Client) Stats(ctx context.Context, id string) (runtimeio.SandboxStats, 
 	var raw container.StatsResponse
 	if err := json.NewDecoder(result.Body).Decode(&raw); err != nil {
 		return runtimeio.SandboxStats{}, fmt.Errorf("decode stats: %w", err)
+	}
+	if raw.ID != "" && raw.ID != id {
+		return runtimeio.SandboxStats{}, sandbox.ErrNotFound
 	}
 
 	// CPU % = (cpuDelta / systemDelta) * numCPUs * 100

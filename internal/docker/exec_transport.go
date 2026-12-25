@@ -77,18 +77,12 @@ func (b *synchronousBuffer) Write(p []byte) (int, error) {
 func (c *Client) execWithStdin(ctx context.Context, id string, cmd []string, stdin io.Reader) (execResult, error) {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
-	attachStdin := stdin != nil
-	execCfg, err := c.cli.ExecCreate(ctx, id, moby.ExecCreateOptions{
-		AttachStdin:  attachStdin,
+	execID, attached, err := c.attachSession(ctx, id, moby.ExecCreateOptions{
+		AttachStdin:  stdin != nil,
 		AttachStdout: true,
 		AttachStderr: true,
 		Cmd:          cmd,
 	})
-	if err != nil {
-		return execResult{}, wrapNotFound(err)
-	}
-
-	attached, err := c.cli.ExecAttach(ctx, execCfg.ID, moby.ExecAttachOptions{})
 	if err != nil {
 		return execResult{}, err
 	}
@@ -120,7 +114,7 @@ func (c *Client) execWithStdin(ctx context.Context, id string, cmd []string, std
 	}
 
 	// Only repeat inspection: the file operation may already have taken effect.
-	exitCode, err := c.waitExecExit(ctx, id, execCfg.ID)
+	exitCode, err := c.waitExecExit(ctx, id, execID)
 	if err != nil {
 		return execResult{}, err
 	}

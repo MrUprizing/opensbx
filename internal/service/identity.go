@@ -40,6 +40,7 @@ func (s *Service) reuse(ctx context.Context, owner *database.Sandbox, image sand
 		return sandbox.Created{}, err
 	}
 	state, action := detail.State, "reused"
+	generation := owner.Generation
 	switch state {
 	case "exited", "stopped":
 		state = "stopped"
@@ -49,6 +50,7 @@ func (s *Service) reuse(ctx context.Context, owner *database.Sandbox, image sand
 				return sandbox.Created{}, err
 			}
 			state, action, detail.Ports = "running", "started", started.Ports
+			generation++
 		}
 	case "running", "paused":
 	default:
@@ -62,6 +64,9 @@ func (s *Service) reuse(ctx context.Context, owner *database.Sandbox, image sand
 	}
 	if current == nil || current.ID != owner.ID || current.NativeID != owner.NativeID || current.AttemptToken != owner.AttemptToken {
 		return sandbox.Created{}, sandbox.ErrNotFound
+	}
+	if current.Generation != generation {
+		return sandbox.Created{}, fmt.Errorf("%w: sandbox lifecycle changed during inspection", sandbox.ErrConflict)
 	}
 	if state != "stopped" && current.ExpiresAt != nil && !current.ExpiresAt.After(time.Now()) {
 		return sandbox.Created{}, fmt.Errorf("%w: sandbox expiration pending", sandbox.ErrConflict)

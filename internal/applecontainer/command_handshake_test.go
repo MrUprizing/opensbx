@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"opensbx/internal/database"
 	"opensbx/internal/runtimeio"
+	"opensbx/internal/sandbox"
 )
 
 func TestCommandWrapperPreservesEnvironmentAndIdentity(t *testing.T) {
@@ -94,7 +95,7 @@ func commandHandshakeRunner(t *testing.T, sandbox, mode string) (*synchronizedRu
 			case "invalid":
 				_, _ = io.WriteString(out, "wrong-command-token 300 55\n")
 				return nil
-			case "early-exit", "timeout":
+			case "timeout":
 				return errors.New("identity file not yet visible")
 			default:
 				_, _ = fmt.Fprintf(out, "%s 300 55\n", token)
@@ -109,12 +110,6 @@ func commandHandshakeRunner(t *testing.T, sandbox, mode string) (*synchronizedRu
 			return nil, fmt.Errorf("unrecognized command start argv %#v", args)
 		}
 		identityDir, token = args[7], args[8]
-		if mode == "timeout" {
-			return process, nil
-		}
-		if mode == "early-exit" {
-			return immediateProcess{err: exitStatusError(17)}, nil
-		}
 		return process, nil
 	}
 	return r, process
@@ -181,17 +176,76 @@ func TestExecCommandRejectsInvalidGuestIdentity(t *testing.T) {
 	})
 }
 
-func TestExecCommandReturnsEarlyGuestExitWithoutWaitingForHandshakeTimeout(t *testing.T) {
+func TestExecCommandRejectsCLIExitBeforeTokenRelease(t *testing.T) {
+	for _, exit := range []error{nil, exitStatusError(17)} {
+		t.Run(fmt.Sprint(exit), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r, _ := commandHandshakeRunner(t, fixtureID, "early-exit")
+				r.start = func(_ []string, _ io.Reader, _, stderr io.Writer) (Process, error) {
+					_, _ = io.WriteString(stderr, "sensitive CLI diagnostic")
+					return immediateProcess{err: exit}, nil
+				}
+				c := handshakeClient(t, r)
+				started := time.Now()
+				detail, err := c.ExecCommand(t.Context(), fixtureID, runtimeio.ExecCommandRequest{Command: "exit"})
+				require.ErrorContains(t, err, "payload was not released")
+				require.Zero(t, detail)
+				require.Less(t, time.Since(started), 2*time.Second)
+				history, _, err := c.ListCommands(t.Context(), fixtureID, sandbox.CommandPage{Limit: 50})
+				require.NoError(t, err)
+				require.Len(t, history, 1)
+				require.Equal(t, new(125), history[0].ExitCode)
+				require.NotNil(t, history[0].FinishedAt)
+				_, err = c.GetCommandLogs(t.Context(), fixtureID, history[0].ID)
+				require.ErrorIs(t, err, errCommandNotRetained)
+			})
+		})
+	}
+}
+
+func TestCLIExitInterruptsPendingIdentityProbe(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		r, _ := commandHandshakeRunner(t, fixtureID, "early-exit")
+		r, process := commandHandshakeRunner(t, fixtureID, "success")
 		c := handshakeClient(t, r)
+		run := r.run
+		r.run = func(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer) error {
+			if args[0] == "exec" {
+				require.NoError(t, process.Kill())
+				<-ctx.Done()
+				return ctx.Err()
+			}
+			return run(ctx, args, in, out, stderr)
+		}
 		started := time.Now()
-		detail, err := c.ExecCommand(t.Context(), fixtureID, runtimeio.ExecCommandRequest{Command: "exit"})
-		require.NoError(t, err)
-		require.Equal(t, new(17), detail.ExitCode)
-		require.Less(t, time.Since(started), 2*time.Second)
-		synctest.Wait()
+		detail, err := c.ExecCommand(t.Context(), fixtureID, runtimeio.ExecCommandRequest{Command: "true"})
+		require.ErrorContains(t, err, "payload was not released")
+		require.Zero(t, detail)
+		require.Less(t, time.Since(started), time.Second)
 	})
+}
+
+type guestExitProcess struct{ *controlledProcess }
+
+func (p guestExitProcess) Wait() error {
+	<-p.finished
+	return exitStatusError(17)
+}
+
+func TestCommandExitAfterTokenReleaseKeepsGuestStatus(t *testing.T) {
+	r, process := commandHandshakeRunner(t, fixtureID, "success")
+	start := r.start
+	r.start = func(args []string, in io.Reader, out, stderr io.Writer) (Process, error) {
+		_, err := start(args, in, out, stderr)
+		return guestExitProcess{process}, err
+	}
+	c := handshakeClient(t, r)
+	defer process.Kill()
+	detail, err := c.ExecCommand(t.Context(), fixtureID, runtimeio.ExecCommandRequest{Command: "exit"})
+	require.NoError(t, err)
+	require.NoError(t, process.Kill())
+	waited, err := c.WaitCommand(t.Context(), fixtureID, detail.ID)
+	require.NoError(t, err)
+	require.Equal(t, new(17), waited.ExitCode)
 }
 
 func TestExecCommandHandshakeTimeoutKillsAttachedCLIWithoutReleasingPayload(t *testing.T) {

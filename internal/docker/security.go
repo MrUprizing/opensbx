@@ -97,8 +97,7 @@ func (c *Client) verifyStoredSecurity(ctx context.Context, id string, info conta
 }
 
 func (c *Client) verifyOwnerSecurity(row *database.Sandbox, info container.InspectResponse) error {
-	if row.RuntimeKind != "docker" || row.NativeID != info.ID || row.AttemptToken == "" ||
-		info.Config == nil || info.Config.Labels[ownerLabel] != row.AttemptToken || row.Security == nil {
+	if row.RuntimeKind != "docker" || !matchesOwner(info, row.NativeID, row.AttemptToken) || row.Security == nil {
 		return sandbox.ErrNotFound
 	}
 	if err := c.checkIsolation(row); err != nil {
@@ -108,4 +107,8 @@ func (c *Client) verifyOwnerSecurity(row *database.Sandbox, info container.Inspe
 		return err
 	}
 	return verifySecurity(info, *row.Security)
+}
+
+func matchesOwner(info container.InspectResponse, id, token string) bool {
+	return id != "" && info.ID == id && token != "" && info.Config != nil && info.Config.Labels[ownerLabel] == token
 }

@@ -91,3 +91,31 @@ func TestMinimumProfileRefusesWeakerPolicies(t *testing.T) {
 	_, err = app.Create(t.Context(), sandbox.CreateOptions{Security: sandbox.SecurityOptions{Profile: "compatible"}})
 	require.ErrorIs(t, err, sandbox.ErrInvalidInput)
 }
+
+func TestCompatibleMinimumValidatesPersistedControls(t *testing.T) {
+	require.Error(t, validateStoredPolicy(nil, "compatible", 0, allControls))
+	app, _, _, repo, _, _, _ := openPreparedService(t, sandbox.Capabilities{Security: allControls})
+	row := database.Sandbox{ID: "existing", NativeID: "native", RuntimeKind: "fake", AttemptToken: "token"}
+	restricted, err := resolveSecurity(sandbox.SecurityOptions{Profile: "restricted"}, "compatible", 0, allControls)
+	require.NoError(t, err)
+	for _, policy := range []sandbox.SecurityPolicy{
+		{Version: 1, Profile: "restricted", Network: "default"},
+		{Version: 1, Profile: "restricted", Network: "none"},
+		{Version: 1, Profile: "compatible", Network: "default", PIDs: -1},
+		{Version: 1, Profile: "compatible", Network: "default", StorageMiB: -1},
+		{Version: 1, Profile: "compatible", Network: "default", ReadOnly: true},
+	} {
+		row.Security = &policy
+		require.NoError(t, repo.Save(row))
+		require.ErrorContains(t, app.RequireProfile(t.Context(), "compatible"), row.ID)
+	}
+	row.Security = &restricted
+	row.Ports = database.JSONMap{"80/tcp": "31000"}
+	require.NoError(t, repo.Save(row))
+	require.ErrorIs(t, app.RequireProfile(t.Context(), "compatible"), sandbox.ErrInvalidInput)
+	row.Ports = nil
+	require.NoError(t, repo.Save(row))
+	require.NoError(t, app.RequireProfile(t.Context(), "compatible"))
+	app.caps.Security.PIDs = false
+	require.ErrorIs(t, app.RequireProfile(t.Context(), "compatible"), sandbox.ErrUnsupported)
+}

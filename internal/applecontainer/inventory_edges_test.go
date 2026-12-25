@@ -13,6 +13,64 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestInvalidInventoryCannotProveAbsenceOrAuthorizeRemoval(t *testing.T) {
+	entry := listJSON(fixtureID, "stopped", "[]")
+	duplicate := strings.TrimSuffix(entry, "]") + "," + strings.TrimPrefix(entry, "[")
+	for name, data := range map[string]string{
+		"null":              `null`,
+		"invalid JSON":      `[`,
+		"invalid encoding":  strings.Replace(entry, fixtureID, "\xff", 1),
+		"null entry":        `[null]`,
+		"missing identity":  `[{"configuration":{}}]`,
+		"empty identity":    `[{"configuration":{"id":" "}}]`,
+		"invalid identity":  `[{"configuration":{"id":"../guest"}}]`,
+		"misplaced label":   strings.Replace(entry, fixtureID, "other", 1),
+		"missing label":     strings.Replace(entry, ownerLabel, "foreign", 1),
+		"missing state":     strings.Replace(entry, "stopped", "", 1),
+		"missing resources": strings.Replace(entry, "Resources", "Other", 1),
+		"duplicate":         duplicate,
+		"conflicting label": strings.Replace(duplicate, ownerLabel, "foreign", 1),
+	} {
+		t.Run(name, func(t *testing.T) {
+			list := inventoryStep(data)
+			c, repo, _ := lifecycleFixture(t, expectCLI(t, list, list, list))
+			row := fixtureOwner()
+			require.NoError(t, repo.CreateOwnership(row))
+			op, err := repo.BeginOperation("container", fixtureID, "delete", nil)
+			require.NoError(t, err)
+			summaries, err := c.List(t.Context())
+			require.Error(t, err)
+			require.Nil(t, summaries)
+			require.Error(t, c.rollback(fixtureID))
+			require.Error(t, c.reconcile(t.Context(), *op))
+			pending, err := repo.Pending("container", fixtureID)
+			require.NoError(t, err)
+			require.Equal(t, op, pending)
+			stored, err := repo.FindByID(row.ID)
+			require.NoError(t, err)
+			require.NotNil(t, stored)
+		})
+	}
+}
+
+func TestListRejectsInvalidStoredIdentityBeforeInventory(t *testing.T) {
+	for _, id := range []string{"invalid", fixtureID} {
+		c, repo, _ := lifecycleFixture(t, expectCLI(t))
+		row := appleOwner(id)
+		if id == fixtureID {
+			row.AttemptToken = "stale"
+		}
+		require.NoError(t, repo.CreateOwnership(row))
+		_, err := c.List(t.Context())
+		require.ErrorContains(t, err, "ownership identity")
+	}
+}
+
+func TestRollbackRejectsInvalidAttemptEvenWhenInventoryIsEmpty(t *testing.T) {
+	c, _ := testClient(t, expectCLI(t, inventoryStep("[]")))
+	require.ErrorContains(t, c.rollback("not-an-attempt"), "ownership identity")
+}
+
 func TestInspectAndListIncludeOwnedTimingAndRejectInvalidInventory(t *testing.T) {
 	payload := listJSON(fixtureID, "running", `[{"HostPort":55555,"ContainerPort":80,"Proto":"tcp"}]`)
 	list := inventoryStep(payload)

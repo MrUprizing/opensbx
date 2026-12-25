@@ -101,6 +101,7 @@ func TestCreatePortRetryPersistsOnlySuccessfulMapping(t *testing.T) {
 	c, repo, _ := lifecycleFixture(t, r)
 	var created []string
 	var published string
+	state := "stopped"
 	r.run = func(args []string, _ io.Reader, out, _ io.Writer) error {
 		if cacheInventory(args, out, "node:24") {
 			return nil
@@ -117,9 +118,11 @@ func TestCreatePortRetryPersistsOnlySuccessfulMapping(t *testing.T) {
 			if len(created) == 1 {
 				return errors.New("port in use")
 			}
+			state = "running"
 		case "list":
 			require.Equal(t, []string{"list", "--all", "--format", "json"}, args)
-			_, err := io.WriteString(out, listJSON(created[0], "stopped", "[]"))
+			ports := `[{"HostPort":` + strings.Split(published, ":")[1] + `,"ContainerPort":80,"Proto":"tcp"}]`
+			_, err := io.WriteString(out, listJSON(created[len(created)-1], state, ports))
 			return err
 		case "delete":
 			require.Equal(t, []string{"delete", "--force", created[0]}, args)
@@ -158,7 +161,7 @@ func TestCreateCompensationRetainsEvidenceUntilRollbackIsVerified(t *testing.T) 
 	}{
 		{"list unavailable", "list failed", true, true},
 		{"invalid JSON", "unexpected end", true, true},
-		{"foreign label", "ownership mismatch", true, true},
+		{"foreign label", "ownership label mismatch", true, true},
 		{"cancel after create", "context canceled", false, false},
 		{"cannot retire intent", "retirement failed", true, false},
 		{"cannot persist owner", "ownership failed", false, false},
@@ -232,9 +235,71 @@ func TestCreateCompensationRetainsEvidenceUntilRollbackIsVerified(t *testing.T) 
 	}
 }
 
+func TestCompatibleCreateVerifiesOwnershipBeforeStartAndRunningConfigurationAfter(t *testing.T) {
+	for _, failure := range []string{"foreign", "stopped", "image", "resources", "ports", "duplicate ports"} {
+		t.Run(failure, func(t *testing.T) {
+			r := &scriptedRunner{t: t}
+			c, repo, _ := lifecycleFixture(t, r)
+			var id string
+			started, deleted := false, false
+			r.run = func(args []string, _ io.Reader, out, _ io.Writer) error {
+				if cacheInventory(args, out, "node:24") {
+					return nil
+				}
+				switch args[0] {
+				case "create":
+					require.Empty(t, id)
+					id = args[4]
+				case "start":
+					require.NotEqual(t, "foreign", failure)
+					require.Equal(t, []string{"start", id}, args)
+					started = true
+				case "list":
+					data := listJSON(id, "stopped", "[]")
+					if failure == "foreign" {
+						data = strings.Replace(data, ownerLabel, "other", 1)
+					} else if started {
+						const port = `{"HostPort":43210,"ContainerPort":80,"Proto":"tcp"}`
+						switch failure {
+						case "image":
+							data = strings.Replace(listJSON(id, "running", "[]"), "node:24", "node:25", 1)
+						case "resources":
+							data = strings.Replace(listJSON(id, "running", "[]"), `"CPUs":1`, `"CPUs":2`, 1)
+						case "ports":
+							data = listJSON(id, "running", "["+port+"]")
+						case "duplicate ports":
+							data = listJSON(id, "running", "["+port+","+port+"]")
+						}
+					}
+					_, err := io.WriteString(out, data)
+					return err
+				case "delete":
+					require.Equal(t, []string{"delete", "--force", id}, args)
+					deleted = true
+					return errors.New("cleanup unavailable")
+				default:
+					t.Fatalf("unexpected command %v", args)
+				}
+				return nil
+			}
+			created, err := c.Create(t.Context(), appleCreateRequest("node:24"))
+			require.Error(t, err)
+			require.Zero(t, created)
+			require.Equal(t, failure != "foreign", started)
+			require.Equal(t, started, deleted)
+			require.Nil(t, c.getTimerEntry(id))
+			op, err := repo.Pending("container", id)
+			require.NoError(t, err)
+			require.NotNil(t, op)
+			require.Equal(t, "create", op.Kind)
+			require.Equal(t, id, op.Token)
+		})
+	}
+}
+
 func TestConstrainedCreationRequiresReadableOwnedInventory(t *testing.T) {
 	c, _ := testClient(t, expectCLI(t, inventoryStep("{"), inventoryStep("[]")))
-	policy := sandbox.SecurityPolicy{ReadOnly: true}
-	require.ErrorContains(t, c.verifyCreation(t.Context(), fixtureID, policy), "invalid container list")
-	require.ErrorIs(t, c.verifyCreation(t.Context(), fixtureID, policy), sandbox.ErrNotFound)
+	want := launchConfig{security: sandbox.SecurityPolicy{ReadOnly: true}}
+	require.ErrorContains(t, c.verifyLaunch(t.Context(), fixtureID, want, false), "invalid container list")
+	require.ErrorIs(t, c.verifyLaunch(t.Context(), fixtureID, want, false), sandbox.ErrNotFound)
 }

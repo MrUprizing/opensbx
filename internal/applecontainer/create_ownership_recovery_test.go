@@ -66,7 +66,7 @@ func TestCreateOwnershipFailureAndRollbackFailureAttemptRecoveryPersistence(t *t
 					if nativeID == "" {
 						t.Fatal("rollback inventory requested before native creation")
 					}
-					_, _ = io.WriteString(out, listJSON(nativeID, "running", "[]"))
+					_, _ = io.WriteString(out, strings.Replace(listJSON(nativeID, "running", "[]"), "node:24", imageRef, 1))
 				case len(args) == 3 && reflect.DeepEqual(args[:2], []string{"delete", "--force"}):
 					if args[2] != nativeID {
 						t.Fatalf("rollback deleted %q, want exact native resource %q", args[2], nativeID)

@@ -233,12 +233,22 @@ func (c *Client) startCommand(sandbox string, info containerInfo, req runtimeio.
 	}
 	r.process = p
 	pending.started = r
+	// Disconnecting the HTTP caller does not cancel an accepted guest command.
+	ready, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	defer gate.Close()
 	go func() {
 		err := p.Wait()
 		_ = input.Close()
-		exit := 0
-		if err != nil {
-			exit = 125
+		cancel() // Interrupt an identity probe if the CLI exited during launch.
+		// Synchronize with the gate write even if the guest exits immediately.
+		r.mu.Lock()
+		released := r.pid != ""
+		r.mu.Unlock()
+		exit := 125
+		if released && err == nil {
+			exit = 0
+		} else if released {
 			var e interface{ ExitCode() int }
 			if errors.As(err, &e) {
 				exit = e.ExitCode()
@@ -253,25 +263,23 @@ func (c *Client) startCommand(sandbox string, info containerInfo, req runtimeio.
 		r.mu.Unlock()
 		close(r.done)
 	}()
-	// Handshake has its own bounded lifetime; disconnecting the HTTP caller
-	// does not cancel an accepted guest command.
-	ready, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	defer gate.Close()
 	// Give the interactive exec a head start. An immediate second CLI often
 	// reaches the guest before the wrapper publishes its identity.
 	for delay := 5 * time.Millisecond; ; delay = 25 * time.Millisecond {
 		select {
-		case <-r.done:
-			return r.snapshot()
 		case <-ready.Done():
+			if errors.Is(ready.Err(), context.Canceled) {
+				<-r.done
+				pending.started = nil // No guest ran; do not publish CLI diagnostics as logs.
+				return zero, errors.Join(errors.New("runtime: Apple container CLI exited before guest command launch; payload was not released"), r.persistErr)
+			}
 			_ = gate.Close()
 			_ = p.Kill()
 			return zero, errors.New("guest command handshake timed out; payload was not released")
 		case <-time.After(delay):
 		}
 		b, readErr := c.run(ready, nil, "exec", sandbox, "/bin/sh", "-c", `command -p cat "$1/identity"`, "opensbx-identity", dir)
-		if readErr != nil {
+		if readErr != nil || ready.Err() != nil {
 			continue
 		}
 		fields := strings.Fields(string(b))
@@ -283,8 +291,13 @@ func (c *Client) startCommand(sandbox string, info containerInfo, req runtimeio.
 		if e1 != nil || e2 != nil || pid <= 1 || start == 0 {
 			return zero, errors.New("invalid guest PID identity")
 		}
-		r.pid, r.start = fields[1], fields[2]
-		if _, err := io.WriteString(gate, id+"\n"); err != nil {
+		r.mu.Lock()
+		_, err = io.WriteString(gate, id+"\n")
+		if err == nil {
+			r.pid, r.start = fields[1], fields[2]
+		}
+		r.mu.Unlock()
+		if err != nil {
 			return zero, errors.New("guest command handshake failed")
 		}
 		return r.snapshot()

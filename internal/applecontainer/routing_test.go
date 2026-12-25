@@ -89,7 +89,7 @@ func TestDiscardCreatedTouchesOnlyExactOwnedRuntimeID(t *testing.T) {
 	runner.run = func(args []string, _ io.Reader, out, _ io.Writer) error {
 		switch {
 		case reflect.DeepEqual(args, []string{"list", "--all", "--format", "json"}):
-			_, _ = io.WriteString(out, `[{"Configuration":{"ID":"`+nativeID+`","Labels":{"io.opensbx.managed":"`+nativeID+`"},"PublishedPorts":[]},"Status":{"State":"stopped"}},{"Configuration":{"ID":"`+siblingID+`","Labels":{"io.opensbx.managed":"`+siblingID+`"},"PublishedPorts":[]},"Status":{"State":"running"}}]`)
+			_, _ = io.WriteString(out, strings.TrimSuffix(listJSON(nativeID, "stopped", "[]"), "]")+","+strings.TrimPrefix(listJSON(siblingID, "running", "[]"), "["))
 		case reflect.DeepEqual(args, []string{"delete", "--force", nativeID}):
 		default:
 			t.Fatalf("DiscardCreated touched an unexpected resource: %v", args)

@@ -10,6 +10,8 @@ import (
 	"math"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"opensbx/internal/database"
 	"opensbx/internal/runtimeio"
@@ -86,15 +88,19 @@ func (c *Client) lookupOwned(ctx context.Context, id string, enforce bool) (cont
 	if err != nil {
 		return containerInfo{}, err
 	}
-	inventory, err := c.inventory(ctx)
-	if err != nil {
-		return containerInfo{}, err
-	}
-	info, err := ownedInventoryEntry(inventory, id)
+	info, err := c.inventoryEntry(ctx, id)
 	if err == nil && enforce {
 		err = verifySecurity(info, *row.Security)
 	}
 	return info, err
+}
+
+func (c *Client) inventoryEntry(ctx context.Context, id string) (containerInfo, error) {
+	inventory, err := c.inventory(ctx)
+	if err != nil {
+		return containerInfo{}, err
+	}
+	return ownedInventoryEntry(inventory, id)
 }
 
 func (c *Client) inventory(ctx context.Context) (map[string]containerInfo, error) {
@@ -108,24 +114,40 @@ func (c *Client) inventory(ctx context.Context) (map[string]containerInfo, error
 	if err := json.Unmarshal(b, &all); err != nil {
 		return nil, fmt.Errorf("invalid container list JSON: %w", err)
 	}
+	if all == nil || !utf8.Valid(b) {
+		return nil, errors.New("invalid container list JSON")
+	}
 	inventory := make(map[string]containerInfo, len(all))
 	for _, info := range all {
-		if _, exists := inventory[info.Configuration.ID]; !exists {
-			inventory[info.Configuration.ID] = info
+		// Foreign containers need not use OpenSBX names, but every entry must
+		// be identifiable before absence of an owned ID can be trusted.
+		id := info.Configuration.ID
+		if id == "" || strings.ContainsAny(id, `/\`) ||
+			strings.IndexFunc(id, unicode.IsSpace) >= 0 || strings.IndexFunc(id, unicode.IsControl) >= 0 {
+			return nil, errors.New("invalid container list identity")
 		}
+		if token := info.Configuration.Labels[ownerLabel]; validID(token) && token != id {
+			return nil, errors.New("container ownership label mismatch")
+		}
+		if _, exists := inventory[id]; exists {
+			return nil, errors.New("duplicate container list identity")
+		}
+		inventory[id] = info
 	}
 	return inventory, nil
 }
 
-// The caller must first obtain the ID from the selected repository. Validate
-// only that entry: unrelated containers in the inventory are never adopted.
+// Only look up IDs from the selected repository or a local create attempt.
 func ownedInventoryEntry(inventory map[string]containerInfo, id string) (containerInfo, error) {
+	if !validID(id) {
+		return containerInfo{}, errors.New("invalid Apple container ownership identity")
+	}
 	info, found := inventory[id]
-	if !validID(id) || !found {
+	if !found {
 		return containerInfo{}, sandbox.ErrNotFound
 	}
 	if info.Configuration.Labels[ownerLabel] != id {
-		return containerInfo{}, errors.New("container ownership label does not match repository")
+		return containerInfo{}, errors.New("container ownership label mismatch")
 	}
 	if info.Configuration.Resources.CPUs <= 0 || info.Configuration.Resources.MemoryInBytes <= 0 {
 		return containerInfo{}, errors.New("incomplete Apple container resource JSON")
@@ -204,6 +226,11 @@ func (c *Client) List(ctx context.Context) ([]runtimeio.SandboxSummary, error) {
 	result := make([]runtimeio.SandboxSummary, 0, len(rows))
 	if len(rows) == 0 {
 		return result, nil
+	}
+	for _, row := range rows {
+		if row.RuntimeKind != "container" || !validID(row.NativeID) || row.AttemptToken != row.NativeID {
+			return nil, errors.New("invalid Apple container ownership identity")
+		}
 	}
 	inventory, err := c.inventory(ctx)
 	if err != nil {

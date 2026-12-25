@@ -728,7 +728,8 @@ available; request bodies and headers are not included.
 ## Existing installations
 
 OpenSBX uses only `runtimes/<runtime>/sandbox.db` under the selected data
-directory. It ignores databases in the working directory. Startup rejects
+directory. It ignores databases in the working directory. At startup, OpenSBX
+checks both the schema version (1) and the database structure. It rejects
 incompatible execution databases without migrating or deleting them.
 
 Before upgrading, stop or remove sandboxes with the version that created
