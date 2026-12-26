@@ -212,7 +212,7 @@ func TestWorkspaceDoesNotClaimWarmGuest(t *testing.T) {
 	stop, err := s.startWarming(ctx, false, func() bool { return false })
 	require.NoError(t, err)
 	t.Cleanup(stop)
-	_, err = s.Warm(ctx, warmRef, 1)
+	_, err = s.WarmWithSecurity(ctx, warmRef, 1, sandbox.SecurityOptions{})
 	require.NoError(t, err)
 	rows, err := repo.FindAll()
 	require.NoError(t, err)

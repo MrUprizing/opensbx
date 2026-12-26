@@ -85,7 +85,7 @@ func (c *Client) Create(ctx context.Context, req runtimeio.CreateSandboxRequest)
 	if err = c.finishBoot(ctx, m, disk.File); err != nil {
 		return result, err
 	}
-	if err = c.OpenEgress(ctx, id, req.Security, &deadline, c.relay); err != nil {
+	if err = c.OpenCreationEgress(ctx, id, req.Security, &deadline, req.Warm, c.relay); err != nil {
 		return result, err
 	}
 	row := database.Sandbox{ID: op.PublicID, Name: op.PublicName, Tags: req.Tags, NativeID: id, AttemptToken: r.Token, RuntimeKind: kind,

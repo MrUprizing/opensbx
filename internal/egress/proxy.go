@@ -17,6 +17,7 @@ import (
 	"net/http"
 	"net/netip"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -24,9 +25,11 @@ import (
 // over the guest stream. Never install this issuer in the host trust store.
 type proxy struct {
 	policy
-	ca   *x509.Certificate
-	key  *ecdsa.PrivateKey
-	root []byte
+	upstreams
+	reserved atomic.Bool
+	ca       *x509.Certificate
+	key      *ecdsa.PrivateKey
+	root     []byte
 }
 
 func newProxy(p policy) (*proxy, error) {
@@ -41,7 +44,7 @@ func newProxy(p policy) (*proxy, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &proxy{p, ca, key, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})}, nil
+	return &proxy{policy: p, ca: ca, key: key, root: pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})}, nil
 }
 
 func (p *proxy) certificate(host string) (tls.Certificate, error) {
@@ -150,24 +153,30 @@ func (p *proxy) forward(ctx context.Context, conn net.Conn, req *http.Request, h
 	defer cancel()
 	deadline, _ := ctx.Deadline()
 	_ = conn.SetDeadline(deadline)
+	dialCtx, stop := context.WithTimeout(ctx, 15*time.Second)
+	defer stop()
+	ips, err := p.resolve(dialCtx, host)
+	if err != nil {
+		_, _ = io.WriteString(conn, forbidden)
+		return
+	}
+	// A guest still gets one response per stream. Only bodyless reads can
+	// reuse an upstream socket; never retry a mutation on a stale connection.
+	reuse := (req.Method == "GET" || req.Method == "HEAD") && req.Body == http.NoBody
+	up := p.acquire(host, scheme, ips, reuse)
+	defer p.release(up)
 	if strings.Contains(host, ":") {
 		host = "[" + host + "]"
 	}
-	req = req.WithContext(ctx)
+	req = req.WithContext(context.WithValue(ctx, dialContextKey{}, dialCtx))
 	req.RequestURI = ""
 	req.URL.Scheme, req.URL.Host, req.Host = scheme, host, host
-	req.Close = true
+	req.Close = !reuse
 	req.Trailer = nil
 	for _, h := range []string{"Connection", "Proxy-Connection", "Proxy-Authorization", "Proxy-Authenticate", "Keep-Alive", "Te", "Trailer", "Upgrade"} {
 		req.Header.Del(h)
 	}
-	// Transport may detach its dial from request cancellation. This transport
-	// belongs to exactly one request; pin the dial to its attachment as well.
-	tr := http.Transport{DialContext: func(_ context.Context, network, address string) (net.Conn, error) {
-		return p.connect(ctx, network, address)
-	}, DisableKeepAlives: true, DisableCompression: true,
-		TLSHandshakeTimeout: 10 * time.Second, ResponseHeaderTimeout: 30 * time.Second, MaxResponseHeaderBytes: 64 << 10}
-	resp, err := tr.RoundTrip(req)
+	resp, err := up.transport.RoundTrip(req)
 	if err != nil {
 		if errors.Is(err, errDenied) {
 			_, _ = io.WriteString(conn, forbidden)

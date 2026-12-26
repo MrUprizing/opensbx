@@ -136,14 +136,9 @@ func (p policy) authorize(host string) (string, error) {
 	return name, nil
 }
 
-func (p policy) connect(ctx context.Context, network, addr string) (net.Conn, error) {
-	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	defer cancel()
-	host, port, err := net.SplitHostPort(addr)
-	if err != nil || (port != "80" && port != "443") {
-		return nil, errDenied
-	}
-	host, err = p.authorize(host)
+// Resolve the whole answer before consulting even an idle connection.
+func (p policy) resolve(ctx context.Context, host string) ([]netip.Addr, error) {
+	host, err := p.authorize(host)
 	if err != nil {
 		return nil, err
 	}
@@ -169,6 +164,10 @@ func (p policy) connect(ctx context.Context, network, addr string) (net.Conn, er
 			}
 		}
 	}
+	return ips, nil
+}
+
+func (p policy) dialApproved(ctx context.Context, network, port string, ips []netip.Addr) (net.Conn, error) {
 	for _, ip := range ips {
 		if err := ctx.Err(); err != nil {
 			return nil, err

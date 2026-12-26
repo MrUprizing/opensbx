@@ -218,11 +218,11 @@ func (p *warmManager) prepare(ctx context.Context, key sandbox.WarmImage) (sandb
 	if err != nil {
 		return sandbox.Created{}, err
 	}
-	if p.key(key.Ref, image, key.Resources) != key {
+	if p.key(key.Ref, image, key.Resources, key.Policy) != key {
 		return sandbox.Created{}, fmt.Errorf("%w: local image changed", sandbox.ErrImageNotFound)
 	}
 	// The watchdog expires individual guests, not their targets.
-	opts := sandbox.CreateOptions{Image: key.Ref, Resources: key.Resources, Timeout: 24 * time.Hour}
+	opts := sandbox.CreateOptions{Image: key.Ref, Resources: key.Resources, Timeout: 24 * time.Hour, Security: policyOptions(key.Policy)}
 	item, err := p.app.provision(ctx, opts, provisionRequest{ephemeral: true, pinned: &image, reserve: true})
 	if err != nil {
 		return sandbox.Created{}, err
@@ -241,7 +241,7 @@ func (p *warmManager) checkIdle(ctx context.Context, g *warmTarget) {
 	items := slices.Clone(g.ready)
 	p.mu.Unlock()
 	image, err := p.app.images.ResolveImage(ctx, g.key.Ref, p.app.caps.Platform)
-	if errors.Is(err, sandbox.ErrImageNotFound) || (err == nil && p.key(g.key.Ref, image, g.key.Resources) != g.key) {
+	if errors.Is(err, sandbox.ErrImageNotFound) || (err == nil && p.key(g.key.Ref, image, g.key.Resources, g.key.Policy) != g.key) {
 		p.mu.Lock()
 		p.retireStaleLocked(g)
 		p.mu.Unlock()

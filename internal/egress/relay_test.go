@@ -212,3 +212,92 @@ func TestFramedRequests(t *testing.T) {
 		<-done
 	}
 }
+
+func TestSlowUploadDoesNotDelayIndependentRefusal(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := testProxy(t)
+		dialing := make(chan struct{})
+		p.dial = func(ctx context.Context, _, _ string) (net.Conn, error) {
+			close(dialing)
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}
+		host, guest := net.Pipe()
+		defer guest.Close()
+		ready := make(chan struct{})
+		go func() { defer host.Close(); p.multiplex(t.Context(), host, ready) }()
+		send := func(id uint32, data []byte) {
+			require.NoError(t, binary.Write(guest, binary.BigEndian, [2]uint32{id, uint32(len(data))}))
+			if len(data) != 0 {
+				_, err := guest.Write(data)
+				require.NoError(t, err)
+			}
+		}
+		send(0, nil)
+		<-ready
+		send(1, []byte("POST http://ok.example/file HTTP/1.1\r\nHost: ok.example\r\nContent-Length: 65536\r\n\r\n"))
+		<-dialing
+		require.NoError(t, guest.SetDeadline(time.Now().Add(time.Second)))
+		send(1, make([]byte, blockSize))
+		send(2, []byte("GET http://denied.example/ HTTP/1.1\r\nHost: denied.example\r\n\r\n"))
+		var header [2]uint32
+		require.NoError(t, binary.Read(guest, binary.BigEndian, &header))
+		require.Equal(t, [2]uint32{2, uint32(len(forbidden))}, header)
+		body := make([]byte, len(forbidden))
+		_, err := io.ReadFull(guest, body)
+		require.NoError(t, err)
+		require.Equal(t, forbidden, string(body))
+	})
+}
+
+func TestReservedRelayNeedsMatchingClaimAndExpiresWithClaim(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var m Manager
+		defer m.CloseEgress()
+		end := time.Now().Add(time.Hour)
+		sessions := make(chan sandbox.Session, 1)
+		require.NoError(t, m.OpenCreationEgress(t.Context(), "id", selective, &end, true, func(ctx context.Context, _ string, _ sandbox.ProcessRequest, s sandbox.Session) (int, error) {
+			sessions <- s
+			_, err := s.Out.Write(make([]byte, 8))
+			<-ctx.Done()
+			return 0, err
+		}))
+		session := <-sessions
+		attempt := func(id uint32, want string) {
+			raw := "GET http://denied.example/ HTTP/1.1\r\nHost: denied.example\r\n\r\n"
+			require.NoError(t, binary.Write(session.Out, binary.BigEndian, [2]uint32{id, uint32(len(raw))}))
+			_, err := io.WriteString(session.Out, raw)
+			require.NoError(t, err)
+			var header [2]uint32
+			require.NoError(t, binary.Read(session.Input, binary.BigEndian, &header))
+			require.Equal(t, [2]uint32{id, uint32(len(want))}, header)
+			if want != "" {
+				body := make([]byte, len(want))
+				_, err = io.ReadFull(session.Input, body)
+				require.NoError(t, err)
+				require.Equal(t, want, string(body))
+				require.NoError(t, binary.Read(session.Input, binary.BigEndian, &header))
+				require.Equal(t, [2]uint32{id, 0}, header)
+			}
+		}
+		attempt(1, "")
+		_, err := m.ReservedEgress("missing", selective)
+		require.ErrorIs(t, err, sandbox.ErrNotRunning)
+		other := selective
+		other.Egress.AllowDomains = "other.example"
+		_, err = m.ReservedEgress("id", other)
+		require.ErrorIs(t, err, sandbox.ErrNotRunning)
+		activate, err := m.ReservedEgress("id", selective)
+		require.NoError(t, err)
+		activate(time.Now().Add(time.Minute))
+		_, err = m.ReservedEgress("id", selective)
+		require.ErrorIs(t, err, sandbox.ErrNotRunning)
+		attempt(2, forbidden)
+		time.Sleep(59 * time.Second)
+		synctest.Wait()
+		require.True(t, m.EgressActive("id"))
+		time.Sleep(time.Second)
+		synctest.Wait()
+		require.False(t, m.EgressActive("id"))
+	})
+}

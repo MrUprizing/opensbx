@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"reflect"
 	"strconv"
 	"time"
 
@@ -36,13 +37,21 @@ func newWarmCommand(streams streams) *cobra.Command {
 			}}
 	}
 	out := streams.out
+	var opts options
 	warm := command("warm IMAGE", "Keep single-use sandboxes ready for a local image", cobra.ExactArgs(1), func(cmd *cobra.Command, c *client.Client, args []string) error {
 		if args[0] == "" || count < 1 || count > 8 {
 			return errors.New("warm requires an image and --count between 1 and 8")
 		}
+		if err := opts.isolationFlags(cmd); err != nil {
+			return err
+		}
+		req := models.WarmRequest{Image: args[0], Count: count}
+		if !reflect.ValueOf(opts.security).IsZero() {
+			req.Security = &opts.security
+		}
 		var status models.WarmStatus
 		start := time.Now()
-		if err := c.Request(cmd.Context(), "POST", client.Path("warm"), models.WarmRequest{Image: args[0], Count: count}, &status); err != nil {
+		if err := c.Request(cmd.Context(), "POST", client.Path("warm"), req, &status); err != nil {
 			return err
 		}
 		if asJSON(cmd) {
@@ -56,6 +65,7 @@ func newWarmCommand(streams streams) *cobra.Command {
 	warm.PersistentFlags().StringVar(&dataDir, "data-dir", config.DefaultDataDir(), "Local server directory for automatic authentication")
 	_ = warm.MarkPersistentFlagDirname("data-dir")
 	warm.Flags().IntVar(&count, "count", 1, "Target idle sandboxes (1-8)")
+	opts.bindSecurity(warm)
 	list := command("ls", "List manual and automatic reserves", cobra.NoArgs, func(cmd *cobra.Command, c *client.Client, _ []string) error {
 		var items []models.WarmStatus
 		if err := c.Request(cmd.Context(), "GET", client.Path("warm"), nil, &items); err != nil {
@@ -73,9 +83,9 @@ func newWarmCommand(streams streams) *cobra.Command {
 			if item.Paused {
 				item.Mode += " (memory pressure)"
 			}
-			rows = append(rows, []string{item.Image, strconv.Itoa(item.Ready), strconv.Itoa(item.Target), item.Mode, last})
+			rows = append(rows, []string{item.Image, strconv.Itoa(item.Ready), strconv.Itoa(item.Target), item.Mode, item.Network, last})
 		}
-		return terminaltext.Table(out, []string{"IMAGE", "READY", "TARGET", "MODE", "LAST USED"}, rows)
+		return terminaltext.Table(out, []string{"IMAGE", "READY", "TARGET", "MODE", "NETWORK", "LAST USED"}, rows)
 	})
 	rm := command("rm [IMAGE]", "Release idle sandboxes for one image or --all", cobra.MaximumNArgs(1), func(cmd *cobra.Command, c *client.Client, args []string) error {
 		if (len(args) == 1) == all || len(args) == 1 && args[0] == "" {

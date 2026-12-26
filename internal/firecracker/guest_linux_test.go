@@ -114,8 +114,14 @@ func TestAllowlistWithoutGuestSessionRollsBack(t *testing.T) {
 }
 
 func TestAllowlistRelayOnIsolatedBoot(t *testing.T) {
+	t.Run("create", func(t *testing.T) { testSelectiveBoot(t, false) })
+	t.Run("prewarm", func(t *testing.T) { testSelectiveBoot(t, true) })
+}
+
+func testSelectiveBoot(t *testing.T, warm bool) {
 	c, v := testClient(t)
 	req := allowlistRequest()
+	req.Warm, req.Ephemeral = warm, warm
 	jail := t.TempDir()
 	serveGuest(t, jail, exchange{"configure", func(conn net.Conn, f gp.Frame) error {
 		assert.Equal(t, "none", f.Config.Security.Network)
@@ -142,6 +148,15 @@ func TestAllowlistRelayOnIsolatedBoot(t *testing.T) {
 		return testDisk(disk, prepare)
 	}
 	id := createTestSandbox(t, c, req).ID
+	if warm {
+		limits := sandbox.ResourceLimits{}.WithDefaults()
+		action := runtimeio.WarmAction{ID: sandbox.SandboxID(req.PublicID), Resources: limits, TTL: time.Minute,
+			Image: sandbox.WarmImage{Root: req.ImageRoot, Manifest: "manifest", Policy: req.Security, Resources: limits}}
+		require.NoError(t, c.HandleWarm(t.Context(), id, action))
+		action.Claim = true
+		require.NoError(t, c.HandleWarm(t.Context(), id, action))
+		require.ErrorIs(t, c.HandleWarm(t.Context(), id, action), sandbox.ErrNotFound)
+	}
 	row, err := c.owned(id)
 	require.NoError(t, err)
 	m, err := c.load(row)

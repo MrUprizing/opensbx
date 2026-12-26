@@ -26,6 +26,10 @@ OPENSBX_E2E_RUNTIME=docker go test -tags='e2e performance' ./e2e \
   -run '^TestPrewarmPerformance$' -count=1 -v -timeout=5m
 ```
 
+Use `-run '^TestSelectivePrewarmPerformance$'` for the same comparison with
+`network: allowlist`. It includes preparing and claiming the gated relay.
+The workload uses `echo` and makes no external guest network requests.
+
 The test primes the native image cache, then measures nine creations and nine
 sequential `echo` runs per mode, first without reserves and then with one
 ready guest. On supported Docker hosts the hit includes raising the idle

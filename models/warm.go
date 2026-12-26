@@ -3,8 +3,9 @@ package models
 import "time"
 
 type WarmRequest struct {
-	Image string `json:"image"`
-	Count int    `json:"count"`
+	Security *SecurityOptions `json:"security,omitempty"`
+	Image    string           `json:"image"`
+	Count    int              `json:"count"`
 }
 
 type RemoveWarmRequest struct {
@@ -14,6 +15,7 @@ type RemoveWarmRequest struct {
 
 type WarmStatus struct {
 	Image    string     `json:"image"`
+	Network  string     `json:"network,omitempty"`
 	Mode     string     `json:"mode"`
 	Paused   bool       `json:"paused,omitempty"` // Automatic warming suspended by host memory pressure.
 	Ready    int        `json:"ready"`

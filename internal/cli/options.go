@@ -71,19 +71,9 @@ func bindOptions(cmd *cobra.Command, spec commandSpec) *options {
 		if spec.name != "run" {
 			fs.StringArrayVar(&o.tags, "tag", nil, "Sandbox tag KEY=VALUE, repeatable (creation only)")
 		}
-		fs.StringVar(&o.security.Profile, "profile", "", "Isolation: compatible or restricted")
-		fs.StringVar(&o.security.Network, "network", "", "Networking: default, none or allowlist (HTTP/HTTPS proxy with sandbox CA)")
-		fs.StringArrayVar(&o.security.AllowDomains, "allow-domain", nil, "Allow an exact domain with --network allowlist (repeatable)")
-		fs.StringArrayVar(&o.security.DenyDomains, "deny-domain", nil, "Deny an exact domain (repeatable)")
-		fs.StringArrayVar(&o.security.AllowCIDRs, "allow-cidr", nil, "Allow literal public IPs in a CIDR (repeatable)")
-		fs.StringArrayVar(&o.security.DenyCIDRs, "deny-cidr", nil, "Deny literal and resolved IPs in a CIDR (repeatable)")
-		fs.Bool("read-only", false, "Mount the root filesystem read-only")
-		fs.Bool("drop-all-capabilities", false, "Drop all Linux capabilities")
-		fs.Bool("no-new-privileges", false, "Prevent gaining privileges on exec")
+		o.bindSecurity(cmd)
 		fs.Int64("pids-limit", 0, "Maximum number of tasks, including threads")
 		fs.String("storage", "", "Writable-layer quota, e.g. 2GiB (requires runtime support)")
-		_ = cmd.RegisterFlagCompletionFunc("profile", fixedCompletions("compatible", "restricted"))
-		_ = cmd.RegisterFlagCompletionFunc("network", fixedCompletions("default", "none", "allowlist"))
 		fs.StringArrayVarP(&o.ports, "port", "p", nil, "Guest port, repeatable (e.g. 3000 or 3000/tcp)")
 		fs.StringVar(&o.memory, "memory", "", "Memory with explicit units: MiB/GiB or MB/GB; whole MiB required (Docker minimum: 6 MiB; Firecracker minimum: 128 MiB)")
 		fs.StringVar(&o.cpus, "cpus", "", "CPU limit up to 4 (0 uses the source limit or server default). Docker minimum: 0.01. Apple Container and Firecracker require whole CPUs")
@@ -115,6 +105,21 @@ func bindOptions(cmd *cobra.Command, spec commandSpec) *options {
 		_ = cmd.RegisterFlagCompletionFunc("signal", fixedCompletions("TERM", "INT", "KILL", "HUP", "QUIT", "USR1", "USR2", "STOP", "CONT"))
 	}
 	return o
+}
+
+func (o *options) bindSecurity(cmd *cobra.Command) {
+	fs := cmd.Flags()
+	fs.StringVar(&o.security.Profile, "profile", "", "Isolation: compatible or restricted")
+	fs.StringVar(&o.security.Network, "network", "", "Networking: default, none or allowlist (HTTP/HTTPS proxy with sandbox CA)")
+	fs.StringArrayVar(&o.security.AllowDomains, "allow-domain", nil, "Allow an exact domain with --network allowlist (repeatable)")
+	fs.StringArrayVar(&o.security.DenyDomains, "deny-domain", nil, "Deny an exact domain (repeatable)")
+	fs.StringArrayVar(&o.security.AllowCIDRs, "allow-cidr", nil, "Allow literal public IPs in a CIDR (repeatable)")
+	fs.StringArrayVar(&o.security.DenyCIDRs, "deny-cidr", nil, "Deny literal and resolved IPs in a CIDR (repeatable)")
+	fs.Bool("read-only", false, "Mount the root filesystem read-only")
+	fs.Bool("drop-all-capabilities", false, "Drop all Linux capabilities")
+	fs.Bool("no-new-privileges", false, "Prevent gaining privileges on exec")
+	_ = cmd.RegisterFlagCompletionFunc("profile", fixedCompletions("compatible", "restricted"))
+	_ = cmd.RegisterFlagCompletionFunc("network", fixedCompletions("default", "none", "allowlist"))
 }
 
 func (o *options) isolationFlags(cmd *cobra.Command) error {

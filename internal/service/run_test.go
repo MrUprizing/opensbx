@@ -27,7 +27,7 @@ func (r runRuntime) Remove(ctx context.Context, id sandbox.SandboxID) error {
 func TestRunClaimsEphemeralBeforeReadyAndCleansUpAfterExit(t *testing.T) {
 	s, _ := warmFixture(t, false, false)
 	ctx := t.Context()
-	_, err := s.Warm(ctx, warmRef, 1)
+	_, err := s.WarmWithSecurity(ctx, warmRef, 1, sandbox.SecurityOptions{})
 	require.NoError(t, err)
 	rows, err := s.repo.FindAll()
 	require.NoError(t, err)

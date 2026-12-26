@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"opensbx/internal/database"
+	"opensbx/internal/egress"
 	"opensbx/internal/sandbox"
 )
 
@@ -18,6 +19,32 @@ type WarmAction struct {
 	Resources                 sandbox.ResourceLimits
 	Claim, Ephemeral, Discard bool
 	TTL                       time.Duration
+}
+
+// Finish follows the backend's native checks under the same lifecycle lock.
+// Never open a reserve's network gate before the durable ownership transfer.
+func (action WarmAction) Finish(repo *database.Repository, row *database.Sandbox, manager *egress.Manager, clock func() time.Time, schedule func(string, time.Time, time.Duration)) error {
+	var activate func(time.Time)
+	if row.Security.Network == "allowlist" {
+		var err error
+		activate, err = manager.ReservedEgress(row.NativeID, *row.Security)
+		if err != nil {
+			return err
+		}
+	}
+	if !action.Claim {
+		return nil
+	}
+	now := clock()
+	deadline := now.Add(action.TTL)
+	if err := repo.ClaimWarm(*row, action.Ephemeral, now, deadline); err != nil {
+		return err
+	}
+	if activate != nil {
+		activate(deadline)
+	}
+	schedule(row.NativeID, deadline, deadline.Sub(clock()))
+	return nil
 }
 
 func (a *Adapter) warm(ctx context.Context, action WarmAction) error {

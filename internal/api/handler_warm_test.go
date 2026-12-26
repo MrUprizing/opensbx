@@ -20,8 +20,8 @@ type warmApp struct {
 	err     error
 }
 
-func (a *warmApp) Warm(_ context.Context, image string, count int) (sandbox.WarmStatus, error) {
-	item := sandbox.WarmStatus{Image: image, Manual: true, Ready: count, Target: count}
+func (a *warmApp) WarmWithSecurity(_ context.Context, image string, count int, options sandbox.SecurityOptions) (sandbox.WarmStatus, error) {
+	item := sandbox.WarmStatus{Image: image, Network: options.Network, Manual: true, Ready: count, Target: count}
 	a.items = append(a.items, item)
 	return item, a.err
 }
@@ -60,6 +60,8 @@ func TestWarmTargets(t *testing.T) {
 		require.Empty(t, w.Body.Bytes())
 	}
 	require.Equal(t, []string{"local:v1", ""}, app.removed)
+	w = r.request("POST", "/warm", `{"image":"local:v1","count":1,"security":{"network":"allowlist","allow_domains":["ok.example"]}}`)
+	require.JSONEq(t, `{"image":"local:v1","mode":"manual","network":"allowlist","ready":1,"target":1}`, w.Body.String())
 }
 
 func TestWarmHistory(t *testing.T) {

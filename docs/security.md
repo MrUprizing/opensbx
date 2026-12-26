@@ -96,9 +96,16 @@ native listeners could accept requests before preparation completes.
 
 `opensbx warm IMAGE` and `opensbx start --prewarm` start real guests before
 assignment. Docker retains the image entrypoint. Startup code can change the
-guest filesystem, consume resources and use the configured network while the
-guest is idle. Use trusted images and account for the cost of idle guests.
+guest filesystem, consume resources and, under `network: default`, access the
+network while idle. Use trusted images and account for the cost of idle guests.
 Each guest serves at most one `run` or `create`; it is never recycled.
+
+For `allowlist`, the daemon starts the relay with outbound access disabled.
+The host rejects idle streams before DNS resolution. A claim requires the
+same normalized rules and isolation controls, a live relay and a verified
+offline guest. Only after the ownership change commits does the daemon
+replace the relay deadline and enable forwarding. Selective targets are
+session-only; their rules stay out of prewarm history.
 
 The management key also controls reserves and their history. Idle IDs are
 private to the daemon. The [history controls](usage.md#prewarming) apply to
@@ -191,9 +198,13 @@ an allowed destination can receive guest data and make its own requests.
 The runtime starts the guest without external networking. A relay process
 inside the guest listens on `127.0.0.1:18080`.
 It passes bytes through a private exec session to the host. Only the host
-decides what to forward. Each connection resolves the permitted absolute
-name on the host, checks **every** returned address and dials a checked
-numeric address. A single prohibited answer rejects the whole set.
+decides what to forward. Each request resolves the permitted absolute
+name on the host and checks **every** returned address against the policy
+and current local interfaces. A single prohibited answer rejects the whole set.
+New connections dial a checked numeric address. Bodyless GET and HEAD can
+reuse a verified connection only within one attachment, for the same scheme
+and authority, while all its candidate IPs remain approved. The daemon
+retains up to 16 idle connections per attachment for up to 30 seconds.
 The host's resolver, routes and trust store must be trustworthy.
 
 **TLS inspection:** the daemon terminates guest HTTPS, checks the CONNECT
@@ -218,8 +229,8 @@ Missing relay support fails creation. Loss of the relay or daemon cuts off
 egress. Restart the sandbox to replace a failed relay. Startup recovery
 reattaches eligible running sandboxes with their original deadlines; clients
 that cache CA certificates may need restarting. Unfinished starts are rolled
-back to stopped. `ensure` compares normalized rule sets. Selective sandboxes
-skip prewarming; [snapshot restores](snapshots.md) inherit the policy or can
+back to stopped. `ensure` and [prewarming](usage.md#prewarming) compare
+normalized rule sets. [Snapshot restores](snapshots.md) inherit the policy or can
 switch to `none`.
 
 ## Runtime support

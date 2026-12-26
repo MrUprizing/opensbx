@@ -174,7 +174,7 @@ func (c *Client) Create(ctx context.Context, req runtimeio.CreateSandboxRequest)
 
 	// A successful create must have durable ownership metadata.
 	owner.Ports = database.JSONMap(assignedPorts)
-	if err := c.OpenEgress(ctx, result.ID, req.Security, &deadline, c.relay); err != nil {
+	if err := c.OpenCreationEgress(ctx, result.ID, req.Security, &deadline, req.Warm, c.relay); err != nil {
 		return response, err
 	}
 	if err := c.repo.CommitCreation(op, owner); err != nil {

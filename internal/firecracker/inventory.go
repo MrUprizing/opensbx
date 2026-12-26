@@ -156,15 +156,7 @@ func (c *Client) HandleWarm(ctx context.Context, id string, action runtimeio.War
 		limits.MemoryMB != m.Request.Memory || action.Claim && action.Resources != limits {
 		return sandbox.ErrNotRunning
 	}
-	if action.Claim {
-		now := time.Now()
-		deadline := now.Add(action.TTL)
-		if err := repo.ClaimWarm(*row, action.Ephemeral, now, deadline); err != nil {
-			return err
-		}
-		c.schedule(id, deadline, time.Until(deadline))
-	}
-	return nil
+	return action.Finish(repo, row, &c.Manager, time.Now, c.schedule)
 }
 
 func (c *Client) ExportRootFS(ctx context.Context, id string, dst io.Writer) (limits sandbox.ResourceLimits, err error) {

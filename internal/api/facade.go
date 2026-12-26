@@ -146,16 +146,20 @@ func creationOptions(req models.CreateSandboxRequest) (sandbox.CreateOptions, er
 		return sandbox.CreateOptions{}, err
 	}
 	resources := sandbox.ResourceLimits{}
-	var security sandbox.SecurityOptions
-	if v := req.Security; v != nil {
-		security = sandbox.SecurityOptions{Profile: v.Profile, Network: v.Network, ReadOnly: v.ReadOnly, DropAllCapabilities: v.DropAllCapabilities, NoNewPrivileges: v.NoNewPrivileges}
-		security.Rules = sandbox.NetworkRules{AllowDomains: v.AllowDomains, DenyDomains: v.DenyDomains, AllowCIDRs: v.AllowCIDRs, DenyCIDRs: v.DenyCIDRs, BlockPrivateNetworks: v.BlockPrivateNetworks}
-	}
+	security := securityOptions(req.Security)
 	if req.Resources != nil {
 		resources = sandbox.ResourceLimits{MemoryMB: req.Resources.Memory, CPUs: req.Resources.CPUs}
 		security.PIDs, security.StorageMiB = req.Resources.PIDs, req.Resources.StorageMiB
 	}
 	return sandbox.CreateOptions{Name: req.Name, Tags: req.Tags, Security: security, Image: req.Image, Ports: ports, Timeout: timeout, Resources: resources, Env: req.Env}, nil
+}
+
+func securityOptions(v *models.SecurityOptions) sandbox.SecurityOptions {
+	if v == nil {
+		return sandbox.SecurityOptions{}
+	}
+	return sandbox.SecurityOptions{Profile: v.Profile, Network: v.Network, ReadOnly: v.ReadOnly, DropAllCapabilities: v.DropAllCapabilities, NoNewPrivileges: v.NoNewPrivileges,
+		Rules: sandbox.NetworkRules{AllowDomains: v.AllowDomains, DenyDomains: v.DenyDomains, AllowCIDRs: v.AllowCIDRs, DenyCIDRs: v.DenyCIDRs, BlockPrivateNetworks: v.BlockPrivateNetworks}}
 }
 func summary(x sandbox.Summary) models.SandboxSummary {
 	return models.SandboxSummary{ID: string(x.ID), Name: x.Name, Image: string(x.Image), Status: x.Status, State: x.State, Ports: sandbox.PortStrings(x.Ports), ExpiresAt: x.ExpiresAt, URL: x.URL, Tags: tagsDTO(x.Tags)}

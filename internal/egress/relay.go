@@ -56,6 +56,9 @@ func Environment(env []string) []string {
 // the native lifecycle lock; startup recovery runs before public admission.
 type Manager struct{ active sync.Map }
 type attachment struct {
+	proxy  *proxy
+	policy sandbox.SecurityPolicy
+	ctx    context.Context
 	cancel context.CancelFunc
 	mu     sync.Mutex
 	timer  *time.Timer
@@ -108,6 +111,12 @@ func (m *Manager) CloseEgress() {
 }
 
 func (m *Manager) OpenEgress(ctx context.Context, id string, sec sandbox.SecurityPolicy, deadline *time.Time, run Run) error {
+	return m.OpenCreationEgress(ctx, id, sec, deadline, false, run)
+}
+
+// OpenCreationEgress starts the guest relay during preparation, but a reserve
+// cannot resolve or reach any destination before ownership is committed.
+func (m *Manager) OpenCreationEgress(ctx context.Context, id string, sec sandbox.SecurityPolicy, deadline *time.Time, warm bool, run Run) error {
 	if sec.Network != "allowlist" {
 		return nil
 	}
@@ -127,7 +136,8 @@ func (m *Manager) OpenEgress(ctx context.Context, id string, sec sandbox.Securit
 	}
 	m.StopEgress(id)
 	live, cancel := context.WithCancel(context.Background())
-	a := &attachment{cancel: cancel}
+	p.reserved.Store(warm)
+	a := &attachment{proxy: p, policy: sec, ctx: live, cancel: cancel}
 	a.deadline(*deadline)
 	m.active.Store(id, a)
 	host, guest := net.Pipe()
@@ -171,44 +181,76 @@ func (m *Manager) OpenEgress(ctx context.Context, id string, sec sandbox.Securit
 	return fmt.Errorf("%w: egress relay failed; image requires /bin/sh, writable /tmp and Node.js or Python 3", sandbox.ErrUnsupported)
 }
 
+// ReservedEgress is called under the native lifecycle lock. The returned
+// activation is bound to this exact attachment, never a later replacement.
+func (m *Manager) ReservedEgress(id string, policy sandbox.SecurityPolicy) (func(time.Time), error) {
+	v, ok := m.active.Load(id)
+	if !ok {
+		return nil, sandbox.ErrNotRunning
+	}
+	a := v.(*attachment)
+	if a.policy != policy || a.ctx.Err() != nil || !a.proxy.reserved.Load() {
+		return nil, sandbox.ErrNotRunning
+	}
+	return func(deadline time.Time) {
+		a.deadline(deadline)
+		a.proxy.reserved.Store(false)
+	}, nil
+}
+
 // The frame header is (stream ID, byte count), unsigned big endian. Stream
-// zero is reserved for readiness. A zero byte count closes a data stream.
+// zero is reserved for readiness. A zero byte count closes a data stream;
+// a credit frame acknowledges another 64 KiB consumed in the other direction.
 func (p *proxy) multiplex(ctx context.Context, link net.Conn, ready chan<- struct{}) {
+	defer p.closeIdle()
 	var header [8]byte
 	if _, err := io.ReadFull(link, header[:]); err != nil || header != [8]byte{} {
 		return
 	}
 	close(ready)
 	var writes sync.Mutex
-	send := func(id uint32, data []byte) error {
+	// The link serializes writes. Reuse the frame after Write returns
+	// instead of allocating a second copy of every response chunk.
+	frame := make([]byte, 8+outputChunk)
+	send := func(id, size uint32, data []byte) error {
 		writes.Lock()
 		defer writes.Unlock()
 		_ = link.SetWriteDeadline(time.Now().Add(30 * time.Second))
-		frame := binary.BigEndian.AppendUint32(nil, id)
-		frame = binary.BigEndian.AppendUint32(frame, uint32(len(data)))
-		_, err := link.Write(append(frame, data...))
+		binary.BigEndian.PutUint32(frame, id)
+		binary.BigEndian.PutUint32(frame[4:], size)
+		copy(frame[8:], data)
+		_, err := link.Write(frame[:8+len(data)])
 		if err != nil {
 			link.Close()
 		}
 		return err
 	}
-	streams := map[uint32]net.Conn{}
+	streams := map[uint32]*relayStream{}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	slots := make(chan struct{}, 32)
-	buf := make([]byte, 65536)
+	buf := make([]byte, blockSize)
 	for {
 		if _, err := io.ReadFull(link, header[:]); err != nil {
 			return
 		}
 		id, n := binary.BigEndian.Uint32(header[:]), binary.BigEndian.Uint32(header[4:])
-		if id == 0 || n > 65536 {
+		if id == 0 || n > blockSize && n != creditFrame {
 			return
 		}
 		stream := streams[id]
+		if n == creditFrame {
+			if stream != nil {
+				select {
+				case <-stream.outstanding:
+				default:
+				}
+			}
+			continue
+		}
 		if n == 0 {
 			if stream != nil {
-				stream.Close()
+				stream.stop()
 				delete(streams, id)
 			}
 			continue
@@ -227,32 +269,20 @@ func (p *proxy) multiplex(ctx context.Context, link net.Conn, ready chan<- struc
 			default:
 				return
 			}
-			server, client := net.Pipe()
-			streams[id], stream = client, client
-			go func() {
+			c, stop := context.WithCancel(ctx)
+			stream = &relayStream{stop: stop, wake: make(chan struct{}, 1), outstanding: make(chan struct{}, windowBlocks)}
+			streams[id] = stream
+			reserved := p.reserved.Load()
+			go func(s *relayStream) {
 				defer func() { <-slots }()
-				c, stop := context.WithCancel(ctx)
-				context.AfterFunc(c, func() { server.Close(); client.Close() })
-				done := make(chan struct{})
-				go func() { defer close(done); p.serve(c, server) }()
-				defer func() { stop(); <-done }()
-				out := make([]byte, 32<<10)
-				for {
-					n, err := client.Read(out)
-					if n > 0 && send(id, out[:n]) != nil {
-						return
-					}
-					if err != nil {
-						stop()
-						_ = send(id, nil)
-						return
-					}
+				if reserved {
+					stop()
+					_ = send(id, 0, nil)
+					return
 				}
-			}()
+				s.run(c, p, id, send)
+			}(stream)
 		}
-		_ = stream.SetWriteDeadline(time.Now().Add(15 * time.Second))
-		if _, err := stream.Write(buf[:n]); err != nil {
-			stream.Close()
-		}
+		stream.enqueue(buf[:n])
 	}
 }

@@ -17,7 +17,7 @@ import (
 func requestWarm(ctx context.Context, s *Service, count int) <-chan error {
 	done := make(chan error, 1)
 	go func() {
-		_, err := s.Warm(ctx, warmRef, count)
+		_, err := s.WarmWithSecurity(ctx, warmRef, count, sandbox.SecurityOptions{})
 		done <- err
 	}()
 	synctest.Wait()
@@ -41,7 +41,7 @@ func TestWarmSharedWaitersKeepLastConfirmedReservation(t *testing.T) {
 		engine.gate <- sandbox.ErrUnsupported
 		require.ErrorIs(t, <-increase, sandbox.ErrUnsupported)
 		synctest.Wait()
-		require.Equal(t, []sandbox.WarmStatus{{Image: warmRef, Ready: 1, Target: 1, Manual: true}}, s.ListWarm())
+		require.Equal(t, []sandbox.WarmStatus{{Image: warmRef, Network: "default", Ready: 1, Target: 1, Manual: true}}, s.ListWarm())
 
 		retry := requestWarm(ctx, s, 2)
 		require.NoError(t, s.RemoveWarm(ctx, warmRef))
@@ -60,7 +60,7 @@ func TestQueuedWarmFillsYieldToForegroundAndRevalidateImage(t *testing.T) {
 		p := s.warm
 		image, err := s.images.ResolveImage(ctx, warmRef, s.caps.Platform)
 		require.NoError(t, err)
-		key := p.key(warmRef, image, sandbox.ResourceLimits{})
+		key := p.key(warmRef, image, sandbox.ResourceLimits{}, p.policy)
 		p.beginRequest()
 		prepare := func(ctx context.Context) <-chan error {
 			result := make(chan error, 1)
@@ -102,7 +102,7 @@ func TestFailedWarmValidationDiscardsBeforePublication(t *testing.T) {
 	s.warm.runtime = warmChecks{WarmRuntime: s.warm.runtime, check: func(context.Context, sandbox.SandboxID, sandbox.WarmImage) error {
 		return sandbox.ErrNotRunning
 	}}
-	_, err := s.Warm(t.Context(), warmRef, 1)
+	_, err := s.WarmWithSecurity(t.Context(), warmRef, 1, sandbox.SecurityOptions{})
 	require.ErrorIs(t, err, sandbox.ErrNotRunning)
 	require.Empty(t, s.ListWarm())
 	rows, err := s.repo.FindAll()
@@ -122,7 +122,7 @@ func TestRemoveWarmReportsCleanupErrorsButIgnoresExpiredGuests(t *testing.T) {
 		}
 		return cleanupErr
 	}}
-	_, err := s.Warm(ctx, warmRef, 2)
+	_, err := s.WarmWithSecurity(ctx, warmRef, 2, sandbox.SecurityOptions{})
 	require.NoError(t, err)
 	err = s.RemoveWarm(ctx, warmRef)
 	require.ErrorIs(t, err, cleanupErr)
@@ -146,7 +146,7 @@ func TestWarmCanceledClaimDoesNotFallBackToColdCreate(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	s.warm.runtime = cancelClaimRuntime{s.warm.runtime, cancel}
-	_, err := s.Warm(ctx, warmRef, 1)
+	_, err := s.WarmWithSecurity(ctx, warmRef, 1, sandbox.SecurityOptions{})
 	require.NoError(t, err)
 	// Hold speculative refills so only foreground creates reach the spy.
 	s.warm.beginRequest()
@@ -170,7 +170,7 @@ func TestCanceledRemoveWarmDoesNotCancelDrain(t *testing.T) {
 			time.Sleep(2 * time.Second)
 			return native.DiscardWarm(ctx, id)
 		}}
-		_, err := s.Warm(t.Context(), warmRef, 1)
+		_, err := s.WarmWithSecurity(t.Context(), warmRef, 1, sandbox.SecurityOptions{})
 		require.NoError(t, err)
 		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 		defer cancel()

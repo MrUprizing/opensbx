@@ -12,7 +12,7 @@ import (
 )
 
 func warmDTO(x sandbox.WarmStatus) models.WarmStatus {
-	item := models.WarmStatus{Image: x.Image, Ready: x.Ready, Target: x.Target, Mode: "auto", Paused: x.Paused}
+	item := models.WarmStatus{Image: x.Image, Network: x.Network, Ready: x.Ready, Target: x.Target, Mode: "auto", Paused: x.Paused}
 	if x.Manual {
 		item.Mode = "manual"
 	}
@@ -36,7 +36,7 @@ func warmBody(c *gin.Context, dst any) bool {
 // @Tags prewarming
 // @Accept json
 // @Produce json
-// @Param body body models.WarmRequest true "Local image and target count (1-8)"
+// @Param body body models.WarmRequest true "Local image, target count (1-8) and optional matching security settings"
 // @Success 200 {object} models.WarmStatus
 // @Failure 400,408,500 {object} ErrorResponse
 // @Security ApiKeyAuth
@@ -46,7 +46,7 @@ func (h *Handler) warm(c *gin.Context) {
 	if !warmBody(c, &req) {
 		return
 	}
-	item, err := h.app.app.(sandbox.WarmService).Warm(c.Request.Context(), req.Image, req.Count)
+	item, err := h.app.app.(sandbox.WarmService).WarmWithSecurity(c.Request.Context(), req.Image, req.Count, securityOptions(req.Security))
 	if err != nil {
 		internalError(c, err)
 		return

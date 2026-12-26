@@ -35,7 +35,8 @@ func TestWarmOperations(t *testing.T) {
 	}{
 		{"node:22", "POST /v1/warm", `{"image":"node:22","count":1}`, status, "node:22: 1/1 ready in "},
 		{"node:22 --count 8 --json", "POST /v1/warm", `{"image":"node:22","count":8}`, `{"image":"node:22","mode":"manual","ready":1,"target":8}`, `{"image":"node:22","mode":"manual","ready":1,"target":8}`},
-		{"ls", "GET /v1/warm", "", list, "IMAGE READY TARGET MODE LAST USED node:22 1 1 manual - go 0 2 auto (memory pressure)"},
+		{"node:22 --network allowlist --allow-domain ok.example --json", "POST /v1/warm", `{"image":"node:22","count":1,"security":{"network":"allowlist","allow_domains":["ok.example"]}}`, status, status},
+		{"ls", "GET /v1/warm", "", list, "IMAGE READY TARGET MODE NETWORK LAST USED node:22 1 1 manual - go 0 2 auto (memory pressure)"},
 		{"ls --json", "GET /v1/warm", "", list, list},
 		{"rm node:22", "DELETE /v1/warm", `{"image":"node:22"}`, "", "status: removed\n"},
 		{"rm --all --json", "DELETE /v1/warm", `{"all":true}`, "", `{"status":"removed"}`},
@@ -84,7 +85,7 @@ func TestWarmOperations(t *testing.T) {
 func TestWarmInvalidRemovalAndCountDoNotMutate(t *testing.T) {
 	var requests atomic.Int32
 	_, addr := cliFixture(t, func(w http.ResponseWriter, r *http.Request) { requests.Add(1) })
-	for _, args := range [][]string{{"rm"}, {"rm", ""}, {"rm", "node:22", "--all"}, {"node:22", "--count", "0"}, {"node:22", "--count", "9"}, {"history", "clear", "node:22"}} {
+	for _, args := range [][]string{{"node:22", "--network", "allowlist"}, {"rm"}, {"rm", ""}, {"rm", "node:22", "--all"}, {"node:22", "--count", "0"}, {"node:22", "--count", "9"}, {"history", "clear", "node:22"}} {
 		err := Run(t.Context(), append([]string{"--addr", addr, "warm"}, args...), strings.NewReader(""), io.Discard, io.Discard)
 		require.Error(t, err, "%v", args)
 	}

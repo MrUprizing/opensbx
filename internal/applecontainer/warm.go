@@ -33,13 +33,5 @@ func (c *Client) HandleWarm(ctx context.Context, id string, action runtimeio.War
 		action.Claim && action.Resources != limits {
 		return sandbox.ErrNotRunning
 	}
-	if action.Claim {
-		now := c.now()
-		deadline := now.Add(action.TTL)
-		if err := repo.ClaimWarm(*row, action.Ephemeral, now, deadline); err != nil {
-			return err
-		}
-		c.scheduleDeadline(id, deadline, deadline.Sub(c.now()))
-	}
-	return nil
+	return action.Finish(repo, row, &c.Manager, c.now, c.scheduleDeadline)
 }

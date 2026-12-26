@@ -19,6 +19,7 @@ type WarmUsage struct {
 
 type WarmStatus struct {
 	Image         string
+	Network       string
 	Ready, Target int
 	Manual        bool
 	Paused        bool
@@ -26,7 +27,7 @@ type WarmStatus struct {
 }
 
 type WarmService interface {
-	Warm(context.Context, string, int) (WarmStatus, error)
+	WarmWithSecurity(context.Context, string, int, SecurityOptions) (WarmStatus, error)
 	ListWarm() []WarmStatus
 	RemoveWarm(context.Context, string) error
 	WarmHistory(context.Context, string) (bool, []WarmUsage, error)

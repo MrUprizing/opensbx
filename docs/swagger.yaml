@@ -719,6 +719,8 @@ definitions:
         type: integer
       image:
         type: string
+      security:
+        $ref: '#/definitions/models.SecurityOptions'
     type: object
   models.WarmStatus:
     properties:
@@ -727,6 +729,8 @@ definitions:
       last_used:
         type: string
       mode:
+        type: string
+      network:
         type: string
       paused:
         description: Automatic warming suspended by host memory pressure.
@@ -2322,7 +2326,8 @@ paths:
       consumes:
       - application/json
       parameters:
-      - description: Local image and target count (1-8)
+      - description: Local image, target count (1-8) and optional matching security
+          settings
         in: body
         name: body
         required: true

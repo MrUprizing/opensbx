@@ -60,37 +60,41 @@ func TestConnectionPolicy(t *testing.T) {
 		b.Close()
 		return a, nil
 	}
-	for _, addr := range []string{"bad.example:443", "other.example:443", "packages.example:8080", "localhost:80", "127.0.0.1:443", "169.254.169.254:80", "100.100.100.200:80", "168.63.129.16:80", "10.0.0.1:80", "192.168.0.2:80", "[::1]:443", "[::ffff:127.0.0.1]:443", "[fd00::1]:443", "[fe80::1%en0]:80", "[64:ff9b::a00:1]:443", "8.8.8.8:443", "9.9.9.2:443"} {
-		_, err := p.connect(t.Context(), "tcp", addr)
+	for _, addr := range []string{"bad.example", "other.example", "localhost", "127.0.0.1", "169.254.169.254", "100.100.100.200", "168.63.129.16", "10.0.0.1", "192.168.0.2", "::1", "::ffff:127.0.0.1", "fd00::1", "fe80::1%en0", "64:ff9b::a00:1", "8.8.8.8", "9.9.9.2"} {
+		_, err := p.resolve(t.Context(), addr)
 		require.ErrorIs(t, err, errDenied, addr)
 	}
 	require.Zero(t, calls)
 	require.Empty(t, dials)
-	const addr = "packages.example:443"
-	_, err = p.connect(t.Context(), "tcp", addr)
+	const addr = "packages.example"
+	approved, err := p.resolve(t.Context(), addr)
+	require.NoError(t, err)
+	_, err = p.dialApproved(t.Context(), "tcp", "443", approved)
 	require.ErrorContains(t, err, "failed")
 	ips = append(ips, netip.MustParseAddr("2606:4700:4700::1111"))
-	c, err := p.connect(t.Context(), "tcp", addr)
+	approved, err = p.resolve(t.Context(), addr)
+	require.NoError(t, err)
+	c, err := p.dialApproved(t.Context(), "tcp", "443", approved)
 	require.NoError(t, err)
 	c.Close()
 	require.Equal(t, []string{"1.1.1.1:443", "1.1.1.1:443", "[2606:4700:4700::1111]:443"}, dials)
 	for _, ip := range []string{"8.8.8.8", "9.9.9.3", "::ffff:192.168.1.1", "169.254.169.254", "fd00::2"} {
 		ips = []netip.Addr{public, netip.MustParseAddr(ip)}
-		_, err = p.connect(t.Context(), "tcp", addr)
+		_, err = p.resolve(t.Context(), addr)
 		require.ErrorIs(t, err, errDenied)
 	}
 	require.Len(t, dials, 3)
 	require.Equal(t, 7, calls)
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	_, err = p.connect(ctx, "tcp", "1.1.1.1:80")
+	_, err = p.dialApproved(ctx, "tcp", "443", approved)
 	require.ErrorIs(t, err, context.Canceled)
 	require.Len(t, dials, 3)
 	ips = nil
-	_, err = p.connect(t.Context(), "tcp", addr)
+	_, err = p.resolve(t.Context(), addr)
 	require.ErrorIs(t, err, errDenied)
 	p.interfaces = func() ([]net.Addr, error) { return nil, errors.New("no interfaces") }
-	_, err = p.connect(t.Context(), "tcp", "1.1.1.1:80")
+	_, err = p.resolve(t.Context(), "1.1.1.1")
 	require.ErrorIs(t, err, errDenied)
 }
 

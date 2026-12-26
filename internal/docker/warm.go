@@ -41,9 +41,6 @@ func (c *Client) HandleWarm(ctx context.Context, id string, action runtimeio.War
 	if err != nil {
 		return err
 	}
-	if !action.Claim {
-		return nil
-	}
 	if target != idle {
 		if !c.startup.ElasticWarm || target.MemoryBytes < idle.MemoryBytes || target.NanoCPUs < idle.NanoCPUs {
 			return sandbox.ErrUnsupported
@@ -66,13 +63,7 @@ func (c *Client) HandleWarm(ctx context.Context, id string, action runtimeio.War
 			return sandbox.ErrNotRunning
 		}
 	}
-	now := time.Now()
-	deadline := now.Add(action.TTL)
-	if err := repo.ClaimWarm(*row, action.Ephemeral, now, deadline); err != nil {
-		return err
-	}
-	c.scheduleDeadline(id, deadline, time.Until(deadline))
-	return nil
+	return action.Finish(repo, row, &c.Manager, time.Now, c.scheduleDeadline)
 }
 
 func (c *Client) inspectWarm(ctx context.Context, row *database.Sandbox, limits sandbox.DockerLimits) (container.InspectResponse, error) {

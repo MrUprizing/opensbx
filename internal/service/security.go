@@ -127,6 +127,17 @@ func validateStoredPolicy(p *sandbox.SecurityPolicy, minimum string, ports int, 
 	if p == nil {
 		return fmt.Errorf("missing security policy")
 	}
+	resolved, err := resolveSecurity(policyOptions(*p), minimum, ports, caps)
+	if err != nil {
+		return err
+	}
+	if resolved != *p {
+		return fmt.Errorf("inconsistent resolved security policy")
+	}
+	return nil
+}
+
+func policyOptions(p sandbox.SecurityPolicy) sandbox.SecurityOptions {
 	options := sandbox.SecurityOptions{
 		Profile: p.Profile, Network: p.Network, Rules: p.Egress.Rules(), ReadOnly: &p.ReadOnly,
 		DropAllCapabilities: &p.DropAllCapabilities, NoNewPrivileges: &p.NoNewPrivileges,
@@ -137,12 +148,5 @@ func validateStoredPolicy(p *sandbox.SecurityPolicy, minimum string, ports int, 
 	if p.StorageMiB != 0 {
 		options.StorageMiB = &p.StorageMiB
 	}
-	resolved, err := resolveSecurity(options, minimum, ports, caps)
-	if err != nil {
-		return err
-	}
-	if resolved != *p {
-		return fmt.Errorf("inconsistent resolved security policy")
-	}
-	return nil
+	return options
 }

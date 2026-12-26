@@ -39,7 +39,7 @@ type warmTarget struct {
 }
 
 func (g *warmTarget) status() sandbox.WarmStatus {
-	return sandbox.WarmStatus{Image: g.key.Ref, Manual: g.manual, Ready: len(g.ready), Target: g.count, LastUsed: g.lastUsed}
+	return sandbox.WarmStatus{Image: g.key.Ref, Network: g.key.Policy.Network, Manual: g.manual, Ready: len(g.ready), Target: g.count, LastUsed: g.lastUsed}
 }
 
 func (g *warmTarget) signal() {
@@ -162,14 +162,23 @@ func (p *warmManager) idleSize(request sandbox.ResourceLimits) sandbox.ResourceL
 	}
 }
 
-func (p *warmManager) key(ref string, image sandbox.Image, request sandbox.ResourceLimits) sandbox.WarmImage {
-	return sandbox.WarmImage{Ref: ref, Root: image.RootDigest, Manifest: image.ManifestDigest, Policy: p.policy,
+func (p *warmManager) key(ref string, image sandbox.Image, request sandbox.ResourceLimits, policy sandbox.SecurityPolicy) sandbox.WarmImage {
+	return sandbox.WarmImage{Ref: ref, Root: image.RootDigest, Manifest: image.ManifestDigest, Policy: policy,
 		Isolation: p.app.caps.Isolation, Resources: p.idleSize(request)}
 }
 
 func (p *warmManager) eligible(opts sandbox.CreateOptions, policy sandbox.SecurityPolicy) bool {
-	if policy.Network == "allowlist" || len(opts.Ports) != 0 || len(opts.Env) != 0 || policy != p.policy {
+	if len(opts.Ports) != 0 || len(opts.Env) != 0 {
 		return false
+	}
+	if policy != p.policy && policy.Network != "allowlist" {
+		p.mu.Lock()
+		g := p.targets[opts.Image]
+		match := g != nil && g.manual && g.key.Policy == policy
+		p.mu.Unlock()
+		if !match {
+			return false
+		}
 	}
 	request := opts.Resources.WithDefaults()
 	idle := p.idleSize(request)
@@ -211,6 +220,10 @@ func (p *warmManager) used(key sandbox.WarmImage) {
 		return
 	}
 	g := p.targets[key.Ref]
+	if g != nil && g.manual && g.key.Policy != key.Policy {
+		p.mu.Unlock()
+		return
+	}
 	if g != nil && g.key != key {
 		// A differently sized VM cannot be resized. Keep a confirmed
 		// manual count when replacing the same image, never across a retag.
@@ -226,7 +239,7 @@ func (p *warmManager) used(key sandbox.WarmImage) {
 			g = nil
 		}
 	}
-	if g == nil && p.auto {
+	if g == nil && p.auto && (key.Policy == p.policy || key.Policy.Network == "allowlist") {
 		g = p.startLocked(key, 1, false, time.Time{})
 	}
 	if g != nil {
@@ -237,7 +250,8 @@ func (p *warmManager) used(key sandbox.WarmImage) {
 }
 
 func (p *warmManager) remember(key sandbox.WarmImage) {
-	if !p.auto {
+	// Do not persist destination rules or replay them on a later daemon.
+	if !p.auto || key.Policy != p.policy {
 		return
 	}
 	p.historyMu.Lock()
@@ -305,7 +319,7 @@ func (s *Service) ListWarm() []sandbox.WarmStatus {
 	return result
 }
 
-func (s *Service) Warm(ctx context.Context, ref string, count int) (sandbox.WarmStatus, error) {
+func (s *Service) WarmWithSecurity(ctx context.Context, ref string, count int, options sandbox.SecurityOptions) (sandbox.WarmStatus, error) {
 	var empty sandbox.WarmStatus
 	p := s.warm
 	if p == nil {
@@ -313,6 +327,10 @@ func (s *Service) Warm(ctx context.Context, ref string, count int) (sandbox.Warm
 	}
 	if ref == "" || count < 1 || count > maxWarm {
 		return empty, fmt.Errorf("%w: supply a local image and a count between 1 and %d", sandbox.ErrInvalidInput, maxWarm)
+	}
+	policy, err := resolveSecurity(options, s.minimum, 0, s.caps.Security)
+	if err != nil {
+		return empty, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, 4*time.Minute)
 	defer cancel()
@@ -325,7 +343,7 @@ func (s *Service) Warm(ctx context.Context, ref string, count int) (sandbox.Warm
 	if err := errors.Join(ctx.Err(), p.ctx.Err()); err != nil {
 		return empty, err
 	}
-	key := p.key(ref, image, sandbox.ResourceLimits{})
+	key := p.key(ref, image, sandbox.ResourceLimits{}, policy)
 	if current := p.targets[ref]; current != nil && current.key.Root == key.Root && current.key.Manifest == key.Manifest {
 		key.Resources = current.key.Resources
 	}

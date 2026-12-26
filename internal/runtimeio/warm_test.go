@@ -2,12 +2,14 @@ package runtimeio
 
 import (
 	"context"
-	"opensbx/internal/testsupport"
+	"io"
 	"testing"
 	"time"
 
 	"opensbx/internal/database"
+	"opensbx/internal/egress"
 	"opensbx/internal/sandbox"
+	"opensbx/internal/testsupport"
 
 	"github.com/stretchr/testify/require"
 )
@@ -15,6 +17,47 @@ import (
 type warmEngine struct {
 	*engineFake
 	actions []WarmAction
+}
+
+func TestSelectiveClaimRequiresLiveReserveAndDurableTransfer(t *testing.T) {
+	repo, _ := runtimeRepository(t)
+	now := time.Now().UTC()
+	end := now.Add(time.Hour)
+	p := sandbox.SecurityPolicy{Version: 1, Profile: "compatible", Network: "allowlist", Egress: sandbox.RuleSet{AllowDomains: "ok.example"}}
+	row := database.Sandbox{ID: "reserve", NativeID: "native", RuntimeKind: "docker", AttemptToken: "token",
+		Warm: true, Ephemeral: true, Isolation: "default", ImageRoot: "root", ImageManifest: "manifest", Security: &p, ExpiresAt: &end}
+	require.NoError(t, repo.CreateOwnership(row))
+	action := WarmAction{Claim: true, TTL: time.Minute}
+	var m egress.Manager
+	defer m.CloseEgress()
+	clock := func() time.Time { return now }
+	var scheduled time.Time
+	schedule := func(id string, at time.Time, delay time.Duration) {
+		require.Equal(t, row.NativeID, id)
+		require.Equal(t, action.TTL, delay)
+		scheduled = at
+	}
+	require.ErrorIs(t, action.Finish(repo, &row, &m, clock, schedule), sandbox.ErrNotRunning)
+	require.NoError(t, m.OpenCreationEgress(t.Context(), row.NativeID, p, &end, true, func(_ context.Context, _ string, _ sandbox.ProcessRequest, s sandbox.Session) (int, error) {
+		if _, err := s.Out.Write(make([]byte, 8)); err != nil {
+			return 1, err
+		}
+		_, err := io.Copy(io.Discard, s.Input)
+		return 0, err
+	}))
+	stale := row
+	stale.AttemptToken = "stale"
+	require.ErrorIs(t, action.Finish(repo, &stale, &m, clock, schedule), sandbox.ErrNotFound)
+	require.Zero(t, scheduled)
+	require.NoError(t, WarmAction{}.Finish(repo, &row, &m, clock, schedule))
+	require.NoError(t, action.Finish(repo, &row, &m, clock, schedule))
+	require.Equal(t, now.Add(time.Minute), scheduled)
+	_, err := m.ReservedEgress(row.NativeID, p)
+	require.ErrorIs(t, err, sandbox.ErrNotRunning)
+	claimed, err := repo.FindByID(row.ID)
+	require.NoError(t, err)
+	require.False(t, claimed.Warm || claimed.Ephemeral)
+	require.Equal(t, &scheduled, claimed.ExpiresAt)
 }
 
 func (e *warmEngine) HandleWarm(_ context.Context, id string, action WarmAction) error {

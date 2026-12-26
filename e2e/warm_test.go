@@ -101,6 +101,29 @@ func (h *harness) prewarming(t *testing.T) {
 	cli("warm", "rm", importedImage)
 	require.NoError(t, h.emptyDB())
 
+	// A manual selective reserve stays private across policy misses and
+	// the matching claim must wake its relay with the new deadline.
+	cli("warm", importedImage, "--network", "allowlist", "--allow-domain", "Packages.Example.")
+	reserve := idle(1)[0]
+	require.Equal(t, "allowlist", reserve.Security.Network)
+	require.Equal(t, "packages.example", reserve.Security.Egress.AllowDomains)
+	require.Equal(t, "ok", cli("run", importedImage, "--network", "allowlist", "--allow-domain", "other.example", "--", "echo", "ok"))
+	require.Equal(t, reserve.ID, idle(1)[0].ID)
+	before = time.Now()
+	id := cli("create", importedImage, "--network", "allowlist", "--allow-domain", "packages.example", "--ttl", "120s", "--quiet")
+	require.Equal(t, reserve.ID, id)
+	detail = h.inspect(t, id)
+	require.WithinRange(t, *detail.ExpiresAt, before.Add(120*time.Second), time.Now().Add(120*time.Second))
+	require.Equal(t, "403", cli("exec", id, "--", "node", "-e", `
+const req = require("node:http").request({hostname:"127.0.0.1",port:18080,method:"CONNECT",path:"other.example:443"});
+req.on("connect", (res,socket)=>{console.log(res.statusCode);socket.destroy()});
+req.setTimeout(5000,()=>process.exit(2));
+req.end();`))
+	h.remove(t, id)
+	require.NotEqual(t, reserve.ID, idle(1)[0].ID)
+	cli("warm", "rm", importedImage)
+	require.NoError(t, h.emptyDB())
+
 	require.NoError(t, h.stop())
 	h.start(t, "--prewarm")
 	// Under real host pressure an automatic target is intentionally empty.

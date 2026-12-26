@@ -2412,7 +2412,7 @@ const docTemplate = `{
                 "summary": "Set a manual reserve and wait until ready",
                 "parameters": [
                     {
-                        "description": "Local image and target count (1-8)",
+                        "description": "Local image, target count (1-8) and optional matching security settings",
                         "name": "body",
                         "in": "body",
                         "required": true,
@@ -3630,6 +3630,9 @@ const docTemplate = `{
                 },
                 "image": {
                     "type": "string"
+                },
+                "security": {
+                    "$ref": "#/definitions/models.SecurityOptions"
                 }
             }
         },
@@ -3643,6 +3646,9 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "mode": {
+                    "type": "string"
+                },
+                "network": {
                     "type": "string"
                 },
                 "paused": {

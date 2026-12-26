@@ -22,6 +22,14 @@ import (
 // Compare the same local image and daemon, with materialization primed in both
 // cases. Keep preparation outside the hit timer and report refill separately.
 func TestPrewarmPerformance(t *testing.T) {
+	measurePrewarming(t, nil)
+}
+
+func TestSelectivePrewarmPerformance(t *testing.T) {
+	measurePrewarming(t, &models.SecurityOptions{Network: "allowlist", AllowDomains: []string{"packages.example"}})
+}
+
+func measurePrewarming(t *testing.T, security *models.SecurityOptions) {
 	h := newHarness(t)
 	h.images(t)
 	c, err := client.New(strings.TrimPrefix(h.endpoint, "http://"), h.key)
@@ -34,7 +42,7 @@ func TestPrewarmPerformance(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
 		defer cancel()
 		var stdout firstOutput
-		request := models.RunRequest{Sandbox: models.SandboxOptions{Image: importedImage},
+		request := models.RunRequest{Sandbox: models.SandboxOptions{Image: importedImage, Security: security},
 			Exec: models.ExecCommandRequest{Command: "echo", Args: []string{"ok"}}}
 		start := time.Now()
 		code, err := c.Run(ctx, request, &stdout, io.Discard)
@@ -47,8 +55,11 @@ func TestPrewarmPerformance(t *testing.T) {
 	ready := func(count int) time.Duration {
 		start := time.Now()
 		var target models.WarmStatus
-		h.api(t, "POST", "/v1/warm", models.WarmRequest{Image: importedImage, Count: count}, 200, &target)
+		h.api(t, "POST", "/v1/warm", models.WarmRequest{Image: importedImage, Count: count, Security: security}, 200, &target)
 		require.Equal(t, count, target.Ready)
+		if security != nil {
+			require.Equal(t, security.Network, target.Network)
+		}
 		return time.Since(start)
 	}
 	run()
@@ -85,7 +96,7 @@ func TestPrewarmPerformance(t *testing.T) {
 		for range 9 {
 			var created models.CreateSandboxResponse
 			start := time.Now()
-			h.api(t, "POST", "/v1/sandboxes", models.SandboxOptions{Image: importedImage}, 201, &created)
+			h.api(t, "POST", "/v1/sandboxes", models.SandboxOptions{Image: importedImage, Security: security}, 201, &created)
 			create = append(create, time.Since(start))
 			require.NoError(t, h.captureOwnership())
 			require.Contains(t, h.owned, created.ID)

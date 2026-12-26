@@ -16,7 +16,7 @@ func TestWarmIdleTickReplacesOnlyExpiredGuestsAndRetiresRetag(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s, _ := warmFixture(t, false, false)
 		ctx := t.Context()
-		_, err := s.Warm(ctx, warmRef, 2)
+		_, err := s.WarmWithSecurity(ctx, warmRef, 2, sandbox.SecurityOptions{})
 		require.NoError(t, err)
 		rows, err := s.repo.FindAll()
 		require.NoError(t, err)
@@ -97,7 +97,7 @@ func TestWarmIdleCheckDoesNotDiscardConcurrentClaim(t *testing.T) {
 				return native.DiscardWarm(ctx, id)
 			},
 		}
-		_, err := s.Warm(ctx, warmRef, 1)
+		_, err := s.WarmWithSecurity(ctx, warmRef, 1, sandbox.SecurityOptions{})
 		require.NoError(t, err)
 		blockNext <- struct{}{}
 		time.Sleep(30 * time.Second)
@@ -134,7 +134,7 @@ func TestWarmIdleTimeoutDoesNotInvalidateGuests(t *testing.T) {
 				return native.CheckWarm(ctx, id, key)
 			}
 		}}
-		_, err := s.Warm(ctx, warmRef, 2)
+		_, err := s.WarmWithSecurity(ctx, warmRef, 2, sandbox.SecurityOptions{})
 		require.NoError(t, err)
 		before, err := s.repo.FindAll()
 		require.NoError(t, err)

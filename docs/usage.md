@@ -350,7 +350,23 @@ opensbx warm rm --all
 `warm IMAGE` waits for the requested idle count (default 1). Running it again
 sets a new target. An explicit target takes priority over automatic warming
 and lasts until removal or daemon shutdown. `warm ls` shows ready and target
-counts, mode and last use. All warm commands support `--json`.
+counts, mode, network and last use. All warm commands support `--json`.
+
+To prepare a sandbox for a package lookup, use the same security options
+on the reserve and the request:
+
+```sh
+opensbx image pull node:24
+opensbx warm node:24 --network allowlist --allow-domain registry.npmjs.org
+opensbx run node:24 --network allowlist --allow-domain registry.npmjs.org -- npm view lodash version
+```
+
+Each image reference has one active target. A new `warm IMAGE` sets its
+policy (daemon defaults if omitted). A different policy on `create` or `run`
+leaves a manual target intact and uses normal creation. With `--prewarm`,
+automatic targets learn the latest successful default or `allowlist` policy
+for the image. Selective reserves run the relay offline until claimed and
+are never replayed from history. See [firewall requirements](security.md#selective-http-and-https-access).
 
 With `--prewarm`, the daemon starts with one spare per recent image. After a
 burst of overlapping creations it can prepare up to **four spares per image
@@ -385,13 +401,14 @@ Manual targets and assigned sandboxes are unaffected. Running reserves can
 keep Docker Desktop's Resource Saver from stopping its VM. Use `opensbx warm
 rm --all` to release all reserves.
 
-Only local images with the same reference and pinned OCI content, the daemon's
-default isolation policy, no published ports and no creation
-environment overrides are eligible. Docker images declaring `VOLUME` bypass
+Only local images with the same reference, pinned OCI content and exact
+effective security policy (including normalized allow and deny rules),
+no published ports and no creation environment overrides are eligible.
+Docker images declaring `VOLUME` bypass
 prewarming to avoid creating unused anonymous volumes. Other requests,
-including snapshot restores, follow normal creation. Prewarming starts real containers or VMs:
-the image's startup code can run and use the configured network before a
-request arrives. No image is pulled implicitly.
+including snapshot restores, follow normal creation. Prewarming starts real
+containers or VMs. The image's startup code can run before a request arrives
+and can access the network under `network: default`. No image is pulled implicitly.
 
 ```sh
 opensbx warm history ls      # Show the preference and remembered images
@@ -401,7 +418,7 @@ opensbx warm history clear   # Forget images without changing the preference
 ```
 
 History is enabled by default and scoped to the runtime's execution database.
-It remembers up to three eligible image references, digests, isolation
+It remembers up to three eligible default-policy image references, digests, isolation
 defaults, idle sizes and use times, never command arguments, injected environment values
 or sandbox contents. `off` preserves previous entries for explicit inspection
 but prevents automatic replay and recording. `clear` leaves live reserves
@@ -412,7 +429,8 @@ If the latest image was removed or retagged, Apple Container and Firecracker
 try the next most recent eligible image. A plain start never replays history.
 
 The same reserves serve REST and MCP creation and one-off runs. Authenticated
-REST controls: `GET /v1/warm`, `POST /v1/warm` with `{"image":"node:22-alpine","count":2}`,
+REST controls: `GET /v1/warm`, `POST /v1/warm` with `{"image":"node:22-alpine","count":2}`
+and an optional `security` object as in sandbox creation,
 `DELETE /v1/warm` with `{"image":"node:22-alpine"}` or `{"all":true}`,
 `GET /v1/warm/history` and `POST /v1/warm/history/{on|off|clear}`.
 

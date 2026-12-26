@@ -184,7 +184,7 @@ func (s *Service) launch(ctx context.Context, opts sandbox.CreateOptions, req pr
 	}
 	var key sandbox.WarmImage
 	if eligible {
-		key = s.warm.key(opts.Image, image, opts.Resources)
+		key = s.warm.key(opts.Image, image, opts.Resources, policy)
 		if s.warm.auto {
 			s.warm.beginDemand(key)
 			defer func() { s.warm.endDemand(key, err == nil) }()

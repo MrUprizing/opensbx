@@ -140,7 +140,7 @@ func (c *Client) Create(ctx context.Context, req runtimeio.CreateSandboxRequest)
 			createErr = c.verifyLaunch(ctx, id, want, true)
 		}
 		if createErr == nil {
-			createErr = c.OpenEgress(ctx, id, want.security, &deadline, c.relay)
+			createErr = c.OpenCreationEgress(ctx, id, want.security, &deadline, req.Warm, c.relay)
 		}
 		if createErr != nil {
 			// Preserve a recovery record if rollback cannot complete. Only this

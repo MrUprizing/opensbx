@@ -193,7 +193,7 @@ func TestAutomaticWarmLearnsBurstsAndHonorsManualCapacity(t *testing.T) {
 			waitReady(want)
 			archive, platform := testsupport.OCIArchive(t)
 			require.NoError(t, s.images.Import(ctx, archive, "fixed:local", platform))
-			_, err := s.Warm(ctx, "fixed:local", 7)
+			_, err := s.WarmWithSecurity(ctx, "fixed:local", 7, sandbox.SecurityOptions{})
 			require.NoError(t, err)
 			waitReady(1)
 			require.NoError(t, s.RemoveWarm(ctx, "fixed:local"))
@@ -214,7 +214,7 @@ func TestWarmConcurrentAcquisitionAndPrivateAccess(t *testing.T) {
 	ctx := t.Context()
 	s.caps.Snapshots = true
 	require.NoError(t, s.OpenSnapshots(ctx, t.TempDir()))
-	_, err := s.Warm(ctx, warmRef, 2)
+	_, err := s.WarmWithSecurity(ctx, warmRef, 2, sandbox.SecurityOptions{})
 	require.NoError(t, err)
 	rows, err := s.repo.FindAll()
 	require.NoError(t, err)
@@ -275,7 +275,7 @@ func TestWarmDockerVolumeDoesNotCreateSpeculativeStorage(t *testing.T) {
 	stop, err := s.StartWarming(t.Context(), true)
 	require.NoError(t, err)
 	t.Cleanup(stop)
-	_, err = s.Warm(t.Context(), warmRef, 1)
+	_, err = s.WarmWithSecurity(t.Context(), warmRef, 1, sandbox.SecurityOptions{})
 	require.ErrorIs(t, err, sandbox.ErrInvalidInput)
 	require.Zero(t, cache.materializations)
 	require.Empty(t, engine.calls)
@@ -290,7 +290,7 @@ func TestWarmDockerVolumeDoesNotCreateSpeculativeStorage(t *testing.T) {
 func TestRetagCannotConsumeOldReserve(t *testing.T) {
 	s, _ := warmFixture(t, false, false)
 	ctx := t.Context()
-	_, err := s.Warm(ctx, warmRef, 1)
+	_, err := s.WarmWithSecurity(ctx, warmRef, 1, sandbox.SecurityOptions{})
 	require.NoError(t, err)
 	old, err := s.repo.FindAll()
 	require.NoError(t, err)
@@ -309,7 +309,7 @@ func TestWarmCancellationAbandonsUnconfirmedTarget(t *testing.T) {
 	defer cancel()
 	result := make(chan error, 1)
 	go func() {
-		_, err := s.Warm(ctx, warmRef, 2)
+		_, err := s.WarmWithSecurity(ctx, warmRef, 2, sandbox.SecurityOptions{})
 		result <- err
 	}()
 	select {
@@ -321,7 +321,7 @@ func TestWarmCancellationAbandonsUnconfirmedTarget(t *testing.T) {
 	require.ErrorIs(t, <-result, context.Canceled)
 	require.Empty(t, s.ListWarm())
 	close(engine.gate)
-	_, err := s.Warm(t.Context(), warmRef, 1)
+	_, err := s.WarmWithSecurity(t.Context(), warmRef, 1, sandbox.SecurityOptions{})
 	require.NoError(t, err)
 	require.NoError(t, s.RemoveWarm(t.Context(), warmRef))
 	rows, err := s.repo.FindAll()
@@ -336,7 +336,7 @@ func TestWarmPartialBatchFailureDiscardsSuccessfulSibling(t *testing.T) {
 	defer cancel()
 	result := make(chan error, 1)
 	go func() {
-		_, err := s.Warm(ctx, warmRef, 2)
+		_, err := s.WarmWithSecurity(ctx, warmRef, 2, sandbox.SecurityOptions{})
 		result <- err
 	}()
 	select {
@@ -364,7 +364,7 @@ func TestWarmPartialBatchFailureDiscardsSuccessfulSibling(t *testing.T) {
 func TestWarmExpiredSlotFallsBackAndReplenishes(t *testing.T) {
 	s, _ := warmFixture(t, false, false)
 	ctx := t.Context()
-	_, err := s.Warm(ctx, warmRef, 1)
+	_, err := s.WarmWithSecurity(ctx, warmRef, 1, sandbox.SecurityOptions{})
 	require.NoError(t, err)
 	rows, err := s.repo.FindAll()
 	require.NoError(t, err)
@@ -404,9 +404,9 @@ func TestWarmAutomaticEvictionAndManualPriority(t *testing.T) {
 	require.Len(t, history.Recent, 3)
 	require.Equal(t, "four:local", history.Recent[0].Image.Ref)
 	require.Equal(t, "two:local", history.Recent[2].Image.Ref)
-	_, err = s.Warm(ctx, warmRef, 7)
+	_, err = s.WarmWithSecurity(ctx, warmRef, 7, sandbox.SecurityOptions{})
 	require.NoError(t, err)
-	_, err = s.Warm(ctx, "one:local", 2)
+	_, err = s.WarmWithSecurity(ctx, "one:local", 2, sandbox.SecurityOptions{})
 	require.ErrorIs(t, err, sandbox.ErrInvalidInput)
 	targets := s.ListWarm()
 	require.Len(t, targets, 2)
@@ -416,7 +416,7 @@ func TestWarmAutomaticEvictionAndManualPriority(t *testing.T) {
 	require.True(t, targets[1].Paused)
 	require.False(t, targets[0].Paused)
 	require.Equal(t, 7, targets[0].Ready)
-	target, err := s.Warm(ctx, warmRef, 1)
+	target, err := s.WarmWithSecurity(ctx, warmRef, 1, sandbox.SecurityOptions{})
 	require.NoError(t, err)
 	require.Equal(t, 1, target.Ready)
 	require.NoError(t, s.RemoveWarm(ctx, ""))
@@ -541,7 +541,7 @@ func testVMWarm(t *testing.T, runtime string) {
 	claim, err := s.Create(ctx, opts)
 	require.NoError(t, err)
 	require.Equal(t, restored, claim.ID)
-	_, err = s.Warm(ctx, warmRef, 2)
+	_, err = s.WarmWithSecurity(ctx, warmRef, 2, sandbox.SecurityOptions{})
 	require.NoError(t, err)
 	old := ready()
 	opts.Resources = sandbox.ResourceLimits{CPUs: 1, MemoryMB: 512}
