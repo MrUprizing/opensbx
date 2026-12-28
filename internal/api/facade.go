@@ -158,9 +158,9 @@ func securityOptions(v *models.SecurityOptions) sandbox.SecurityOptions {
 	if v == nil {
 		return sandbox.SecurityOptions{}
 	}
-	return sandbox.SecurityOptions{Profile: v.Profile, Network: v.Network, ReadOnly: v.ReadOnly, DropAllCapabilities: v.DropAllCapabilities, NoNewPrivileges: v.NoNewPrivileges,
-		Rules: sandbox.NetworkRules{AllowDomains: v.AllowDomains, DenyDomains: v.DenyDomains, AllowCIDRs: v.AllowCIDRs, DenyCIDRs: v.DenyCIDRs, BlockPrivateNetworks: v.BlockPrivateNetworks}}
+	return sandbox.SecurityOptions{Profile: v.Profile, Network: v.Network, ReadOnly: v.ReadOnly, DropAllCapabilities: v.DropAllCapabilities, NoNewPrivileges: v.NoNewPrivileges}
 }
+
 func summary(x sandbox.Summary) models.SandboxSummary {
 	return models.SandboxSummary{ID: string(x.ID), Name: x.Name, Image: string(x.Image), Status: x.Status, State: x.State, Ports: sandbox.PortStrings(x.Ports), ExpiresAt: x.ExpiresAt, URL: x.URL, Tags: tagsDTO(x.Tags)}
 }
@@ -209,9 +209,7 @@ func securityDTO(p sandbox.SecurityPolicy, resources *models.ResourceLimits) mod
 	if p.StorageMiB > 0 {
 		resources.StorageMiB = &p.StorageMiB
 	}
-	r := p.Egress.Rules()
-	return models.SecurityPolicy{Version: p.Version, Profile: p.Profile, Network: p.Network, ReadOnly: p.ReadOnly, DropAllCapabilities: p.DropAllCapabilities, NoNewPrivileges: p.NoNewPrivileges, TmpMiB: p.TmpMiB,
-		AllowDomains: r.AllowDomains, DenyDomains: r.DenyDomains, AllowCIDRs: r.AllowCIDRs, DenyCIDRs: r.DenyCIDRs, BlockPrivateNetworks: p.Network == "allowlist"}
+	return models.SecurityPolicy{Version: p.Version, Profile: p.Profile, Network: p.Network, ReadOnly: p.ReadOnly, DropAllCapabilities: p.DropAllCapabilities, NoNewPrivileges: p.NoNewPrivileges, TmpMiB: p.TmpMiB}
 }
 func restart(x sandbox.Started, err error) (models.RestartResponse, error) {
 	return models.RestartResponse{Status: x.Status, Ports: sandbox.PortStrings(x.Ports), ExpiresAt: x.ExpiresAt}, err

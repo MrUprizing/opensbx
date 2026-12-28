@@ -17,7 +17,6 @@ import (
 	"time"
 
 	"opensbx/internal/database"
-	"opensbx/internal/egress"
 	"opensbx/internal/firecracker/host"
 	"opensbx/internal/firecracker/probe"
 	"opensbx/internal/firecracker/rootfs"
@@ -32,7 +31,6 @@ var _ runtimeio.Engine = (*Client)(nil)
 var _ runtimeio.NativeCache = (*Client)(nil)
 
 type Client struct {
-	egress.Manager
 	repo               *database.Repository
 	dir                string
 	lifecycle          runtimeio.Lifecycle
@@ -88,7 +86,7 @@ func (c *Client) Ping(ctx context.Context) error {
 
 func (c *Client) Capabilities(ctx context.Context) (sandbox.Capabilities, error) {
 	return sandbox.Capabilities{Runtime: kind, Version: probe.Version, Platform: sandbox.Platform{OS: "linux", Architecture: runtime.GOARCH},
-		Pause: true, Snapshots: true, Workspace: true, Security: sandbox.SecurityCapabilities{NetworkNone: true, NetworkAllowlist: true, ReadOnly: true, BoundedTmp: true, DropAllCapabilities: true, NoNewPrivileges: true, PIDs: true}}, ctx.Err()
+		Pause: true, Snapshots: true, Workspace: true, Security: sandbox.SecurityCapabilities{NetworkNone: true, ReadOnly: true, BoundedTmp: true, DropAllCapabilities: true, NoNewPrivileges: true, PIDs: true}}, ctx.Err()
 }
 
 func (c *Client) Materialize(ctx context.Context, image sandbox.Image) (string, error) {

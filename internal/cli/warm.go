@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"reflect"
 	"strconv"
 	"time"
 
@@ -46,7 +45,7 @@ func newWarmCommand(streams streams) *cobra.Command {
 			return err
 		}
 		req := models.WarmRequest{Image: args[0], Count: count}
-		if !reflect.ValueOf(opts.security).IsZero() {
+		if opts.security != (models.SecurityOptions{}) {
 			req.Security = &opts.security
 		}
 		var status models.WarmStatus

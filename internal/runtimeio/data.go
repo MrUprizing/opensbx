@@ -35,9 +35,6 @@ func (r CreateSandboxRequest) ValidateIdentity() error {
 	if r.PublicID == "" || r.ImageRoot == "" {
 		return sandbox.ErrInvalidInput
 	}
-	if r.Security.Network == "allowlist" && (r.Warm && !r.Ephemeral || len(r.Ports) > 0 || r.Security.Profile != "compatible") {
-		return sandbox.ErrInvalidInput
-	}
 	return nil
 }
 

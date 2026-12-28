@@ -35,7 +35,6 @@ func (c *Client) stopLocked(ctx context.Context, id string) error {
 		return err
 	}
 	defer c.retryOperation(*op)
-	c.StopEgress(id)
 	// Cleanup must remain possible even if the native policy has drifted.
 	info, err := c.lookupOwned(ctx, id, false)
 	if err != nil {
@@ -164,7 +163,6 @@ func (c *Client) start(ctx context.Context, id string, restart bool) (runtimeio.
 	}
 	defer c.retryOperation(*op)
 	if restart && info.Status.State != "stopped" {
-		c.StopEgress(id)
 		if _, err := c.run(ctx, nil, "stop", id); err != nil {
 			return runtimeio.RestartResponse{}, err
 		}
@@ -176,11 +174,7 @@ func (c *Client) start(ctx context.Context, id string, restart bool) (runtimeio.
 	if err := c.verifyLaunch(ctx, id, want, true); err != nil {
 		return runtimeio.RestartResponse{}, err
 	}
-	if err := c.OpenEgress(ctx, id, want.security, op.Deadline, c.relay); err != nil {
-		return runtimeio.RestartResponse{}, err
-	}
 	if err := c.repo.CompleteOperation(*op, database.JSONMap(want.ports), op.Deadline); err != nil {
-		c.StopEgress(id)
 		return runtimeio.RestartResponse{}, err
 	}
 	c.clearFinished(id)
@@ -206,7 +200,6 @@ func (c *Client) removeLocked(ctx context.Context, id string) error {
 		return err
 	}
 	defer c.retryOperation(*op)
-	c.StopEgress(id)
 	return c.reconcile(ctx, *op)
 }
 

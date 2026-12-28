@@ -19,7 +19,6 @@ import (
 	"opensbx/internal/database"
 	"opensbx/internal/firecracker/probe"
 	"opensbx/internal/processctl"
-	"opensbx/internal/sandbox"
 
 	"github.com/stretchr/testify/require"
 )
@@ -75,7 +74,6 @@ func TestServerStartupFailures(t *testing.T) {
 		{"foreign platform", "", "application setup:", nil},
 		{"snapshots", "", "snapshot recovery:", nil},
 		{"pending intent", "", "sandbox recovery incomplete", nil},
-		{"egress drift", "", "egress recovery:", nil},
 		{"minimum profile", "", "minimum isolation profile:", []string{"--minimum-profile", "restricted"}},
 		{"busy address", "", "api listen: address", nil},
 		{"endpoint lock", "", "management endpoint:", nil},
@@ -100,29 +98,12 @@ func TestServerStartupFailures(t *testing.T) {
 				}
 			case "foreign platform":
 				daemon = dockerFixture(t, "windows")
-			case "pending intent", "corrupt history", "snapshots", "egress drift":
+			case "pending intent", "corrupt history", "snapshots":
 				state := database.New(dbPath)
 				pool, err := state.DB()
 				require.NoError(t, err)
 				defer pool.Close()
 				switch tc.name {
-				case "egress drift":
-					// A committed allowlist guest with a live NIC must never
-					// reach proxy attachment or public admission.
-					daemon = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-						w.Header().Set("Content-Type", "application/json")
-						switch {
-						case strings.HasSuffix(r.URL.Path, "/info"):
-							_, _ = w.Write([]byte(`{"OSType":"linux","Architecture":"x86_64","ServerVersion":"27.1.0","DefaultRuntime":"runc"}`))
-						case strings.HasSuffix(r.URL.Path, "/containers/native/json"):
-							_, _ = w.Write([]byte(`{"Id":"native","Config":{"Labels":{"io.opensbx.attempt":"attempt"}},"State":{"Running":true},"HostConfig":{"Runtime":"runc","NetworkMode":"bridge"},"NetworkSettings":{}}`))
-						default:
-							engine.Config.Handler.ServeHTTP(w, r)
-						}
-					}))
-					defer daemon.Close()
-					p := sandbox.SecurityPolicy{Version: 1, Profile: "compatible", Network: "allowlist", Egress: sandbox.RuleSet{AllowDomains: "packages.example"}}
-					require.NoError(t, state.Create(&database.Sandbox{ID: "public", NativeID: "native", AttemptToken: "attempt", RuntimeKind: "docker", Isolation: "default", Security: &p, ExpiresAt: new(time.Now().Add(time.Hour))}).Error)
 				case "pending intent":
 					require.NoError(t, state.Create(&database.Operation{ID: "pending", RuntimeKind: "docker", Kind: "delete", PublicID: "public", Token: "attempt"}).Error)
 				case "snapshots":

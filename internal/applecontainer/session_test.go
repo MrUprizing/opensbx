@@ -21,41 +21,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestRelayUsesBinaryStdinAndSeparateOutput(t *testing.T) {
-	r := &scriptedRunner{t: t}
-	r.run = func(args []string, in io.Reader, out, _ io.Writer) error {
-		require.Equal(t, []string{"exec", "--interactive", fixtureID, "cat", "-"}, args)
-		_, err := io.Copy(out, in)
-		return err
-	}
-	c, _ := testClient(t, r)
-	var out bytes.Buffer
-	req := sandbox.ProcessRequest{Command: "cat", Args: []string{"-"}}
-	s := sandbox.Session{Input: io.NopCloser(strings.NewReader("\x00\x01\n")), Out: &out, Err: io.Discard}
-	_, err := c.relay(t.Context(), fixtureID, req, s)
-	require.NoError(t, err)
-	require.Equal(t, "\x00\x01\n", out.String())
-}
-
-func TestAllowlistStartRejectsFailedRelay(t *testing.T) {
-	offline := func(state string) cliStep {
-		return inventoryStep(strings.Replace(listJSON(fixtureID, state, "[]"), `"PublishedPorts"`, `"Networks":[],"PublishedPorts"`, 1))
-	}
-	c, repo, _ := lifecycleFixture(t, expectCLI(t, offline("stopped"), cliStep{argv: "start " + fixtureID}, offline("running")))
-	row := fixtureOwner()
-	row.NativeImage = "node:24"
-	row.Security.Network = "allowlist"
-	row.Security.Egress.AllowDomains = "packages.example"
-	require.NoError(t, repo.CreateOwnership(row))
-	c.openPipe = func() (*os.File, *os.File, error) { return nil, nil, syscall.EMFILE }
-	_, err := c.Start(t.Context(), fixtureID)
-	require.ErrorIs(t, err, sandbox.ErrUnsupported)
-	op, err := repo.Pending("container", fixtureID)
-	require.NoError(t, err)
-	require.NotNil(t, op)
-	require.Equal(t, "start", op.Kind)
-}
-
 func TestInteractiveOverridesReachDirectExecutable(t *testing.T) {
 	r := &scriptedRunner{t: t}
 	r.run = func(args []string, in io.Reader, out, stderr io.Writer) error {

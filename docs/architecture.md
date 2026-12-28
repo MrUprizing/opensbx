@@ -116,18 +116,10 @@ the relevant adapter, and OCI image operations in `internal/images`.
 - Each runtime opens `runtimes/<runtime>/sandbox.db` under the data directory.
   An empty database acquires its schema, application ID and version atomically.
   Startup rejects incompatible state without migrating it.
-  The pre-release v1 schema now accepts `allowlist`; databases with the earlier
-  network constraint require a separate fresh data directory.
-- `internal/egress` enforces [selective networking](security.md#selective-http-and-https-access)
-  over a private session in a natively offline guest. A host timer revokes the
-  attachment at the persisted deadline even if native cleanup stalls. After
-  recovery and minimum-profile validation, the adapter reconnects committed
-  running guests before listening. Paused guests reconnect on resume.
-  Each relay stream has a 256 KiB window in each direction. The receiver
-  returns credit after consuming 64 KiB. Waiting for a destination or a slow
-  guest socket does not stop the shared frame reader. The attachment owns a
-  bounded set of upstream connections and checks DNS and local interfaces
-  before leasing one for a bodyless GET or HEAD.
+  Pre-release databases whose network constraint included `allowlist` are
+  incompatible even if no sandbox used it. Use the previous binary to
+  clean up its guests before switching, keep the old state and select a
+  fresh `--data-dir`.
 - Ownership records require public and native IDs, runtime, attempt token,
   security policy and, for Docker, isolation. Native lookups never fall back
   to a public key. Listing native resources does not adopt them.
@@ -230,12 +222,6 @@ running state and deadline. A conditional SQLite update clears `warm`, sets
 requested expiration. The runtime replaces its timer under the same lock.
 Rejected candidates are discarded; a miss follows the normal creation path.
 There is no path from a user-owned instance back to a reserve.
-
-The warm key contains the full resolved policy. A selective reserve starts
-with its relay gated on the host. The runtime verifies the exact attachment
-under the lifecycle lock, commits the claim, replaces its deadline and opens
-the gate. A failed claim leaves forwarding disabled. Only daemon-default
-policies enter the persistent history.
 
 On supported Docker `runc` hosts, the idle size is 0.25 CPU and 256 MiB.
 Before the ownership update, `ContainerUpdate` raises CPU, RAM and combined

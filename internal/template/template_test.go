@@ -131,6 +131,8 @@ func TestParseRejectsInvalidFields(t *testing.T) {
 		"overflow pids":        "version: 1\nimage: local\nresources: {pids: 2147483648}\n",
 		"unknown profile":      "version: 1\nimage: local\nsecurity: {profile: custom}\n",
 		"host networking":      "version: 1\nimage: local\nsecurity: {network: host}\n",
+		"removed network":      "version: 1\nimage: local\nsecurity: {network: allowlist}\n",
+		"removed rules":        "version: 1\nimage: local\nsecurity: {deny_domains: [blocked.example]}\n",
 		"whitespace image":     "version: 1\nimage: '  '\n",
 		"multiline image":      "version: 1\nimage: |\n  first\n  second\n",
 		"invalid trailing doc": "version: 1\nimage: local\n---\n[",

@@ -171,7 +171,7 @@ func (p *warmManager) eligible(opts sandbox.CreateOptions, policy sandbox.Securi
 	if len(opts.Ports) != 0 || len(opts.Env) != 0 {
 		return false
 	}
-	if policy != p.policy && policy.Network != "allowlist" {
+	if policy != p.policy {
 		p.mu.Lock()
 		g := p.targets[opts.Image]
 		match := g != nil && g.manual && g.key.Policy == policy
@@ -239,7 +239,7 @@ func (p *warmManager) used(key sandbox.WarmImage) {
 			g = nil
 		}
 	}
-	if g == nil && p.auto && (key.Policy == p.policy || key.Policy.Network == "allowlist") {
+	if g == nil && p.auto && key.Policy == p.policy {
 		g = p.startLocked(key, 1, false, time.Time{})
 	}
 	if g != nil {
@@ -250,7 +250,7 @@ func (p *warmManager) used(key sandbox.WarmImage) {
 }
 
 func (p *warmManager) remember(key sandbox.WarmImage) {
-	// Do not persist destination rules or replay them on a later daemon.
+	// Only replay the daemon's default policy on a later start.
 	if !p.auto || key.Policy != p.policy {
 		return
 	}

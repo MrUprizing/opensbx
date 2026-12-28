@@ -139,9 +139,6 @@ func (c *Client) Create(ctx context.Context, req runtimeio.CreateSandboxRequest)
 		if createErr == nil {
 			createErr = c.verifyLaunch(ctx, id, want, true)
 		}
-		if createErr == nil {
-			createErr = c.OpenCreationEgress(ctx, id, want.security, &deadline, req.Warm, c.relay)
-		}
 		if createErr != nil {
 			// Preserve a recovery record if rollback cannot complete. Only this
 			// random, app-labelled resource can be touched by cleanup.
@@ -174,7 +171,6 @@ func (c *Client) Create(ctx context.Context, req runtimeio.CreateSandboxRequest)
 		row.Security = &req.Security
 		row.Warm, row.Ephemeral, row.ImageRef = req.Warm, req.Ephemeral, req.ImageRef
 		if err := c.repo.CommitCreation(op, row); err != nil {
-			c.StopEgress(id)
 			rollbackErr := c.rollback(id)
 			if rollbackErr == nil {
 				return result, errors.Join(err, c.repo.DeleteOperation(op))

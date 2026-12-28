@@ -13,21 +13,6 @@ import (
 	"opensbx/internal/sandbox"
 )
 
-// A separate vsock session carries only relay frames. The launch path holds
-// the native lock and has already authenticated the running jail.
-func (c *Client) relay(ctx context.Context, id string, p sandbox.ProcessRequest, s sandbox.Session) (int, error) {
-	g, err := connectGuest(ctx, c.backend.jail(id)+"/guest.sock")
-	if err != nil {
-		return 0, err
-	}
-	defer g.Close()
-	if _, err = g.call(gp.Frame{Kind: "session", Process: &p}, "started"); err != nil {
-		return 0, err
-	}
-	_ = g.SetDeadline(time.Time{})
-	return attachGuest(ctx, g, s)
-}
-
 func (c *Client) Session(ctx context.Context, id string, p sandbox.ProcessRequest, s sandbox.Session) (int, error) {
 	if err := gp.ValidateProcess(&p); err != nil {
 		return 0, err

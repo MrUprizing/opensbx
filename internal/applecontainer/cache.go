@@ -47,7 +47,7 @@ func (c *Client) Capabilities(ctx context.Context) (sandbox.Capabilities, error)
 		return sandbox.Capabilities{}, err
 	}
 	return sandbox.Capabilities{Runtime: "container", Workspace: true, Version: version + "/oci-load-v1", Platform: sandbox.Platform{OS: "linux", Architecture: "arm64"},
-		Security: sandbox.SecurityCapabilities{NetworkNone: true, NetworkAllowlist: true, ReadOnly: true, DropAllCapabilities: true, BoundedTmp: true}}, nil
+		Security: sandbox.SecurityCapabilities{NetworkNone: true, ReadOnly: true, DropAllCapabilities: true, BoundedTmp: true}}, nil
 }
 
 var materializeLocks runtimeio.KeyLocks

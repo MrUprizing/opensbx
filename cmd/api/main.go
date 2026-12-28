@@ -165,10 +165,6 @@ func runServer(cfg *config.Config) (result error) {
 	if err := app.RequireProfile(ctx, cfg.MinimumProfile); err != nil {
 		return fmt.Errorf("minimum isolation profile: %w", err)
 	}
-	defer adapter.CloseEgress()
-	if err := adapter.RestoreEgress(ctx); err != nil {
-		return fmt.Errorf("egress recovery: %w", err)
-	}
 	if choice == "docker" {
 		caps, _ := app.DoctorCapabilities()
 		log.Printf("Docker isolation: %s", caps.Isolation)

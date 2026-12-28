@@ -16,17 +16,6 @@ import (
 	"opensbx/internal/sandbox"
 )
 
-func (c *Client) relay(ctx context.Context, id string, req sandbox.ProcessRequest, s sandbox.Session) (int, error) {
-	args := append([]string{"exec", "--interactive", id, req.Command}, req.Args...)
-	in, w, err := c.openPipe()
-	if err != nil {
-		return 0, err
-	}
-	defer in.Close()
-	go func() { defer w.Close(); _, _ = io.Copy(w, s.Input) }()
-	return 0, c.runner.Run(ctx, args, in, s.Out, s.Err)
-}
-
 func (c *Client) Session(ctx context.Context, id string, req sandbox.ProcessRequest, session sandbox.Session) (int, error) {
 	in := session.Input
 	if err := validateCommandInput(runtimeio.ExecCommandRequest(req)); err != nil {

@@ -60,8 +60,11 @@ func TestWarmTargets(t *testing.T) {
 		require.Empty(t, w.Body.Bytes())
 	}
 	require.Equal(t, []string{"local:v1", ""}, app.removed)
-	w = r.request("POST", "/warm", `{"image":"local:v1","count":1,"security":{"network":"allowlist","allow_domains":["ok.example"]}}`)
-	require.JSONEq(t, `{"image":"local:v1","mode":"manual","network":"allowlist","ready":1,"target":1}`, w.Body.String())
+	w = r.request("POST", "/warm", `{"image":"local:v1","count":1,"security":{"network":"none"}}`)
+	require.JSONEq(t, `{"image":"local:v1","mode":"manual","network":"none","ready":1,"target":1}`, w.Body.String())
+	w = r.request("POST", "/warm", `{"image":"local:v1","count":1,"security":{"allow_domains":["ok.example"]}}`)
+	require.Equal(t, 400, w.Code)
+	require.Len(t, app.items, 3)
 }
 
 func TestWarmHistory(t *testing.T) {

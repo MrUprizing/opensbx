@@ -96,16 +96,9 @@ native listeners could accept requests before preparation completes.
 
 `opensbx warm IMAGE` and `opensbx start --prewarm` start real guests before
 assignment. Docker retains the image entrypoint. Startup code can change the
-guest filesystem, consume resources and, under `network: default`, access the
-network while idle. Use trusted images and account for the cost of idle guests.
+guest filesystem, consume resources and use the configured network while the
+guest is idle. Use trusted images and account for the cost of idle guests.
 Each guest serves at most one `run` or `create`; it is never recycled.
-
-For `allowlist`, the daemon starts the relay with outbound access disabled.
-The host rejects idle streams before DNS resolution. A claim requires the
-same normalized rules and isolation controls, a live relay and a verified
-offline guest. Only after the ownership change commits does the daemon
-replace the relay deadline and enable forwarding. Selective targets are
-session-only; their rules stay out of prewarm history.
 
 The management key also controls reserves and their history. Idle IDs are
 private to the daemon. The [history controls](usage.md#prewarming) apply to
@@ -133,10 +126,15 @@ except a writable-layer quota.
 | `--no-new-privileges` | `security.no_new_privileges` | `true` |
 | `--storage 2GiB` | `resources.storage_mib` (2048) | Incompatible with a read-only root |
 
-`network` accepts `default`, `none` or `allowlist`. With `none`, only guest
-loopback is available. Both `none` and `allowlist` require empty `ports` and
-have no sandbox URL. The task count includes threads,
-including those used by startup and command helpers. Very low limits can
+`network` accepts `default` or `none`. `default` uses the runtime network
+and can reach local services. With `none`, only guest loopback is available;
+`ports` must be empty and there is no sandbox URL. Neither mode installs
+certificates, sets proxy variables or intercepts outbound TLS. OpenSBX
+rejects unsupported network modes and rules. Use `none` when a guest must
+have no access to the host network or the Internet.
+
+The task limit counts threads, including those used by startup and
+command helpers. Very low limits can
 prevent commands from starting. Limits must be positive integers; use explicit
 size units on the CLI.
 
@@ -147,98 +145,11 @@ quota covers only the layer, not image data, tmpfs, logs or the entire host.
 Images declaring `VOLUME` are rejected with either filesystem control to
 avoid unaccounted writable storage.
 
-## Selective HTTP and HTTPS access
-
-Check `security.network_allowlist` in `GET /v1/capabilities` or MCP
-`system_capabilities`. This mode requires `compatible`. A `restricted` daemon
-minimum disallows it. Prepare the image in the catalog before creating a sandbox:
-
-```sh
-opensbx image pull node:24
-id=$(opensbx create node:24 --quiet --network allowlist \
-  --allow-domain registry.npmjs.org --allow-domain api.github.com)
-opensbx exec "$id" -- npm install --prefix /tmp/pkg --ignore-scripts --no-audit lodash
-opensbx inspect "$id" --json
-opensbx rm "$id"
-```
-
-Equivalent REST creation body or MCP `sandbox_create` arguments:
-
-```json
-{
-  "image": "node:24",
-  "security": {
-    "network": "allowlist",
-    "allow_domains": ["registry.npmjs.org", "api.github.com"],
-    "block_private_networks": true
-  }
-}
-```
-
-Rules are fixed at creation. Supply at least one allow rule and at most
-128 rules total, counting duplicates. Repeat a CLI flag for each entry.
-
-| Flag | Array under `security` | Meaning |
-| --- | --- | --- |
-| `--allow-domain` | `allow_domains` | Permit an exact ASCII DNS name, without a scheme, path, port or wildcard. |
-| `--deny-domain` | `deny_domains` | Reject the exact name before DNS, even if allowed. |
-| `--allow-cidr` | `allow_cidrs` | Permit literal public IPv4 or IPv6 addresses in a prefix, e.g. `1.1.1.1/32`. |
-| `--deny-cidr` | `deny_cidrs` | Reject matching literal addresses and DNS answers. |
-
-Denials take precedence. `block_private_networks` defaults to `true` and
-cannot be disabled. The host rejects loopback, private, link-local, metadata,
-special-use and directly connected interface networks even with a `/0` allow.
-The guest can still use its own loopback. Specify CIDR network addresses with
-host bits cleared. Names are case-insensitive; a final dot is optional.
-Subdomains and redirect targets each need authorization. Allowing an IP
-does not authorize names pointing to it, and denying a name does not deny
-all other uses of its IP. Avoid broad ranges and untrusted forwarding services:
-an allowed destination can receive guest data and make its own requests.
-
-The runtime starts the guest without external networking. A relay process
-inside the guest listens on `127.0.0.1:18080`.
-It passes bytes through a private exec session to the host. Only the host
-decides what to forward. Each request resolves the permitted absolute
-name on the host and checks **every** returned address against the policy
-and current local interfaces. A single prohibited answer rejects the whole set.
-New connections dial a checked numeric address. Bodyless GET and HEAD can
-reuse a verified connection only within one attachment, for the same scheme
-and authority, while all its candidate IPs remain approved. The daemon
-retains up to 16 idle connections per attachment for up to 30 seconds.
-The host's resolver, routes and trust store must be trustworthy.
-
-**TLS inspection:** the daemon terminates guest HTTPS, checks the CONNECT
-authority, TLS server name when present and HTTP Host, then establishes
-separate, certificate-verified TLS to the target. The daemon can read
-headers and bodies, including credentials. A fresh CA is created for each
-attachment. Only its public certificate goes to `/tmp/opensbx-egress-ca.pem`;
-never trust it on the host. Applications with certificate pinning, mutual
-TLS or their own proxy and trust settings may fail. The guest can modify
-its own proxy settings or files, but cannot gain a direct network path.
-
-The image needs `/bin/sh`, `mktemp`, `chmod`, `mv`, writable `/tmp` and
-Node.js or Python 3. Reserve loopback port 18080 and enough tasks for the
-relay. OpenSBX supplies HTTP(S) proxy and CA environment variables. Clients
-must support an HTTP proxy and HTTP/1.x. Only HTTP on port 80 and HTTPS on
-443 are available, with up to 32 concurrent streams, 64 KiB request headers,
-64 MiB request bodies and five minutes per forwarded request. No raw tunnels,
-protocol upgrades, UDP or direct external DNS. Image startup can precede
-proxy readiness; run installs after creation succeeds.
-
-Missing relay support fails creation. Loss of the relay or daemon cuts off
-egress. Restart the sandbox to replace a failed relay. Startup recovery
-reattaches eligible running sandboxes with their original deadlines; clients
-that cache CA certificates may need restarting. Unfinished starts are rolled
-back to stopped. `ensure` and [prewarming](usage.md#prewarming) compare
-normalized rule sets. [Snapshot restores](snapshots.md) inherit the policy or can
-switch to `none`.
-
 ## Runtime support
 
 | Control | Docker (Linux) | Apple Container 1.7.1 / 1.4.1 | [Firecracker](firecracker.md) |
 | --- | --- | --- | --- |
 | Network `none` | Yes | Yes | No NIC |
-| Network `allowlist` | runc only | Offline guest + exec | No NIC + vsock |
 | Read-only root and bounded `/tmp` | Yes | Yes | Yes |
 | Drop all capabilities | Yes | Yes | Yes |
 | No new privileges on exec | Yes | Rejected | Always enforced |
@@ -264,9 +175,8 @@ opensbx start --runtime docker --minimum-profile restricted
 ```
 
 Pass this flag on each daemon launch, including foreground launches. Clients
-that omit the profile inherit it. The daemon rejects explicit `compatible`,
-`default` or `allowlist` networking, published ports, false overrides and
-PID limits above 128. Before
+that omit the profile inherit it. Explicit `compatible`, network `default`,
+published ports, false overrides or a higher PID limit cannot weaken it. Before
 listening, the daemon rejects an unsupported minimum or any incompatible
 record, even for a stopped sandbox. Remove incompatible sandboxes using the
 previous configuration or use a separate `--data-dir`. The daemon does not

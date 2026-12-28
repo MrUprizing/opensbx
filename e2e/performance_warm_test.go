@@ -25,8 +25,8 @@ func TestPrewarmPerformance(t *testing.T) {
 	measurePrewarming(t, nil)
 }
 
-func TestSelectivePrewarmPerformance(t *testing.T) {
-	measurePrewarming(t, &models.SecurityOptions{Network: "allowlist", AllowDomains: []string{"packages.example"}})
+func TestOfflinePrewarmPerformance(t *testing.T) {
+	measurePrewarming(t, &models.SecurityOptions{Network: "none"})
 }
 
 func measurePrewarming(t *testing.T, security *models.SecurityOptions) {

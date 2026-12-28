@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"reflect"
 	"sort"
 	"strconv"
 	"strings"
@@ -194,7 +193,7 @@ func runOperation(ctx context.Context, spec commandSpec, pos, program []string, 
 	}
 	if spec.createsSandbox() {
 		var security *models.SecurityOptions
-		if !reflect.ValueOf(o.security).IsZero() {
+		if o.security != (models.SecurityOptions{}) {
 			security = &o.security
 		}
 		if spec.name == "clone" || o.snapshot != "" {

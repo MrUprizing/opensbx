@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"opensbx/internal/database"
-	"opensbx/internal/egress"
 	"opensbx/internal/runtimeio"
 )
 
@@ -23,7 +22,6 @@ type expiration struct {
 }
 
 type Client struct {
-	egress.Manager
 	createAttempts  sync.Map
 	recovery        runtimeio.RecoveryQueue
 	runner          Runner

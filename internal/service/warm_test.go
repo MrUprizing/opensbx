@@ -228,9 +228,7 @@ func TestWarmConcurrentAcquisitionAndPrivateAccess(t *testing.T) {
 		_, err = s.CreateSnapshot(ctx, sandbox.SandboxID(row.ID), "private")
 		require.ErrorIs(t, err, sandbox.ErrNotFound)
 	}
-	s.caps.Security.NetworkAllowlist = true
 	for _, opts := range []sandbox.CreateOptions{
-		{Image: warmRef, Security: sandbox.SecurityOptions{Network: "allowlist", Rules: sandbox.NetworkRules{AllowDomains: []string{"packages.example"}}}},
 		{Image: warmRef, Security: sandbox.SecurityOptions{Network: "none"}},
 		{Image: warmRef, Resources: sandbox.ResourceLimits{MemoryMB: 512}},
 		{Image: warmRef, Ports: []sandbox.Port{{Number: 3000, Protocol: "tcp"}}},

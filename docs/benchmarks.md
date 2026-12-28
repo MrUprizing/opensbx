@@ -41,25 +41,6 @@ medians, not a p95 or a sustained throughput estimate.
 
 See [how to run the prewarming comparison](performance.md#single-use-reserve-comparison).
 
-### Prewarming with an outbound allowlist
-
-With `network: allowlist`, a ready reserve already has its relay running.
-The host enables forwarding after it commits the claim. These are medians
-in milliseconds for nine samples per operation and mode, using
-`TestSelectivePrewarmPerformance` with `node:25-alpine` on an Apple M5
-on December 25, 2026. The command was `echo ok`.
-
-| Runtime | Create, no reserve → ready | First output, no reserve → ready | Run through deletion, no reserve → ready | Remaining refill after `run` |
-| --- | ---: | ---: | ---: | ---: |
-| Docker Desktop 29.10.2 | 406.6 → 9.6 | 402.0 → 25.8 | 427.6 → 71.0 | 428.5 |
-| Apple Container 1.7.1 | 879.8 → 22.7 | 928.1 → 76.6 | 1005.8 → 140.7 | 745.0 |
-
-The first reserve took 505 ms to prepare on Docker and 896 ms on Apple.
-In a burst of four requests with two reserves ready, two requests on each
-runtime produced output within 110 ms. The other two took at least 546 ms
-on Docker and 1.84 s on Apple. Size the reserve for the number of
-requests likely to arrive before a replacement is ready.
-
 ## Starting fresh vs. reusing a sandbox
 
 For a sequence of short commands, most of the wait is in creating the

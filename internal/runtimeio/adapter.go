@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"opensbx/internal/database"
-	"opensbx/internal/egress"
 	"opensbx/internal/sandbox"
 	"strconv"
 	"time"
@@ -127,9 +126,6 @@ func (a *Adapter) Create(ctx context.Context, opts sandbox.RunOptions) (sandbox.
 	image, ok := opts.Image.(*prepared)
 	if !ok || image.owner != a {
 		return nil, fmt.Errorf("image was not prepared by this adapter")
-	}
-	if opts.Security.Network == "allowlist" {
-		opts.Env = egress.Environment(opts.Env)
 	}
 	result, err := a.engine.Create(ctx, CreateSandboxRequest{
 		PublicID: string(opts.ID), ImageRoot: image.identity.Root,

@@ -15,39 +15,6 @@ var allControls = sandbox.SecurityCapabilities{
 	PIDs: true, BoundedTmp: true, Storage: true,
 }
 
-func TestAllowlistIsolationAndRestore(t *testing.T) {
-	caps := allControls
-	opts := sandbox.SecurityOptions{Network: "allowlist", Rules: sandbox.NetworkRules{AllowDomains: []string{"B.example.", "a.example", "b.example"}, DenyCIDRs: []string{"8.8.8.0/24"}}}
-	_, err := resolveSecurity(opts, "compatible", 0, caps)
-	require.ErrorIs(t, err, sandbox.ErrUnsupported)
-	caps.NetworkAllowlist = true
-	for _, test := range []struct {
-		min   string
-		ports int
-	}{{"restricted", 0}, {"compatible", 1}} {
-		_, err := resolveSecurity(opts, test.min, test.ports, caps)
-		require.ErrorIs(t, err, sandbox.ErrInvalidInput)
-	}
-	p, err := resolveSecurity(opts, "compatible", 0, caps)
-	require.NoError(t, err)
-	require.True(t, p.Constrained())
-	require.Equal(t, "a.example,b.example", p.Egress.AllowDomains)
-	require.NoError(t, validateStoredPolicy(&p, "compatible", 0, caps))
-	restored, err := resolveSecurity(inheritSecurity(sandbox.SecurityOptions{}, p), "compatible", 0, caps)
-	require.NoError(t, err)
-	require.Equal(t, p, restored)
-	require.True(t, preservesSecurity(restored, p))
-	restored.Egress.DenyCIDRs = ""
-	require.False(t, preservesSecurity(restored, p))
-	for _, network := range []string{"none", "default"} {
-		target, err := resolveSecurity(inheritSecurity(sandbox.SecurityOptions{Network: network}, p), "compatible", 0, caps)
-		require.NoError(t, err)
-		require.Equal(t, network == "none", preservesSecurity(target, p))
-	}
-	p.Egress.AllowDomains = "invalid"
-	require.ErrorIs(t, validateStoredPolicy(&p, "compatible", 0, caps), sandbox.ErrInvalidInput)
-}
-
 func TestImageVolumesConflictWithReadOnlyAndQuotaBeforeMaterialization(t *testing.T) {
 	app, runtime, cache, _, store, platform, _ := openPreparedService(t, sandbox.Capabilities{Security: allControls})
 	archive, _ := testsupport.OCIArchivePlatform(t, platform, "/data")
@@ -93,6 +60,8 @@ func TestInvalidIsolationNeverReachesCacheOrRuntime(t *testing.T) {
 	}{
 		{sandbox.SecurityOptions{Profile: "unknown"}, sandbox.ErrInvalidInput},
 		{sandbox.SecurityOptions{Network: "host"}, sandbox.ErrInvalidInput},
+		{sandbox.SecurityOptions{Network: "allowlist"}, sandbox.ErrInvalidInput},
+		{sandbox.SecurityOptions{Network: "public"}, sandbox.ErrInvalidInput},
 		{sandbox.SecurityOptions{PIDs: &zero}, sandbox.ErrInvalidInput},
 		{sandbox.SecurityOptions{StorageMiB: &overflow}, sandbox.ErrInvalidInput},
 		{sandbox.SecurityOptions{StorageMiB: &size}, sandbox.ErrUnsupported},

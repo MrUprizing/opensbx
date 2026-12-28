@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 
-	"opensbx/internal/egress"
 	"opensbx/internal/sandbox"
 )
 
@@ -37,17 +36,12 @@ func resolveSecurity(o sandbox.SecurityOptions, minimum string, ports int, caps 
 			p.Network = "none"
 		}
 	}
-	if p.Network != "default" && !p.Isolated() {
-		return invalid("network must be default, none or allowlist")
+	if p.Network != "default" && p.Network != "none" {
+		return invalid("network must be default or none")
 	}
-	if p.Isolated() && ports != 0 {
-		return invalid("network " + p.Network + " cannot publish ports")
+	if p.Network == "none" && ports != 0 {
+		return invalid("network none cannot publish ports")
 	}
-	rules, err := egress.Normalize(p.Network, o.Rules)
-	if err != nil {
-		return invalid(err.Error())
-	}
-	p.Egress = rules
 	enabled := func(value *bool) bool {
 		if value == nil {
 			return restricted
@@ -84,7 +78,6 @@ func resolveSecurity(o sandbox.SecurityOptions, minimum string, ports int, caps 
 		name                string
 	}{
 		{p.Network == "none", caps.NetworkNone, "isolated networking"},
-		{p.Network == "allowlist", caps.NetworkNone && caps.NetworkAllowlist, "allowlist networking"},
 		{p.ReadOnly, caps.ReadOnly, "read-only root"},
 		{p.DropAllCapabilities, caps.DropAllCapabilities, "drop all capabilities"},
 		{p.NoNewPrivileges, caps.NoNewPrivileges, "no-new-privileges"},
@@ -139,7 +132,7 @@ func validateStoredPolicy(p *sandbox.SecurityPolicy, minimum string, ports int, 
 
 func policyOptions(p sandbox.SecurityPolicy) sandbox.SecurityOptions {
 	options := sandbox.SecurityOptions{
-		Profile: p.Profile, Network: p.Network, Rules: p.Egress.Rules(), ReadOnly: &p.ReadOnly,
+		Profile: p.Profile, Network: p.Network, ReadOnly: &p.ReadOnly,
 		DropAllCapabilities: &p.DropAllCapabilities, NoNewPrivileges: &p.NoNewPrivileges,
 	}
 	if p.PIDs != 0 {

@@ -13,24 +13,6 @@ import (
 	"opensbx/internal/sandbox"
 )
 
-// The launch path already holds the native lock and verified this exact ID.
-// The relay has a dedicated non-TTY exec and no public command history.
-func (c *Client) relay(ctx context.Context, id string, req sandbox.ProcessRequest, s sandbox.Session) (int, error) {
-	exec, err := c.cli.ExecCreate(ctx, id, moby.ExecCreateOptions{AttachStdin: true, AttachStdout: true, AttachStderr: true, Cmd: append([]string{req.Command}, req.Args...)})
-	if err != nil {
-		return 0, err
-	}
-	conn, err := c.cli.ExecAttach(ctx, exec.ID, moby.ExecAttachOptions{})
-	if err != nil {
-		return 0, err
-	}
-	defer conn.Close()
-	stop := context.AfterFunc(ctx, conn.Close)
-	defer stop()
-	go func() { _, _ = io.Copy(conn.Conn, s.Input); _ = conn.CloseWrite() }()
-	return 0, copyExecOutput(s.Out, s.Err, conn.Reader)
-}
-
 // Bind the exec to a verified owner while holding its lifecycle lock, but
 // don't hold the lock while the guest or a slow reader is running.
 func (c *Client) attachSession(ctx context.Context, id string, opts moby.ExecCreateOptions) (string, moby.ExecAttachResult, error) {

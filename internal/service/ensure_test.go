@@ -19,24 +19,6 @@ type ensureResult struct {
 	err  error
 }
 
-func TestEnsureComparesCanonicalEgress(t *testing.T) {
-	s, _ := warmFixture(t, false, false)
-	s.caps.Security.NetworkAllowlist = true
-	opts := sandbox.CreateOptions{Name: "dependencies", Image: warmRef, Security: sandbox.SecurityOptions{
-		Network: "allowlist", Rules: sandbox.NetworkRules{AllowDomains: []string{"B.example.", "a.example", "a.example"}, DenyCIDRs: []string{"8.8.8.0/24"}},
-	}}
-	first, err := s.Ensure(t.Context(), opts, false)
-	require.NoError(t, err)
-	opts.Security.Rules.AllowDomains = []string{"a.example", "b.example"}
-	second, err := s.Ensure(t.Context(), opts, false)
-	require.NoError(t, err)
-	require.Equal(t, first.ID, second.ID)
-	require.Equal(t, "reused", second.Action)
-	opts.Security.Rules.DenyCIDRs = nil
-	_, err = s.Ensure(t.Context(), opts, false)
-	require.ErrorIs(t, err, sandbox.ErrConflict)
-}
-
 func concurrentRequests(n int, run func(i int) (sandbox.Created, error)) []ensureResult {
 	results := make([]ensureResult, n)
 	var wg sync.WaitGroup

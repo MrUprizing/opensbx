@@ -33,5 +33,5 @@ func (c *Client) HandleWarm(ctx context.Context, id string, action runtimeio.War
 		action.Claim && action.Resources != limits {
 		return sandbox.ErrNotRunning
 	}
-	return action.Finish(repo, row, &c.Manager, c.now, c.scheduleDeadline)
+	return action.Finish(repo, row, c.now, c.scheduleDeadline)
 }

@@ -37,22 +37,6 @@ func TestConstrainedCreateSendsSecurityOnce(t *testing.T) {
 	require.Equal(t, int64(2048), *got.Resources.StorageMiB)
 }
 
-func TestEgressRunRejectsInvalidFlagsBeforeGuestCommand(t *testing.T) {
-	for _, args := range [][]string{
-		{"run", "node:24", "--network", "allowlist", "--allow-domain"},
-		{"run", "node:24", "--network", "allowlist", "-x"},
-		{"run", "node:24", "--network", "allowlist", "--allow-domain", "*.example"},
-		{"run", "node:24", "--network", "none", "--allow-domain", "packages.example"},
-		{"run", "node:24", "--network", "allowlist", "--allow-domain", "packages.example", "--profile", "restricted"},
-		{"run", "node:24", "--network", "allowlist", "--allow-domain", "packages.example", "--port", "8080"},
-		{"allowlist", "node:24", "--allow-domain", "packages.example"},
-	} {
-		err := Run(t.Context(), append(args, "--", "npm", "--help"), nil, io.Discard, io.Discard)
-		require.Error(t, err)
-		require.NotContains(t, err.Error(), "OpenSBX at")
-	}
-}
-
 func TestBoundedFileWriteInput(t *testing.T) {
 	input := strings.NewReader(strings.Repeat("a", 2*models.MaxRequestBytes))
 	_, err := readText(input, "")

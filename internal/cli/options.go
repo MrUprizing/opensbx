@@ -10,8 +10,6 @@ import (
 
 	"github.com/spf13/cobra"
 	"opensbx/internal/config"
-	"opensbx/internal/egress"
-	"opensbx/internal/sandbox"
 	"opensbx/models"
 )
 
@@ -110,16 +108,12 @@ func bindOptions(cmd *cobra.Command, spec commandSpec) *options {
 func (o *options) bindSecurity(cmd *cobra.Command) {
 	fs := cmd.Flags()
 	fs.StringVar(&o.security.Profile, "profile", "", "Isolation: compatible or restricted")
-	fs.StringVar(&o.security.Network, "network", "", "Networking: default, none or allowlist (HTTP/HTTPS proxy with sandbox CA)")
-	fs.StringArrayVar(&o.security.AllowDomains, "allow-domain", nil, "Allow an exact domain with --network allowlist (repeatable)")
-	fs.StringArrayVar(&o.security.DenyDomains, "deny-domain", nil, "Deny an exact domain (repeatable)")
-	fs.StringArrayVar(&o.security.AllowCIDRs, "allow-cidr", nil, "Allow literal public IPs in a CIDR (repeatable)")
-	fs.StringArrayVar(&o.security.DenyCIDRs, "deny-cidr", nil, "Deny literal and resolved IPs in a CIDR (repeatable)")
+	fs.StringVar(&o.security.Network, "network", "", "Networking: default (runtime network) or none (loopback only)")
 	fs.Bool("read-only", false, "Mount the root filesystem read-only")
 	fs.Bool("drop-all-capabilities", false, "Drop all Linux capabilities")
 	fs.Bool("no-new-privileges", false, "Prevent gaining privileges on exec")
 	_ = cmd.RegisterFlagCompletionFunc("profile", fixedCompletions("compatible", "restricted"))
-	_ = cmd.RegisterFlagCompletionFunc("network", fixedCompletions("default", "none", "allowlist"))
+	_ = cmd.RegisterFlagCompletionFunc("network", fixedCompletions("default", "none"))
 }
 
 func (o *options) isolationFlags(cmd *cobra.Command) error {
@@ -127,8 +121,8 @@ func (o *options) isolationFlags(cmd *cobra.Command) error {
 	if fs.Changed("profile") && o.security.Profile != "compatible" && o.security.Profile != "restricted" {
 		return errors.New("--profile must be compatible or restricted")
 	}
-	if fs.Changed("network") && o.security.Network != "default" && o.security.Network != "none" && o.security.Network != "allowlist" {
-		return errors.New("--network must be default, none or allowlist")
+	if fs.Changed("network") && o.security.Network != "default" && o.security.Network != "none" {
+		return errors.New("--network must be default or none")
 	}
 	for flag, field := range map[string]**bool{
 		"read-only":             &o.security.ReadOnly,
@@ -169,7 +163,7 @@ func (o *options) validateIsolation() error {
 			return errors.New("workspace creation requires a writable root filesystem")
 		}
 	}
-	if len(o.ports) != 0 && (s.Network == "none" || s.Network == "allowlist" || restricted) {
+	if len(o.ports) != 0 && (s.Network == "none" || restricted) {
 		return errors.New("isolated networking cannot be combined with --port")
 	}
 	if o.storage != nil && (restricted || s.ReadOnly != nil && *s.ReadOnly) {
@@ -179,8 +173,7 @@ func (o *options) validateIsolation() error {
 	if restricted && (s.Network != "" && s.Network != "none" || disabled(s.ReadOnly) || disabled(s.DropAllCapabilities) || disabled(s.NoNewPrivileges) || o.pids != nil && *o.pids > 128) {
 		return errors.New("cannot relax the restricted profile")
 	}
-	_, err := egress.Normalize(s.Network, sandbox.NetworkRules{AllowDomains: s.AllowDomains, DenyDomains: s.DenyDomains, AllowCIDRs: s.AllowCIDRs, DenyCIDRs: s.DenyCIDRs, BlockPrivateNetworks: s.BlockPrivateNetworks})
-	return err
+	return nil
 }
 
 func durationSeconds(value string, required bool) (int, error) {

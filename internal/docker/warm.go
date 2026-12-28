@@ -63,7 +63,7 @@ func (c *Client) HandleWarm(ctx context.Context, id string, action runtimeio.War
 			return sandbox.ErrNotRunning
 		}
 	}
-	return action.Finish(repo, row, &c.Manager, time.Now, c.scheduleDeadline)
+	return action.Finish(repo, row, time.Now, c.scheduleDeadline)
 }
 
 func (c *Client) inspectWarm(ctx context.Context, row *database.Sandbox, limits sandbox.DockerLimits) (container.InspectResponse, error) {

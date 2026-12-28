@@ -42,7 +42,7 @@ type Sandbox struct {
 	Warm          bool                    `gorm:"not null"` // Private, unclaimed reserve. Always ephemeral until claimed.
 	Ephemeral     bool                    // One-off run or idle reserve; restart must remove it even before its TTL.
 	ImageRef      string                  // Display only; never used to resolve or restore an image.
-	Security      *sandbox.SecurityPolicy `gorm:"serializer:json;type:text;not null;check:(json_extract(security,'$.Version') = 1 AND json_extract(security,'$.Profile') IN ('compatible','restricted') AND json_extract(security,'$.Network') IN ('default','none','allowlist')) IS TRUE"`
+	Security      *sandbox.SecurityPolicy `gorm:"serializer:json;type:text;not null;check:(json_extract(security,'$.Version') = 1 AND json_extract(security,'$.Profile') IN ('compatible','restricted') AND json_extract(security,'$.Network') IN ('default','none')) IS TRUE"`
 	ID            string                  `gorm:"primaryKey;not null;check:id <> ''"`         // Stable public ID.
 	NativeID      string                  `gorm:"uniqueIndex;not null;check:native_id <> ''"` // Private backend reference.
 	ImageRoot     string                  // Canonical OCI root.

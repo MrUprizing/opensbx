@@ -24,7 +24,7 @@ func mcpCreation(result models.CreateSandboxResponse, err error) (mcpCreated, er
 
 type sandboxOptions struct {
 	Tags      map[string]string       `json:"tags,omitempty" jsonschema:"Up to 32 tags with string values"`
-	Security  *models.SecurityOptions `json:"security,omitempty" jsonschema:"Network none and allowlist forbid ports. Allowlist requires allow_domains or allow_cidrs and proxies HTTP/HTTPS with a private sandbox CA."`
+	Security  *models.SecurityOptions `json:"security,omitempty" jsonschema:"Isolation profile and controls. Network none forbids published ports."`
 	Image     string                  `json:"image" jsonschema:"managed OCI image (required), e.g. node:24"`
 	Ports     []string                `json:"ports,omitempty" jsonschema:"container ports, e.g. [3000,8080/tcp]"`
 	Timeout   int                     `json:"timeout,omitempty" jsonschema:"auto stop timeout in seconds (0 uses default)"`

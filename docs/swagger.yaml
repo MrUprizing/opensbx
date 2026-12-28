@@ -61,8 +61,6 @@ definitions:
         type: boolean
       drop_all_capabilities:
         type: boolean
-      network_allowlist:
-        type: boolean
       network_none:
         type: boolean
       no_new_privileges:
@@ -603,31 +601,12 @@ definitions:
     type: object
   models.SecurityOptions:
     properties:
-      allow_cidrs:
-        items:
-          type: string
-        type: array
-      allow_domains:
-        items:
-          type: string
-        type: array
-      block_private_networks:
-        type: boolean
-      deny_cidrs:
-        items:
-          type: string
-        type: array
-      deny_domains:
-        items:
-          type: string
-        type: array
       drop_all_capabilities:
         type: boolean
       network:
         enum:
         - default
         - none
-        - allowlist
         type: string
       no_new_privileges:
         type: boolean
@@ -641,24 +620,6 @@ definitions:
     type: object
   models.SecurityPolicy:
     properties:
-      allow_cidrs:
-        items:
-          type: string
-        type: array
-      allow_domains:
-        items:
-          type: string
-        type: array
-      block_private_networks:
-        type: boolean
-      deny_cidrs:
-        items:
-          type: string
-        type: array
-      deny_domains:
-        items:
-          type: string
-        type: array
       drop_all_capabilities:
         type: boolean
       network:

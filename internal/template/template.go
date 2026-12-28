@@ -41,16 +41,11 @@ type Resources struct {
 }
 
 type Security struct {
-	AllowDomains         []string `yaml:"allow_domains,omitempty" json:"allow_domains,omitempty"`
-	DenyDomains          []string `yaml:"deny_domains,omitempty" json:"deny_domains,omitempty"`
-	AllowCIDRs           []string `yaml:"allow_cidrs,omitempty" json:"allow_cidrs,omitempty"`
-	DenyCIDRs            []string `yaml:"deny_cidrs,omitempty" json:"deny_cidrs,omitempty"`
-	BlockPrivateNetworks *bool    `yaml:"block_private_networks,omitempty" json:"block_private_networks,omitempty"`
-	Profile              *string  `yaml:"profile,omitempty" json:"profile,omitempty"`
-	Network              *string  `yaml:"network,omitempty" json:"network,omitempty"`
-	ReadOnly             *bool    `yaml:"read_only,omitempty" json:"read_only,omitempty"`
-	DropAllCapabilities  *bool    `yaml:"drop_all_capabilities,omitempty" json:"drop_all_capabilities,omitempty"`
-	NoNewPrivileges      *bool    `yaml:"no_new_privileges,omitempty" json:"no_new_privileges,omitempty"`
+	Profile             *string `yaml:"profile,omitempty" json:"profile,omitempty"`
+	Network             *string `yaml:"network,omitempty" json:"network,omitempty"`
+	ReadOnly            *bool   `yaml:"read_only,omitempty" json:"read_only,omitempty"`
+	DropAllCapabilities *bool   `yaml:"drop_all_capabilities,omitempty" json:"drop_all_capabilities,omitempty"`
+	NoNewPrivileges     *bool   `yaml:"no_new_privileges,omitempty" json:"no_new_privileges,omitempty"`
 }
 
 // YAML folds literal NEL, strips indentation after U+2028 and U+2029,
@@ -190,8 +185,8 @@ func (t Template) Validate() error {
 		if profile := t.Security.Profile; profile != nil && *profile != "compatible" && *profile != "restricted" {
 			return errors.New("security.profile must be compatible or restricted")
 		}
-		if network := t.Security.Network; network != nil && *network != "default" && *network != "none" && *network != "allowlist" {
-			return errors.New("security.network must be default, none or allowlist")
+		if network := t.Security.Network; network != nil && *network != "default" && *network != "none" {
+			return errors.New("security.network must be default or none")
 		}
 	}
 	if t.Env != nil {

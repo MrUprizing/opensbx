@@ -78,11 +78,6 @@ With a prepared image, choose the controls at creation. Inspect the policy with
 # No external network or published ports; keep the usual writable root.
 opensbx create node:22 --network none
 
-# Install from PyPI through the host proxy, using a prepared Python image.
-opensbx run python:3.13-slim --network allowlist \
-  --allow-domain pypi.org --allow-domain files.pythonhosted.org \
-  -- python -m pip install --target /tmp/pkg --only-binary :all: idna
-
 # Firecracker or Docker with task limits: restricted, tightened to 64 tasks.
 opensbx create node:22 --profile restricted --pids-limit 64
 
@@ -300,20 +295,8 @@ security: {network: none, read_only: true}
 ```
 
 `resources` also accepts `pids` and `storage`; `security` also accepts
-`profile`, `drop_all_capabilities`, `no_new_privileges` and the
-[egress rules](security.md#selective-http-and-https-access) below. For
+`profile`, `drop_all_capabilities` and `no_new_privileges`. For
 published ports use the default network and set e.g. `ports: ["3000/tcp"]`.
-
-```yaml
-version: 1
-image: node:24
-security:
-  network: allowlist
-  allow_domains: [registry.npmjs.org, api.github.com]
-  block_private_networks: true
-```
-
-Each repeatable rule flag replaces its corresponding template list.
 The template is data: no shell evaluation, host variable substitution, or
 implicit image download. Use a positional image, `--snapshot NAME` or `--template PATH`.
 For `create`, a template can specify `snapshot` instead of `image`. Only image
@@ -352,21 +335,19 @@ sets a new target. An explicit target takes priority over automatic warming
 and lasts until removal or daemon shutdown. `warm ls` shows ready and target
 counts, mode, network and last use. All warm commands support `--json`.
 
-To prepare a sandbox for a package lookup, use the same security options
+To prepare an offline sandbox, use the same security options
 on the reserve and the request:
 
 ```sh
 opensbx image pull node:24
-opensbx warm node:24 --network allowlist --allow-domain registry.npmjs.org
-opensbx run node:24 --network allowlist --allow-domain registry.npmjs.org -- npm view lodash version
+opensbx warm node:24 --network none
+opensbx run node:24 --network none -- node --version
 ```
 
 Each image reference has one active target. A new `warm IMAGE` sets its
 policy (daemon defaults if omitted). A different policy on `create` or `run`
-leaves a manual target intact and uses normal creation. With `--prewarm`,
-automatic targets learn the latest successful default or `allowlist` policy
-for the image. Selective reserves run the relay offline until claimed and
-are never replayed from history. See [firewall requirements](security.md#selective-http-and-https-access).
+leaves a manual target intact and uses normal creation. Automatic targets
+use the daemon's default security policy.
 
 With `--prewarm`, the daemon starts with one spare per recent image. After a
 burst of overlapping creations it can prepare up to **four spares per image
@@ -401,11 +382,10 @@ Manual targets and assigned sandboxes are unaffected. Running reserves can
 keep Docker Desktop's Resource Saver from stopping its VM. Use `opensbx warm
 rm --all` to release all reserves.
 
-Only local images with the same reference, pinned OCI content and exact
-effective security policy (including normalized allow and deny rules),
-no published ports and no creation environment overrides are eligible.
-Docker images declaring `VOLUME` bypass
-prewarming to avoid creating unused anonymous volumes. Other requests,
+The image reference, pinned OCI content and effective security policy must
+match. Published ports and creation environment overrides bypass prewarming.
+Docker images declaring `VOLUME` also bypass prewarming to avoid creating
+unused anonymous volumes. Other requests,
 including snapshot restores, follow normal creation. Prewarming starts real
 containers or VMs. The image's startup code can run before a request arrives
 and can access the network under `network: default`. No image is pulled implicitly.

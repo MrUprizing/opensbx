@@ -14,11 +14,6 @@ minimum profile, security controls and feature availability. Check
 `availability.snapshots` before cloning or capturing. If a required control
 is unavailable, stop rather than switching to a weaker profile.
 
-For selective Internet access, check `security.network_allowlist` and pass
-`"security":{"network":"allowlist","allow_domains":["registry.npmjs.org"]}`
-to `sandbox_create` with a prepared Node.js image. See the
-[proxy and TLS requirements](security.md#selective-http-and-https-access).
-
 ## Run a command
 
 Choose the tool by the lifetime of the sandbox and command:

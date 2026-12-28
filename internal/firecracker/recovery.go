@@ -69,7 +69,7 @@ func (c *Client) reconcile(ctx context.Context, op database.Operation) error {
 			if err != nil {
 				return runtimeio.DeferRecovery(err)
 			}
-			if state == "running" && m.BootOperation == op.ID && row.Security.Network != "allowlist" {
+			if state == "running" && m.BootOperation == op.ID {
 				if err := repo.CompleteOperation(op, m.Ports, op.Deadline); err != nil {
 					return err
 				}
@@ -105,7 +105,6 @@ func (c *Client) reconcile(ctx context.Context, op database.Operation) error {
 }
 
 func (c *Client) removeNative(ctx context.Context, id, token string) error {
-	c.StopEgress(id)
 	// The VMM already has its disk open. Revoke the ACL before the helper
 	// releases the UID, including on recovery of a partially launched jail.
 	// A failed clone or an interrupted delete may have no disk at all.
@@ -192,7 +191,6 @@ func (c *Client) expire(ctx context.Context, id string, deadline time.Time) erro
 }
 
 func (c *Client) Shutdown(ctx context.Context) {
-	defer c.CloseEgress()
 	c.recovery.Stop()
 	leave, err := c.lifecycle.Shutdown(ctx)
 	if err != nil {
