@@ -930,8 +930,15 @@ available; request bodies and headers are not included.
 
 OpenSBX uses only `runtimes/<runtime>/sandbox.db` under the selected data
 directory. It ignores databases in the working directory. At startup, OpenSBX
-checks both the schema version (1) and the database structure. It rejects
+checks both the schema version (5) and the database structure. It rejects
 incompatible execution databases without migrating or deleting them.
+
+Use a local filesystem with SQLite shared-memory locking. The execution
+database uses write-ahead logging (WAL). Keep `sandbox.db`, `sandbox.db-wal`
+and `sandbox.db-shm` together when present. After a crash, leave them in
+place for recovery. Copying only the main file can lose committed changes.
+Stop the daemon and close other database readers before copying or restoring
+the entire data directory. Keep backups private.
 
 Before upgrading, stop or remove sandboxes with the version that created
 them, stop the daemon and back up the data directory. To start fresh, use

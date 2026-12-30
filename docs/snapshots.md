@@ -156,8 +156,9 @@ The daemon permits two captures at once, including direct clones, with a
 Capture, clone and restore have a four-minute operation deadline. Each
 capture is a full, compressed copy, not a delta. Allow additional disk space
 for native image loading and verification. Snapshot storage lives beside the
-execution database in `<database>.snapshots/`. Back up the execution database,
-that directory and the OCI store together while the daemon is off.
+execution database in `<database>.snapshots/`. [Back up the full data
+directory](usage.md#existing-installations), including SQLite sidecars,
+snapshots and the OCI store, while the daemon is off.
 
 Once a clone is created, failure to remove its temporary capture does not
 change the successful result. The daemon logs a warning and retries cleanup

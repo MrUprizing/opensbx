@@ -30,11 +30,29 @@ func Open(path string) (*gorm.DB, error) {
 		_ = pool.Close()
 		return nil, fmt.Errorf("database: initialize %s: %w", path, err)
 	}
+	// The journal mode persists in the file. Never change it before checking
+	// the application ID, version and DDL of an existing execution store.
+	var mode string
+	if err := pool.QueryRow("PRAGMA journal_mode=WAL").Scan(&mode); err != nil {
+		_ = pool.Close()
+		return nil, fmt.Errorf("database: enable WAL: %w", err)
+	}
+	if mode != "wal" && mode != "memory" {
+		_ = pool.Close()
+		return nil, fmt.Errorf("database: requested WAL, got journal mode %q", mode)
+	}
 	return db, nil
 }
 
 func connect(path string) (*gorm.DB, *sql.DB, error) {
-	db, err := gorm.Open(sqlite.Open(path), &gorm.Config{
+	// These settings are connection-local. Apply them again if database/sql
+	// replaces the connection after cancellation or a driver error.
+	sep := "?"
+	if strings.Contains(path, "?") {
+		sep = "&"
+	}
+	dsn := path + sep + "_pragma=busy_timeout(250)&_pragma=synchronous(FULL)&_pragma=wal_autocheckpoint(1000)"
+	db, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{
 		Logger: logger.Default.LogMode(logger.Silent),
 	})
 	if err != nil {
@@ -48,10 +66,6 @@ func connect(path string) (*gorm.DB, *sql.DB, error) {
 	// instead of racing deferred read-to-write upgrades across connections.
 	// This also keeps :memory: fixtures on one database. No native IO runs in tx.
 	pool.SetMaxOpenConns(1)
-	if err := db.Exec("PRAGMA busy_timeout = 250").Error; err != nil {
-		_ = pool.Close()
-		return nil, nil, fmt.Errorf("database: set busy timeout: %w", err)
-	}
 	return db, pool, nil
 }
 

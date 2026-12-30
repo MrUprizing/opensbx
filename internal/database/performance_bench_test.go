@@ -156,14 +156,15 @@ func BenchmarkSQLiteScale(b *testing.B) {
 			for i := range ids {
 				ids[i] = fmt.Sprintf("native-%06d", size-1-i)
 			}
-			b.Run("mixed-default", func(b *testing.B) { benchmarkMixed(b, repo, ids) })
-			b.Run("mixed-wal", func(b *testing.B) {
-				var mode string
-				if err := db.Raw("PRAGMA journal_mode=WAL").Scan(&mode).Error; err != nil || mode != "wal" {
-					b.Fatalf("journal_mode=%q err=%v", mode, err)
-				}
-				benchmarkMixed(b, repo, ids)
-			})
+			for _, journal := range []string{"delete", "wal"} {
+				b.Run("mixed-"+journal, func(b *testing.B) {
+					var mode string
+					if err := db.Raw("PRAGMA journal_mode=" + journal).Scan(&mode).Error; err != nil || mode != journal {
+						b.Fatalf("journal_mode=%q err=%v", mode, err)
+					}
+					benchmarkMixed(b, repo, ids)
+				})
+			}
 		})
 	}
 }

@@ -312,6 +312,11 @@ identity discovery. Timer callbacks verify the generation after acquiring the
 key. Startup rechecks persisted deadlines after reconciling pending restarts.
 
 Each execution database queues short transactions on one SQLite connection.
+After schema validation, file databases use WAL with `synchronous=FULL`.
+Each connection enables automatic checkpoints at 1,000 pages. SQLite
+checkpoints on final clean close and recovers committed WAL frames on reopen.
+External readers can delay checkpoints. Keep the directory on local storage
+and follow the [offline backup procedure](usage.md#existing-installations).
 This prevents competing read-to-write upgrades. The 250 ms busy timeout bounds
 waits for other connections, not the entire request. Native IO is outside the
 transaction. A list call pins one read-only ownership snapshot across service,

@@ -115,6 +115,18 @@ func TestWarmHistoryFailureIsolatedFromPublication(t *testing.T) {
 	after, err := r.ImageMetrics("docker")
 	require.NoError(t, err)
 	require.Equal(t, metrics, after)
+	require.NoError(t, r.db.Exec("DROP TRIGGER fail_history").Error)
+	require.NoError(t, r.db.Exec(`INSERT INTO warm_histories(runtime,disabled,recent) VALUES ('docker',0,'broken')`).Error)
+	row.ID, row.NativeID, row.AttemptToken = "second", "second", "second"
+	require.NoError(t, r.CreateOwnership(row))
+	require.NoError(t, r.ClaimWarm(row, false, now, idle))
+	after, err = r.ImageMetrics("docker")
+	require.NoError(t, err)
+	require.EqualValues(t, 2, after[0].WarmHits)
+	require.NoError(t, r.db.Exec(`UPDATE warm_histories SET recent=NULL`).Error)
+	require.NoError(t, r.db.Exec(`DROP TABLE image_metrics`).Error)
+	_, err = r.WarmHistory("docker", "clear")
+	require.ErrorContains(t, err, "image_metrics")
 }
 
 func TestConcurrentHistoryChangesAndClaimAgreeWithMetrics(t *testing.T) {

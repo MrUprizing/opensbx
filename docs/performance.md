@@ -130,8 +130,14 @@ go test ./internal/database -run '^$' -bench '^BenchmarkSQLiteScale$/./^mixed-' 
 
 The mixed workload uses the last 16 native IDs, one per worker, with 75%
 lookups and 25% deadline updates. `p95-us` and `p99-us` include connection
-waits. The `mixed-wal` case switches only the benchmark file to WAL. The
-daemon keeps one connection and preserves the database's journal mode.
+waits. `mixed-delete` and `mixed-wal` explicitly select the journal on the
+benchmark file. Both use one connection and `synchronous=FULL`. The daemon
+uses WAL on disk. To measure the durable handoff with and without automatic
+history, run:
+
+```sh
+go test ./internal/database -run '^$' -bench '^BenchmarkSQLite(RepositoryClaimWarm|AutomaticClaim)$' -benchmem -benchtime=500x -count=3
+```
 
 On Apple M5, darwin/arm64, Go 1.26.12 (2026-12-22), medians of three local
 runs without race instrumentation:
@@ -141,6 +147,21 @@ runs without race instrumentation:
 | 1,000 rows, default | 85.2 | 3.85 | 5.80 | 0 |
 | 100,000 rows, default | 82.8 | 3.72 | 5.77 | 0 |
 | 100,000 rows, WAL | 38.9 | 1.74 | 2.70 | 0 |
+
+On 2026-12-30, the same M5 ran three 500-claim batches per configuration
+with schema 5 and Go 1.26.12. Each claim publishes a new owner, metadata,
+session, event and image metrics. The automatic case also saves recent
+images. Median time per claim, excluding provisioning and native sampling:
+
+| SQLite engine and journal | Manual (µs) | Automatic (µs) |
+| --- | ---: | ---: |
+| 3.41.2, DELETE | 619.7 | 642.1 |
+| 3.54.1, DELETE | 512.5 | 575.5 |
+| 3.54.1, WAL, FULL | 218.1 | 251.6 |
+
+With 3.54.1 and 100,000 rows, the 16-worker mixed workload took 138.5 µs/op
+with DELETE and 54.6 µs/op with WAL (three runs of 4,096 operations; zero
+errors). These local filesystem measurements depend on storage latency.
 
 With the same fixture on `16f01f1` and the indexed schema, the first native
 key lost its early-exit advantage. The last key and misses improved most:
@@ -217,8 +238,8 @@ With 16 workers, mixed SQLite errors fell from 7.13% to zero; median cost
 went from 115 to 79 µs/op with 1.11 ms of aggregate pool wait per operation.
 A separate local experiment with a 250 ms timeout on every connection still
 failed with four connections (1.86% rollback journal, 17.29% WAL). Single-
-connection WAL reached 39 µs/op without errors. The daemon retains the existing
-journal mode to avoid introducing new sidecar requirements. For the read-only control benchmarks above
+connection WAL reached 39 µs/op without errors. These earlier measurements
+predate the default switch to WAL. For the read-only control benchmarks above
 (`-benchtime=200ms -count=3`), listing 100 records took 236 → 237 µs in
 file SQLite and 24.6 → 20.6 µs in the authenticated HTTP fixture. Allocations
 were unchanged at 4465 and 17 respectively.
