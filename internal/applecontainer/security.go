@@ -32,16 +32,13 @@ func securityArgs(p sandbox.SecurityPolicy) ([]string, error) {
 	return args, nil
 }
 
-func verifySecurity(info containerInfo, p sandbox.SecurityPolicy) error {
+func verifySecurity(info containerInfo, p sandbox.SecurityPolicy, mounts ...sandbox.ResolvedMount) error {
 	if _, err := securityArgs(p); err != nil {
 		return err
 	}
 	cfg := info.Configuration
-	if p.TmpMiB > 0 {
-		if len(cfg.Mounts) != 1 || cfg.Mounts[0].Destination != "/tmp" || cfg.Mounts[0].Source != "tmpfs" ||
-			!slices.Equal(cfg.Mounts[0].Options, tmpOptions(p.TmpMiB)) {
-			return fmt.Errorf("%w: Apple Container did not confirm bounded /tmp", sandbox.ErrUnsupported)
-		}
+	if err := verifyMounts(cfg.Mounts, mounts, p); err != nil {
+		return err
 	}
 	if p.Network == "none" && (cfg.Networks == nil || len(cfg.Networks) != 0 || len(cfg.PublishedPorts) != 0) ||
 		p.ReadOnly && !cfg.ReadOnly ||

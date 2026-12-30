@@ -20,13 +20,10 @@ import (
 
 type containerInfo struct {
 	Configuration struct {
-		ID       string
-		Labels   map[string]string
-		Networks []json.RawMessage
-		Mounts   []struct {
-			Source, Destination string
-			Options             []string
-		}
+		ID              string
+		Labels          map[string]string
+		Networks        []json.RawMessage
+		Mounts          []nativeMount
 		ReadOnly        bool
 		CapDrop, CapAdd []string
 		Image           struct{ Reference string }
@@ -52,7 +49,8 @@ func (c *Client) owned(id string) (*database.Sandbox, error) {
 	if !validID(id) {
 		return nil, sandbox.ErrNotFound
 	}
-	sb, err := c.repo.FindByID(id)
+	// Keep the public primary key for durable volume attachments.
+	sb, err := c.repo.FindByNativeID(id)
 	if err != nil {
 		return nil, err
 	}
@@ -90,7 +88,7 @@ func (c *Client) lookupOwned(ctx context.Context, id string, enforce bool) (cont
 	}
 	info, err := c.inventoryEntry(ctx, id)
 	if err == nil && enforce {
-		err = verifySecurity(info, *row.Security)
+		err = c.verifyConfiguration(ctx, row.ID, info, *row.Security)
 	}
 	return info, err
 }
@@ -192,7 +190,7 @@ func sandboxDetail(sb database.Sandbox, info containerInfo, timing sandboxTiming
 	if err != nil {
 		return runtimeio.SandboxDetail{}, err
 	}
-	d := runtimeio.SandboxDetail{ID: sb.ID, Name: sb.Name, Image: sb.ImageRoot, Status: info.Status.State, Running: info.Status.State == "running", Ports: keys(ports), Resources: runtimeio.ResourceLimits{CPUs: info.Configuration.Resources.CPUs, Memory: info.Configuration.Resources.MemoryInBytes / (1024 * 1024)}, StartedAt: dateString(info.Status.StartedDate), FinishedAt: timing.finishedAt, ExpiresAt: timing.expiresAt}
+	d := runtimeio.SandboxDetail{ID: sb.NativeID, Name: sb.Name, Image: sb.ImageRoot, Status: info.Status.State, Running: info.Status.State == "running", Ports: keys(ports), Resources: runtimeio.ResourceLimits{CPUs: info.Configuration.Resources.CPUs, Memory: info.Configuration.Resources.MemoryInBytes / (1024 * 1024)}, StartedAt: dateString(info.Status.StartedDate), FinishedAt: timing.finishedAt, ExpiresAt: timing.expiresAt}
 	return d, nil
 }
 

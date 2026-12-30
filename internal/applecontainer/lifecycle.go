@@ -76,6 +76,7 @@ func (c *Client) Stop(ctx context.Context, id string) error {
 }
 
 type launchConfig struct {
+	publicID    string
 	image       string
 	cpus        float64
 	memoryBytes int64
@@ -103,7 +104,7 @@ func (c *Client) verifyLaunch(ctx context.Context, id string, want launchConfig,
 	if err := verifyLaunchImage(info, want.image); err != nil {
 		return err
 	}
-	if err := verifySecurity(info, want.security); err != nil {
+	if err := c.verifyConfiguration(ctx, want.publicID, info, want.security); err != nil {
 		return err
 	}
 	ports, err := networkPorts(info)
@@ -139,7 +140,7 @@ func (c *Client) start(ctx context.Context, id string, restart bool) (runtimeio.
 	if err != nil {
 		return runtimeio.RestartResponse{}, err
 	}
-	if err := verifySecurity(info, *row.Security); err != nil {
+	if err := c.verifyConfiguration(ctx, row.ID, info, *row.Security); err != nil {
 		return runtimeio.RestartResponse{}, err
 	}
 	kind := "start"
@@ -154,7 +155,7 @@ func (c *Client) start(ctx context.Context, id string, restart bool) (runtimeio.
 	cfg := info.Configuration
 	want := launchConfig{
 		image: cfg.Image.Reference, cpus: cfg.Resources.CPUs, memoryBytes: cfg.Resources.MemoryInBytes,
-		ports: row.Ports, security: *row.Security,
+		ports: row.Ports, security: *row.Security, publicID: row.ID,
 	}
 	deadline := c.now().Add(runtimeio.DefaultTTL)
 	op, err := c.repo.BeginOperation("container", id, kind, &deadline)

@@ -177,6 +177,10 @@ func TestAppleCacheCapabilitiesReportsValidatedRuntimeLimits(t *testing.T) {
 			if caps.Runtime != "container" || caps.Version != version+"/oci-load-v1" || caps.Platform.OS != "linux" || caps.Platform.Architecture != "arm64" || caps.Pause || caps.FractionalCPU {
 				t.Fatalf("Apple capabilities=%+v", caps)
 			}
+			want := version == "1.7.1"
+			if caps.Volumes != (sandbox.VolumeCapabilities{Enabled: want, Quota: want, Versions: want}) {
+				t.Fatalf("Apple volume capabilities=%+v", caps.Volumes)
+			}
 		})
 	}
 }

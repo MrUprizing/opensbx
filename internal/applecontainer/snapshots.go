@@ -31,9 +31,8 @@ func (c *Client) ExportRootFS(ctx context.Context, id string, dst io.Writer) (sa
 		return limits, fmt.Errorf("%w: stop the sandbox before capturing it", sandbox.ErrSnapshotConflict)
 	}
 	cfg := info.Configuration
-	if row.Security.TmpMiB == 0 && len(cfg.Mounts) != 0 {
-		return limits, fmt.Errorf("%w: cannot snapshot mounted storage", sandbox.ErrUnsupported)
-	}
+	// lookup verified every mount against the durable attachments and policy.
+	// Apple exports the stopped root disk only, excluding named disks and tmpfs.
 	// Stream directly instead of using the bounded JSON command buffer.
 	if err := c.runner.Run(ctx, []string{"export", id}, nil, dst, io.Discard); err != nil {
 		return limits, fmt.Errorf("runtime: Apple container export: %w", safeError(err))

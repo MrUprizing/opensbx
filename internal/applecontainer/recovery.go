@@ -101,7 +101,8 @@ func (c *Client) reconcile(ctx context.Context, op database.Operation) error {
 	switch op.Kind {
 	case "create", "delete":
 		if found {
-			if _, err := c.run(ctx, nil, "delete", "--force", op.NativeID); err != nil {
+			mounts, lookupErr := repo.VolumeMounts(op.PublicID)
+			if err := c.deleteNative(ctx, op.NativeID, lookupErr != nil || len(mounts) != 0); err != nil {
 				return err
 			}
 		}
@@ -145,7 +146,7 @@ func (c *Client) reconcile(ctx context.Context, op database.Operation) error {
 				if err := verifyLaunchImage(info, row.NativeImage); err != nil {
 					return err
 				}
-				if verifySecurity(info, *row.Security) != nil {
+				if err := c.verifyConfiguration(ctx, row.ID, info, *row.Security); err != nil {
 					if err := c.stopNative(ctx, op.NativeID); err != nil {
 						return runtimeio.DeferRecovery(err)
 					}
@@ -171,4 +172,21 @@ func (c *Client) reconcile(ctx context.Context, op database.Operation) error {
 	default:
 		return fmt.Errorf("unknown pending operation %q", op.Kind)
 	}
+}
+
+func (c *Client) deleteNative(ctx context.Context, id string, confirm bool) error {
+	if _, err := c.run(ctx, nil, "delete", "--force", id); err != nil {
+		return err
+	}
+	if confirm {
+		// Retain the reservation until the native writer is demonstrably gone.
+		_, err := c.inventoryEntry(ctx, id)
+		if err == nil {
+			return runtimeio.DeferRecovery(errors.New("native Apple container deletion unconfirmed"))
+		}
+		if !errors.Is(err, sandbox.ErrNotFound) {
+			return err
+		}
+	}
+	return nil
 }

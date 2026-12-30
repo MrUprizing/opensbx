@@ -46,7 +46,7 @@ func TestAppleIsolationCreationAndDrift(t *testing.T) {
 		case "list":
 			data := listJSON(id, state, `[]`)
 			if !drift {
-				data = strings.Replace(data, `"ID":`, `"Networks":[],"Mounts":[{"Source":"tmpfs","Destination":"/tmp","Options":["nosuid","nodev","noexec","size=64m","mode=1777"]}],"CapDrop":["ALL"],"ReadOnly":true,"ID":`, 1)
+				data = strings.Replace(data, `"ID":`, `"Networks":[],"Mounts":[{"Source":"tmpfs","Destination":"/tmp","Type":{"tmpfs":{}},"Options":["nosuid","nodev","noexec","size=64m","mode=1777"]}],"CapDrop":["ALL"],"ReadOnly":true,"ID":`, 1)
 			}
 			_, _ = io.WriteString(out, data)
 		default:

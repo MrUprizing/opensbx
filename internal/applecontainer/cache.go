@@ -46,7 +46,10 @@ func (c *Client) Capabilities(ctx context.Context) (sandbox.Capabilities, error)
 	if err != nil {
 		return sandbox.Capabilities{}, err
 	}
+	// Only 1.7.1 has a validated native volume and mount inventory schema.
+	volumes := version == "1.7.1"
 	return sandbox.Capabilities{Runtime: "container", Workspace: true, Version: version + "/oci-load-v1", Platform: sandbox.Platform{OS: "linux", Architecture: "arm64"},
+		Volumes:  sandbox.VolumeCapabilities{Enabled: volumes, Quota: volumes, Versions: volumes},
 		Security: sandbox.SecurityCapabilities{NetworkNone: true, ReadOnly: true, DropAllCapabilities: true, BoundedTmp: true}}, nil
 }
 
