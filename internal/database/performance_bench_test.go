@@ -225,6 +225,38 @@ func BenchmarkSQLiteRepositoryLookup(b *testing.B) {
 	})
 }
 
+// Measure just the durable handoff. Each reserve is claimed exactly once;
+// seeding and native sampling are outside the measurement.
+func BenchmarkSQLiteRepositoryClaimWarm(b *testing.B) {
+	r := openBenchmarkRepository(b, filepath.Join(b.TempDir(), "claim.db"))
+	now := time.Now().UTC()
+	idle := now.Add(time.Hour)
+	ttl := 15 * time.Minute
+	rows := make([]Sandbox, b.N)
+	for i := range rows {
+		id := fmt.Sprintf("test-%06d", i)
+		rows[i] = Sandbox{ID: id, Name: id, NativeID: "native-" + id, AttemptToken: id, RuntimeKind: "docker",
+			ImageRoot: "root", ImageManifest: "manifest", Isolation: "default", Security: testsupport.CompatiblePolicy(),
+			Warm: true, Ephemeral: true, ExpiresAt: &idle}
+		if err := r.CreateOwnership(rows[i]); err != nil {
+			b.Fatal(err)
+		}
+		rows[i].Publication = &sandbox.Publication{Started: now, Resources: sandbox.ResourceLimits{CPUs: 1, MemoryMB: 1024}, TTL: ttl}
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for _, row := range rows {
+		if err := r.ClaimWarm(row, false, now, now.Add(ttl)); err != nil {
+			b.Fatal(err)
+		}
+	}
+	b.StopTimer()
+	metrics, err := r.ImageMetrics("docker")
+	if err != nil || len(metrics) != 1 || metrics[0].WarmHits != int64(b.N) {
+		b.Fatal(metrics, err)
+	}
+}
+
 func BenchmarkSQLiteInspection(b *testing.B) {
 	repo := openBenchmarkRepository(b, filepath.Join(b.TempDir(), "inspection.db"))
 	const id = "public-000000"

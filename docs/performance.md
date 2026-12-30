@@ -29,7 +29,13 @@ OPENSBX_E2E_RUNTIME=docker go test -tags='e2e performance' ./e2e \
 Use `-run '^TestOfflinePrewarmPerformance$'` to repeat the comparison with
 `network: none` for both the reserves and the requests.
 
-The test primes the native image cache, then measures nine creations and nine
+Use `-run '^TestWarmLifecyclePerformance$'` to isolate persistent handoff,
+refill, restart and stop. It reports p50 and maximum for nine verified hits
+and checks that both closed sessions received a final observation. For the
+SQLite transaction alone, run `go test ./internal/database -run '^$' -bench
+'^BenchmarkSQLiteRepositoryClaimWarm$' -benchmem -benchtime=500x -count=6`.
+
+`TestPrewarmPerformance` primes the native image cache, then measures nine creations and nine
 sequential `echo` runs per mode, first without reserves and then with one
 ready guest. On supported Docker hosts the hit includes raising the idle
 limits to the requested defaults and checking the updated container.

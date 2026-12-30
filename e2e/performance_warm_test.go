@@ -29,6 +29,58 @@ func TestOfflinePrewarmPerformance(t *testing.T) {
 	measurePrewarming(t, &models.SecurityOptions{Network: "none"})
 }
 
+// Keep refill out of the lifecycle timings and verify that a fast result
+// didn't come from a cold fallback or dropping the final observations.
+func TestWarmLifecyclePerformance(t *testing.T) {
+	h := newHarness(t)
+	h.images(t)
+	ready := func() {
+		var target models.WarmStatus
+		h.api(t, "POST", "/v1/warm", models.WarmRequest{Image: importedImage, Count: 1}, 200, &target)
+		require.Equal(t, 1, target.Ready)
+	}
+	ready()
+	var create, refill, restart, stop []time.Duration
+	for range 9 {
+		var created models.CreateSandboxResponse
+		start := time.Now()
+		h.api(t, "POST", "/v1/sandboxes", models.SandboxOptions{Image: importedImage}, 201, &created)
+		create = append(create, time.Since(start))
+		start = time.Now()
+		ready()
+		refill = append(refill, time.Since(start))
+		require.NoError(t, h.captureOwnership())
+		path := "/v1/sandboxes/" + created.ID
+		var detail models.SandboxDetail
+		h.api(t, "GET", path, nil, 200, &detail)
+		require.True(t, detail.Prewarmed)
+
+		start = time.Now()
+		h.api(t, "POST", path+"/restart", nil, 200, nil)
+		restart = append(restart, time.Since(start))
+		start = time.Now()
+		h.api(t, "POST", path+"/stop", nil, 200, nil)
+		stop = append(stop, time.Since(start))
+		var history models.SandboxEvents
+		h.api(t, "GET", path+"/events", nil, 200, &history)
+		require.Len(t, history.Sessions, 2)
+		for _, session := range history.Sessions {
+			require.NotNil(t, session.SampledAt)
+			if h.runtime != "firecracker" {
+				// Older guest kits can report memory only.
+				require.NotNil(t, session.CPUNS)
+			}
+		}
+		h.remove(t, created.ID)
+	}
+	h.api(t, "DELETE", "/v1/warm", models.RemoveWarmRequest{All: true}, 204, nil)
+	require.NoError(t, h.emptyDB())
+	for name, samples := range map[string][]time.Duration{"claim": create, "refill": refill, "restart": restart, "stop": stop} {
+		slices.Sort(samples)
+		t.Logf("%s p50=%v max=%v", name, samples[len(samples)/2], samples[len(samples)-1])
+	}
+}
+
 func measurePrewarming(t *testing.T, security *models.SecurityOptions) {
 	h := newHarness(t)
 	h.images(t)

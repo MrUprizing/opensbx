@@ -3,6 +3,7 @@
 package guest
 
 import (
+	"bufio"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -22,7 +23,9 @@ func cpuTicks(proc fs.FS) (busy, steal uint64, err error) {
 	}
 	defer f.Close()
 	var user, nice, system, idle, ioWait, irq, softIRQ uint64
-	if _, err := fmt.Fscanf(f, "cpu %d %d %d %d %d %d %d %d", &user, &nice, &system, &idle, &ioWait, &irq, &softIRQ, &steal); err != nil {
+	// Read the aggregate line in one syscall instead of scanning /proc/stat
+	// one byte at a time (including on a warm handoff).
+	if _, err := fmt.Fscanf(bufio.NewReaderSize(f, 256), "cpu %d %d %d %d %d %d %d %d", &user, &nice, &system, &idle, &ioWait, &irq, &softIRQ, &steal); err != nil {
 		return 0, 0, err
 	}
 	return user + nice + system + irq + softIRQ, steal, nil

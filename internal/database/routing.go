@@ -45,22 +45,17 @@ func checkName(tx *gorm.DB, runtime, name, reserveID string) error {
 	if name == "" {
 		return nil
 	}
-	query := runtimeOwners(tx, runtime).Where("name = ?", name)
-	if reserveID != "" {
-		query = query.Where("id <> ?", reserveID)
-	}
-	var count int64
-	if err := query.Count(&count).Error; err != nil {
+	var taken bool
+	err := tx.Raw(`SELECT EXISTS(SELECT 1 FROM sandboxes WHERE runtime_kind=? AND name<>'' AND name=? AND id<>?)
+		OR EXISTS(SELECT 1 FROM operations WHERE runtime_kind=? AND public_name<>'' AND public_name=?)`,
+		runtime, name, reserveID, runtime, name).Row().Scan(&taken)
+	if err != nil {
 		return err
 	}
-	if count != 0 {
+	if taken {
 		return sandbox.ErrConflict
 	}
-	pending, err := metadataPending(tx, runtime, name, nil)
-	if pending {
-		return sandbox.ErrConflict
-	}
-	return err
+	return nil
 }
 
 func namedRow(tx *gorm.DB, runtime, name string) (*Sandbox, error) {

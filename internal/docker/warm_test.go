@@ -53,6 +53,7 @@ func TestWarmCheckClaimFailuresAndDiscard(t *testing.T) {
 
 type warmTransport struct {
 	info      container.InspectResponse
+	sampling  chan struct{}
 	onUpdate  func(*container.InspectResponse)
 	warnings  []string
 	updates   int
@@ -63,7 +64,20 @@ func (tr *warmTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	var data any
 	switch req.Method + " " + req.URL.Path {
 	case "GET /v1.53/containers/container-1/json":
+		if tr.updates > 0 && tr.sampling != nil {
+			select {
+			case <-tr.sampling:
+			case <-time.After(time.Second):
+				return nil, fmt.Errorf("verification did not overlap the baseline read")
+			}
+		}
 		data = tr.info
+	case "GET /v1.53/containers/container-1/stats":
+		if tr.sampling == nil || tr.updates != 1 || req.URL.Query().Get("one-shot") != "true" {
+			return nil, fmt.Errorf("unexpected baseline request: %s", req.URL)
+		}
+		close(tr.sampling)
+		data = map[string]any{"memory_stats": map[string]int{"limit": 1024}, "cpu_stats": map[string]int{"system_cpu_usage": 1}}
 	case "POST /v1.53/containers/container-1/update":
 		tr.updates++
 		if tr.updateErr != nil {
@@ -132,6 +146,10 @@ func TestElasticClaimRequiresVerifiedLiveUpdate(t *testing.T) {
 			}
 			if tc.name == "defaults" {
 				action.Resources = sandbox.ResourceLimits{}
+			}
+			if tc.name == "success" || tc.name == "restart" {
+				tr.sampling = make(chan struct{})
+				action.ProvisioningStarted = time.Now()
 			}
 			err := dc.HandleWarm(t.Context(), row.NativeID, action)
 			success := tc.name == "success" || tc.name == "defaults"

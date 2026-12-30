@@ -83,7 +83,9 @@ func Write(w io.Writer, f Frame) error {
 	copy(h[:], "SBX1")
 	binary.BigEndian.PutUint32(h[4:], uint32(len(b)))
 	binary.BigEndian.PutUint32(h[8:], uint32(len(f.Data)))
-	for _, p := range [][]byte{h[:], b, f.Data} {
+	// Send the prefix and JSON in one vsock write. Keep binary payloads
+	// separate so large file transfers never need a second copy.
+	for _, p := range [][]byte{append(h[:], b...), f.Data} {
 		if len(p) == 0 {
 			continue
 		}

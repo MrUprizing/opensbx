@@ -318,8 +318,12 @@ only that open session when no lifecycle intent is pending. The session
 stores the largest observed memory usage and cumulative CPU and network
 deltas. This keeps out-of-order samples from reducing the recorded totals.
 Warm claims record baselines under the native lock. Final samples commit
-with the lifecycle transition. Apple Container starts a separate, cancellable
-read before TTL expiry because its CLI takes two seconds to sample.
+with the lifecycle transition. Apple Container uses the read-only
+[`containerStats` XPC route](https://github.com/apple/container/blob/1.7.1/Sources/Services/ContainerAPIService/Client/ContainerClient.swift#L355-L368)
+for a single cumulative reading. The CLI [waits for a second sample](https://github.com/apple/container/blob/1.7.1/Sources/ContainerCommands/Container/ContainerStats.swift#L264-L271)
+to calculate CPU utilization. A failed XPC read leaves the observation
+unavailable; it never starts the slower CLI under a lifecycle lock. The
+pre-expiry read is cancellable and runs outside that lock.
 Session reads join the immutable allocation by public ID and use primary-key
 order. `inspect` retains the lifetime memory peak after old sessions age out.
 

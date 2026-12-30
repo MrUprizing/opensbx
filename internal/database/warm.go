@@ -1,12 +1,24 @@
 package database
 
 import (
+	"database/sql"
 	"time"
 
 	"opensbx/internal/sandbox"
 
 	"gorm.io/gorm"
 )
+
+// WarmNativeID is only a lock key. The caller must revalidate the full owner
+// after taking the native lock, even for a discard.
+func (r *Repository) WarmNativeID(id string) (string, error) {
+	var native string
+	err := r.db.Raw("SELECT native_id FROM sandboxes WHERE id=? AND warm=1", id).Row().Scan(&native)
+	if err == sql.ErrNoRows {
+		return "", sandbox.ErrNotFound
+	}
+	return native, err
+}
 
 // The daemon holds the execution DB lock. Save the preference and bounded
 // most-recently-used list together so a restart sees a consistent decision.
@@ -40,19 +52,19 @@ func (r *Repository) ClearWarmHistory(h WarmHistory) error {
 // replace an idle deadline and transfer ownership to a persistent sandbox.
 func (r *Repository) ClaimWarm(row Sandbox, ephemeral bool, now, deadline time.Time) error {
 	return r.eventTransaction(true, func(tx *gorm.DB) error {
-		if err := (&Repository{db: tx}).RequireIdle(row.RuntimeKind, row.NativeID); err != nil {
+		if err := (&Repository{db: tx}).RequireOwnerIdle(&row); err != nil {
 			return err
 		}
 		if err := checkName(tx, row.RuntimeKind, row.Name, row.ID); err != nil {
 			return err
 		}
-		fields := map[string]any{"warm": false, "ephemeral": ephemeral, "expires_at": deadline, "name": row.Name}
-		setSnapshotPolicy(fields, row.SnapshotPolicy)
-		result := tx.Model(&Sandbox{}).
-			Where("id = ? AND native_id = ? AND runtime_kind = ? AND attempt_token = ?", row.ID, row.NativeID, row.RuntimeKind, row.AttemptToken).
-			Where("warm = ? AND ephemeral = ? AND expires_at > ?", true, true, now).
-			Where("image_root = ? AND image_manifest = ?", row.ImageRoot, row.ImageManifest).
-			Updates(fields)
+		p := row.SnapshotPolicy
+		result := tx.Exec(`UPDATE sandboxes SET warm=0, ephemeral=?, expires_at=?, name=?,
+			snapshot_on_stop=?, snapshot_keep_last=?, snapshot_expiration=?
+			WHERE id=? AND native_id=? AND runtime_kind=? AND attempt_token=?
+			AND warm=1 AND ephemeral=1 AND expires_at>? AND image_root=? AND image_manifest=?`,
+			ephemeral, deadline, row.Name, p.OnStop, p.KeepLast, p.Expiration,
+			row.ID, row.NativeID, row.RuntimeKind, row.AttemptToken, now, row.ImageRoot, row.ImageManifest)
 		if result.Error != nil {
 			return result.Error
 		}

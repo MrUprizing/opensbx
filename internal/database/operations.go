@@ -3,6 +3,7 @@ package database
 import (
 	"context"
 	"crypto/rand"
+	"database/sql"
 	"fmt"
 	"time"
 
@@ -63,14 +64,23 @@ func (r *Repository) RequireIdle(runtime, native string) error {
 	if row == nil || row.RuntimeKind != runtime {
 		return sandbox.ErrNotFound
 	}
-	op, err := r.pendingForOwner(runtime, native, row)
+	return r.RequireOwnerIdle(row)
+}
+
+// RequireOwnerIdle uses the identity already read under the native lock.
+// ClaimWarm repeats this check and matches all three keys in its UPDATE.
+func (r *Repository) RequireOwnerIdle(row *Sandbox) error {
+	var kind string
+	err := r.db.Raw(`SELECT kind FROM operations WHERE runtime_kind=?
+		AND (native_id=? OR public_id=? OR token=?) LIMIT 1`,
+		row.RuntimeKind, row.NativeID, row.ID, row.AttemptToken).Row().Scan(&kind)
+	if err == sql.ErrNoRows {
+		return nil
+	}
 	if err != nil {
 		return err
 	}
-	if op != nil {
-		return fmt.Errorf("sandbox %s has pending %s; run startup recovery", row.ID, op.Kind)
-	}
-	return nil
+	return fmt.Errorf("sandbox %s has pending %s; run startup recovery", row.ID, kind)
 }
 
 func (r *Repository) FindByAttempt(runtime, token string) (*Sandbox, error) {

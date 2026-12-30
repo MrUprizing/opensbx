@@ -58,6 +58,32 @@ func TestExpirySampleFailureDoesNotConsumeDeadline(t *testing.T) {
 	})
 }
 
+type counterRunner struct {
+	Runner
+	sample statsSample
+	err    error
+}
+
+func (r *counterRunner) counters(context.Context, string) (statsSample, error) {
+	return r.sample, r.err
+}
+
+func TestUsageDoesNotRetryOrTrustUnmatchedCounters(t *testing.T) {
+	r := &counterRunner{Runner: expectCLI(t), err: io.EOF}
+	c, _, _ := lifecycleFixture(t, r)
+	_, err := c.usage(t.Context(), fixtureID)
+	require.ErrorIs(t, err, io.EOF)
+	r.err = nil
+	r.sample = statsSample{ID: "other", CPU: new(uint64(1)), Limit: new(uint64(42)), Memory: new(uint64(12)), PIDs: new(uint64(2))}
+	_, err = c.usage(t.Context(), fixtureID)
+	require.Error(t, err)
+	r.sample.ID = fixtureID
+	usage, err := c.usage(t.Context(), fixtureID)
+	require.NoError(t, err)
+	require.EqualValues(t, 1000, *usage.Counters.CPUNS)
+	require.EqualValues(t, 12, usage.Memory.Usage)
+}
+
 func TestWarmUsageAndRenewalDuringFinalSample(t *testing.T) {
 	r := &synchronizedRunner{t: t}
 	c, repo, _ := lifecycleFixture(t, r)
@@ -73,7 +99,7 @@ func TestWarmUsageAndRenewalDuringFinalSample(t *testing.T) {
 		require.Equal(t, "stats", args[0])
 		samples++
 		if samples == 2 {
-			// The real two-second CLI call must not prevent renewal.
+			// A pending observation must not prevent renewal.
 			require.NoError(t, c.RenewExpiration(t.Context(), fixtureID, 180))
 		}
 		_, err := fmt.Fprintf(out, `[{"id":%q,"cpuUsageUsec":%d,"memoryUsageBytes":10,"memoryLimitBytes":40,"numProcesses":2}]`, fixtureID, samples*10)

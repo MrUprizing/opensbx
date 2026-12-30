@@ -552,9 +552,10 @@ baseline is unavailable, the affected counters stay absent. Firecracker
 uses guest-wide CPU time and `eth0` traffic; older guest kits can report
 memory only. These measurements can differ between runtimes.
 
-Apple Container 1.7.1 spends about two seconds collecting a native sample.
-Allow for this on persistent warm claims, manual stops and restarts. For TTL
-expiry, sampling starts three seconds early and never holds up the timer.
+Apple Container reads cumulative counters directly from its local XPC service
+at handoff, stop and restart. Only explicit `sandbox stats` needs the CLI's
+CPU utilization interval (about two seconds on 1.7.1). For TTL expiry, a
+cancellable read starts 400 ms early and never holds up the timer.
 Short TTLs, shutdown or an unavailable runtime can leave only an earlier
 observation or none at all.
 

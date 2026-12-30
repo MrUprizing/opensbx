@@ -56,6 +56,31 @@ func TestWarmClaimFailureKeepsReservePrivate(t *testing.T) {
 	require.Equal(t, &row, got)
 }
 
+func TestWarmClaimRechecksUnboundIntentAtPublication(t *testing.T) {
+	r := executionRepo(t, ":memory:")
+	now := time.Now().UTC()
+	expires := now.Add(time.Hour)
+	row := Sandbox{ID: "public", NativeID: "native", RuntimeKind: "docker", AttemptToken: "token",
+		Isolation: "default", Security: testsupport.CompatiblePolicy(), Ephemeral: true, Warm: true, ExpiresAt: &expires}
+	require.NoError(t, r.CreateOwnership(row))
+	require.NoError(t, r.RequireOwnerIdle(&row))
+	// A create with a lost native binding can still match either identity.
+	for _, op := range []Operation{
+		{ID: "by-token", Kind: "create", RuntimeKind: "docker", PublicID: "other", Token: row.AttemptToken},
+		{ID: "by-id", Kind: "create", RuntimeKind: "docker", PublicID: row.ID, Token: "other"},
+	} {
+		require.NoError(t, r.db.Create(&op).Error)
+		require.ErrorContains(t, r.ClaimWarm(row, false, now, expires), "pending create")
+		require.NoError(t, r.db.Delete(&op).Error)
+	}
+	stale := row
+	stale.AttemptToken = "previous"
+	require.ErrorIs(t, r.ClaimWarm(stale, false, now, expires), sandbox.ErrNotFound)
+	require.NoError(t, r.ClaimWarm(row, false, now, expires))
+	_, err := r.WarmNativeID(row.ID)
+	require.ErrorIs(t, err, sandbox.ErrNotFound)
+}
+
 func TestWarmClaimIsExclusiveAndResetsDeadline(t *testing.T) {
 	repo := executionRepo(t, ":memory:")
 	now := time.Now()

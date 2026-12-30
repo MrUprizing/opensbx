@@ -11,12 +11,8 @@ import (
 // telemetry and leave short cleanup deadlines entirely to the native operation.
 type Sampler func(context.Context, string) (SandboxStats, error)
 
-func (sample Sampler) read(ctx context.Context, id, runtime string) *database.UsageSample {
-	budget := 400 * time.Millisecond
-	// Apple 1.7.1 measures utilization for two seconds even in no-stream mode.
-	if runtime == "container" {
-		budget = 3 * time.Second
-	}
+func (sample Sampler) read(ctx context.Context, id string) *database.UsageSample {
+	const budget = 400 * time.Millisecond
 	if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) < 2*budget {
 		return nil
 	}
@@ -36,7 +32,7 @@ func SampleFinal(ctx context.Context, repo *database.Repository, op *database.Op
 	if err != nil || session == 0 {
 		return
 	}
-	if s := sample.read(ctx, op.NativeID, op.RuntimeKind); s != nil {
+	if s := sample.read(ctx, op.NativeID); s != nil {
 		s.SessionID = session
 		op.FinalSample = s
 	}
@@ -44,7 +40,7 @@ func SampleFinal(ctx context.Context, repo *database.Repository, op *database.Op
 
 func (a *WarmAction) SampleBaseline(ctx context.Context, row *database.Sandbox, sample Sampler) {
 	if a.Claim && !a.Ephemeral && !a.ProvisioningStarted.IsZero() {
-		if s := sample.read(ctx, row.NativeID, row.RuntimeKind); s != nil {
+		if s := sample.read(ctx, row.NativeID); s != nil {
 			a.baseline = s.Stats.Counters
 		}
 	}

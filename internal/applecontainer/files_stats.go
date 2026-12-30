@@ -100,10 +100,14 @@ func (c *Client) sample(ctx context.Context, id string) (statsSample, time.Time,
 		return statsSample{}, at, errors.New("runtime: Apple stats sample is missing or invalid")
 	}
 	s := samples[0]
+	return s, at, s.validate(id)
+}
+
+func (s statsSample) validate(id string) error {
 	if s.ID != id || s.CPU == nil || s.Memory == nil || s.Limit == nil || s.PIDs == nil || *s.Limit == 0 {
-		return statsSample{}, at, errors.New("runtime: Apple stats sample is incomplete")
+		return errors.New("runtime: Apple stats sample is incomplete")
 	}
-	return s, at, nil
+	return nil
 }
 
 func (s statsSample) stats() runtimeio.SandboxStats {
@@ -116,6 +120,20 @@ func (s statsSample) stats() runtimeio.SandboxStats {
 }
 
 func (c *Client) usage(ctx context.Context, id string) (runtimeio.SandboxStats, error) {
+	// The native runner can read cumulative counters directly. Never retry a
+	// failed observation through the two-second CLI while holding a native lock.
+	if reader, ok := c.runner.(interface {
+		counters(context.Context, string) (statsSample, error)
+	}); ok {
+		s, err := reader.counters(ctx, id)
+		if err != nil {
+			return runtimeio.SandboxStats{}, err
+		}
+		if err := s.validate(id); err != nil {
+			return runtimeio.SandboxStats{}, err
+		}
+		return s.stats(), nil
+	}
 	s, _, err := c.sample(ctx, id)
 	if err != nil {
 		return runtimeio.SandboxStats{}, err

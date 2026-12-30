@@ -2,6 +2,7 @@ package docker
 
 import (
 	"context"
+	"sync"
 	"time"
 
 	"opensbx/internal/database"
@@ -55,15 +56,24 @@ func (c *Client) HandleWarm(ctx context.Context, id string, action runtimeio.War
 		if len(update.Warnings) != 0 {
 			return sandbox.ErrUnsupported
 		}
+		// The initial inspection verified ownership. Overlap the read-only
+		// sample with verification of the new limits; publish neither result
+		// unless the same boot is still running. Join before releasing the lock.
+		var sample sync.WaitGroup
+		if !action.Ephemeral && !action.ProvisioningStarted.IsZero() {
+			sample.Go(func() { action.SampleBaseline(ctx, row, c.usage) })
+		}
 		after, err := c.inspectWarm(ctx, row, target)
+		sample.Wait()
 		if err != nil {
 			return err
 		}
 		if after.State.Pid != before.State.Pid || after.State.StartedAt != before.State.StartedAt || after.RestartCount != before.RestartCount {
 			return sandbox.ErrNotRunning
 		}
+	} else {
+		action.SampleBaseline(ctx, row, c.usage)
 	}
-	action.SampleBaseline(ctx, row, c.usage)
 	return action.Finish(repo, row, time.Now, c.scheduleDeadline)
 }
 

@@ -13,7 +13,7 @@ import (
 	"opensbx/internal/sandbox"
 )
 
-const sampleLead = 3 * time.Second
+const sampleLead = 400 * time.Millisecond
 
 func (c *Client) scheduleLocked(id string, timeout int) {
 	deadline := c.now().Add(runtimeio.CreateSandboxRequest{Timeout: timeout}.TTL())
@@ -27,8 +27,8 @@ func (c *Client) scheduleDeadline(id string, deadline time.Time, delay time.Dura
 		e.stop()
 	}
 	e := &expiration{at: deadline}
-	// The native CLI needs two seconds to sample. Start once before expiry
-	// without holding the lifecycle lock or delaying the actual stop.
+	// Leave one observation budget before expiry, without holding the
+	// lifecycle lock or delaying the actual stop.
 	if delay >= sampleLead && deadline.After(c.now()) {
 		ctx, cancel := context.WithCancel(context.Background())
 		t := time.AfterFunc(delay-sampleLead, func() { c.sampleBeforeExpiry(ctx, id, e) })
@@ -50,8 +50,8 @@ func (c *Client) scheduleDeadline(id string, deadline time.Time, delay time.Dura
 	c.timers[id] = e
 }
 
-// The scheduled read owns the last few seconds. Never block expiration
-// behind a second two-second CLI call under the native lock.
+// The scheduled read owns the last interval. Never block expiration
+// behind a second read under the native lock.
 func (c *Client) sampleFinal(ctx context.Context, op *database.Operation) {
 	if c.lifecycle.Closing() {
 		return

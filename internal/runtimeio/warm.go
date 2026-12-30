@@ -46,14 +46,11 @@ func (a *Adapter) warm(ctx context.Context, action WarmAction) error {
 	if !ok {
 		return sandbox.ErrUnsupported
 	}
-	row, err := a.repo.WithContext(ctx).FindByID(string(action.ID))
+	native, err := a.repo.WithContext(ctx).WarmNativeID(string(action.ID))
 	if err != nil {
 		return err
 	}
-	if row == nil || !row.Warm || row.NativeID == "" {
-		return sandbox.ErrNotFound
-	}
-	return engine.HandleWarm(ctx, row.NativeID, action)
+	return engine.HandleWarm(ctx, native, action)
 }
 
 func (a *Adapter) CheckWarm(ctx context.Context, id sandbox.SandboxID, image sandbox.WarmImage) error {
@@ -97,5 +94,5 @@ func (action WarmAction) Owner(repo *database.Repository, runtime, id string, no
 		row.Tags = action.Tags
 		row.SnapshotPolicy = action.SnapshotPolicy
 	}
-	return row, repo.RequireIdle(runtime, id)
+	return row, repo.RequireOwnerIdle(row)
 }
