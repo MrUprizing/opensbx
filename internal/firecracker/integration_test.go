@@ -118,7 +118,7 @@ func TestFirecrackerIntegration(t *testing.T) {
 	require.NoDirExists(t, host.Jail(row.NativeID))
 	require.NoDirExists(t, "/sys/fs/cgroup/opensbx/"+row.NativeID)
 	t.Run("persistent volumes", func(t *testing.T) {
-		require.NoError(t, app.OpenSnapshots(ctx, dir))
+		require.NoError(t, app.OpenSnapshots(ctx, dir, 10<<30))
 		v, err := app.CreateVolume(ctx, "", "cache", 64)
 		require.NoError(t, err)
 		require.EqualValues(t, 64, v.CapacityMiB)

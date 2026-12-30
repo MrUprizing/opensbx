@@ -51,7 +51,7 @@ func TestCaptureRecoveryAndGenerationFence(t *testing.T) {
 	})
 	_, err := s.processNext(cancelled, time.Now())
 	require.ErrorIs(t, err, context.Canceled)
-	s, err = Open(ctx, s.dir, s.repo, s.images, s.caps, exportFunc(rootFS))
+	s, err = Open(ctx, s.dir, s.repo, s.images, s.caps, exportFunc(rootFS), s.budget)
 	require.NoError(t, err)
 	for _, want := range []bool{true, false} {
 		more, err := s.processNext(ctx, time.Now())

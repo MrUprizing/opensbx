@@ -30,18 +30,25 @@ func (s *Service) resolveSnapshotPolicy(p *sandbox.SnapshotPolicy, req provision
 	return nil
 }
 
-func (s *Service) OpenSnapshots(ctx context.Context, dir string) error {
+func (s *Service) OpenSnapshots(ctx context.Context, dir string, budgetBytes int64) error {
 	exporter, ok := s.Runtime.(sandbox.RootFSExporter)
 	if !ok {
 		return sandbox.ErrUnsupported
 	}
-	store, err := snapshots.Open(ctx, dir, s.repo, s.images, s.caps, exporter)
+	store, err := snapshots.Open(ctx, dir, s.repo, s.images, s.caps, exporter, budgetBytes)
 	if err != nil {
 		return err
 	}
 	s.snaps = store
 	s.caps.Snapshots = s.caps.Runtime == "container" || s.caps.Snapshots
 	return nil
+}
+
+func (s *Service) PruneSnapshots(ctx context.Context, dryRun bool) (sandbox.PruneReport, error) {
+	if s.snaps == nil {
+		return sandbox.PruneReport{}, sandbox.ErrUnsupported
+	}
+	return s.snaps.Prune(ctx, dryRun)
 }
 
 // StartSnapshots runs after runtime recovery and minimum-profile validation.

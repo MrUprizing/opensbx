@@ -37,7 +37,7 @@ func TestSnapshotPolicyAdmissionAndOwnership(t *testing.T) {
 	_, err := s.Create(ctx, opts)
 	require.ErrorIs(t, err, sandbox.ErrUnsupported)
 	s.caps.Snapshots = true
-	require.NoError(t, s.OpenSnapshots(ctx, t.TempDir()))
+	require.NoError(t, s.OpenSnapshots(ctx, t.TempDir(), 10<<30))
 	_, err = s.provision(ctx, opts, provisionRequest{ephemeral: true})
 	require.ErrorIs(t, err, sandbox.ErrInvalidInput)
 	for _, invalid := range []sandbox.SnapshotPolicy{{KeepLast: 1}, {OnStop: true, KeepLast: -1}, {OnStop: true, Expiration: time.Millisecond}} {
@@ -58,12 +58,14 @@ func TestSnapshotPolicyAdmissionAndOwnership(t *testing.T) {
 func TestSnapshotServiceUnavailableUntilOpenSucceeds(t *testing.T) {
 	ctx := t.Context()
 	s := &Service{}
-	require.ErrorIs(t, s.OpenSnapshots(ctx, t.TempDir()), sandbox.ErrUnsupported)
+	require.ErrorIs(t, s.OpenSnapshots(ctx, t.TempDir(), 10<<30), sandbox.ErrUnsupported)
 	s, _, _, _, _, _, _ = openPreparedService(t, sandbox.Capabilities{Snapshots: true})
 	canceled, cancel := context.WithCancel(ctx)
 	cancel()
-	require.ErrorIs(t, s.OpenSnapshots(canceled, t.TempDir()), context.Canceled)
-	_, err := s.ListSnapshots(ctx)
+	require.ErrorIs(t, s.OpenSnapshots(canceled, t.TempDir(), 10<<30), context.Canceled)
+	_, err := s.PruneSnapshots(ctx, true)
+	require.ErrorIs(t, err, sandbox.ErrUnsupported)
+	_, err = s.ListSnapshots(ctx)
 	require.ErrorIs(t, err, sandbox.ErrUnsupported)
 	_, err = s.GetSnapshot(ctx, "base")
 	require.ErrorIs(t, err, sandbox.ErrUnsupported)
@@ -79,7 +81,7 @@ func TestSnapshotServiceUnavailableUntilOpenSucceeds(t *testing.T) {
 func TestFirecrackerProvisioningLimitsAndCapabilities(t *testing.T) {
 	ctx := t.Context()
 	s, engine, cache, _, _, _, _ := openPreparedService(t, sandbox.Capabilities{Runtime: "firecracker", Pause: true, Snapshots: true})
-	require.NoError(t, s.OpenSnapshots(ctx, t.TempDir()))
+	require.NoError(t, s.OpenSnapshots(ctx, t.TempDir(), 10<<30))
 	caps, _ := s.DoctorCapabilities()
 	require.True(t, caps.Pause && caps.Snapshots)
 	require.False(t, caps.FractionalCPU)
@@ -107,7 +109,7 @@ func TestRestoreAndCloneUsePinnedContentAndSourcePolicy(t *testing.T) {
 	s.caps.Snapshots = true
 	r := &snapshotRuntime{Runtime: s.Runtime}
 	s.Runtime = r
-	require.NoError(t, s.OpenSnapshots(ctx, t.TempDir()))
+	require.NoError(t, s.OpenSnapshots(ctx, t.TempDir(), 10<<30))
 	source, err := s.Create(ctx, sandbox.CreateOptions{Image: warmRef, Security: sandbox.SecurityOptions{Network: "none"}})
 	require.NoError(t, err)
 	owner, err := s.repo.FindByID(string(source.ID))

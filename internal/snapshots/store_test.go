@@ -58,7 +58,7 @@ func newStore(t *testing.T) *Store {
 		ImageManifest: artifact.Manifest.Digest.String(), Security: &sandbox.SecurityPolicy{Version: 1, Profile: "compatible", Network: "none"}}))
 	require.NoError(t, catalog.Remove(ctx, ref, false))
 	store, err := Open(ctx, filepath.Join(dir, "snapshots"), repo, catalog, sandbox.Capabilities{Runtime: "docker",
-		Platform: sandbox.Platform{OS: platform.OS, Architecture: platform.Architecture}}, exportFunc(rootFS))
+		Platform: sandbox.Platform{OS: platform.OS, Architecture: platform.Architecture}}, exportFunc(rootFS), 10<<30)
 	require.NoError(t, err)
 	return store
 }
@@ -112,7 +112,7 @@ func TestCrashRecoveryAndFailedClone(t *testing.T) {
 	orphan := "snap-" + strings.Repeat("0", 32)
 	require.NoError(t, s.repo.ReserveSnapshot(&database.Snapshot{ID: orphan, Name: "orphan"}))
 	require.NoError(t, os.Mkdir(filepath.Join(s.dir, orphan), 0700))
-	s, err = Open(ctx, s.dir, s.repo, s.images, s.caps, s.exporter)
+	s, err = Open(ctx, s.dir, s.repo, s.images, s.caps, s.exporter, s.budget)
 	require.NoError(t, err)
 	require.NoDirExists(t, filepath.Join(s.dir, orphan))
 	require.NoDirExists(t, filepath.Join(s.dir, string(removed.ID)))
@@ -166,7 +166,7 @@ func TestCloneCleanupFailurePreservesCreationOutcome(t *testing.T) {
 			require.Equal(t, string(snap.ID), pending[0].ID)
 			stage := filepath.Join(dir, string(snap.ID))
 			require.DirExists(t, stage)
-			_, err = Open(ctx, dir, s.repo, s.images, s.caps, s.exporter)
+			_, err = Open(ctx, dir, s.repo, s.images, s.caps, s.exporter, s.budget)
 			require.NoError(t, err)
 			require.NoDirExists(t, stage)
 			pending, err = s.repo.Snapshots(false)

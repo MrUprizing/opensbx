@@ -14,7 +14,17 @@ import (
 func (s *Store) Run(ctx context.Context) {
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
+	var nextPrune time.Time
 	for ctx.Err() == nil {
+		if !time.Now().Before(nextPrune) {
+			report, err := s.Prune(ctx, false)
+			if err != nil && ctx.Err() == nil {
+				log.Printf("snapshot retention: %v", err)
+			} else if report.OverBudgetBytes > 0 {
+				log.Printf("protected automatic snapshots exceed budget by %d bytes", report.OverBudgetBytes)
+			}
+			nextPrune = time.Now().Add(15 * time.Minute)
+		}
 		more, err := s.processNext(ctx, time.Now())
 		if err != nil && ctx.Err() == nil {
 			log.Printf("snapshot queue: %v", err)
@@ -49,6 +59,8 @@ func (s *Store) processNext(ctx context.Context, now time.Time) (bool, error) {
 	var retry *time.Time
 	reason := "capture failed"
 	switch {
+	case errors.Is(err, errBudget):
+		reason = errBudget.Error()
 	case errors.Is(err, sandbox.ErrSnapshotTooLarge):
 		reason = sandbox.ErrSnapshotTooLarge.Error()
 	case errors.Is(err, sandbox.ErrUnsupported):

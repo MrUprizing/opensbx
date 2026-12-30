@@ -19,14 +19,14 @@ func TestOpenRejectsInvalidPendingIdentityBeforeCleanup(t *testing.T) {
 	s, ctx := newStore(t), t.Context()
 	canceled, cancel := context.WithCancel(ctx)
 	cancel()
-	_, err := Open(canceled, s.dir, s.repo, s.images, s.caps, s.exporter)
+	_, err := Open(canceled, s.dir, s.repo, s.images, s.caps, s.exporter, s.budget)
 	require.ErrorIs(t, err, context.Canceled)
 
 	sibling := filepath.Join(filepath.Dir(s.dir), "sibling")
 	require.NoError(t, os.Mkdir(sibling, 0700))
 	row := database.Snapshot{ID: "../sibling", Name: "pending"}
 	require.NoError(t, s.repo.ReserveSnapshot(&row))
-	_, err = Open(ctx, s.dir, s.repo, s.images, s.caps, s.exporter)
+	_, err = Open(ctx, s.dir, s.repo, s.images, s.caps, s.exporter, s.budget)
 	require.ErrorContains(t, err, "invalid pending snapshot identity")
 	require.DirExists(t, sibling)
 	pending, err := s.repo.Snapshots(false)
@@ -149,7 +149,7 @@ func TestIncompatibleSnapshotRemainsVisibleAndDeletable(t *testing.T) {
 	id := string(item.ID)
 	other := s.caps
 	other.Platform.Architecture = "other"
-	incompatible, err := Open(ctx, s.dir, s.repo, s.images, other, s.exporter)
+	incompatible, err := Open(ctx, s.dir, s.repo, s.images, other, s.exporter, s.budget)
 	require.NoError(t, err)
 	_, err = incompatible.Restore(ctx, id, nil)
 	require.ErrorIs(t, err, sandbox.ErrUnsupported)

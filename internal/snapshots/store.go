@@ -27,6 +27,7 @@ type Store struct {
 	caps     sandbox.Capabilities
 	exporter sandbox.RootFSExporter
 	slots    chan struct{}
+	budget   int64
 
 	// Synchronize lookup+pin with unpublication, never with runtime I/O.
 	mu   sync.Mutex
@@ -39,8 +40,11 @@ var (
 )
 
 // Open runs once under the execution database lock, before serving requests.
-func Open(ctx context.Context, dir string, repo *database.Repository, catalog *images.Store, caps sandbox.Capabilities, exporter sandbox.RootFSExporter) (*Store, error) {
-	s := &Store{dir: dir, repo: repo, images: catalog, caps: caps, exporter: exporter, slots: make(chan struct{}, 2), pins: make(map[string]int)}
+func Open(ctx context.Context, dir string, repo *database.Repository, catalog *images.Store, caps sandbox.Capabilities, exporter sandbox.RootFSExporter, budget int64) (*Store, error) {
+	if budget < 1 {
+		return nil, sandbox.ErrInvalidInput
+	}
+	s := &Store{dir: dir, repo: repo, images: catalog, caps: caps, exporter: exporter, slots: make(chan struct{}, 2), pins: make(map[string]int), budget: budget}
 	rows, err := repo.WithContext(ctx).Snapshots(false)
 	if err != nil {
 		return nil, err
@@ -236,7 +240,7 @@ func (s *Store) capture(ctx context.Context, source sandbox.SandboxID, name stri
 	if job == nil {
 		err = repo.PublishSnapshot(row)
 	} else {
-		err = repo.PublishCapture(*job, row)
+		_, err = s.retain(ctx, false, job, row)
 	}
 	if err != nil {
 		return snap, created, err

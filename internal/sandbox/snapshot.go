@@ -42,6 +42,7 @@ type Snapshot struct {
 }
 
 type Snapshots interface {
+	PruneSnapshots(context.Context, bool) (PruneReport, error)
 	CreateSnapshot(context.Context, SandboxID, string) (Snapshot, error)
 	ListSnapshots(context.Context) ([]Snapshot, error)
 	GetSnapshot(context.Context, string) (Snapshot, error)

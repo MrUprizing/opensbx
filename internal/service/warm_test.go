@@ -213,7 +213,7 @@ func TestWarmConcurrentAcquisitionAndPrivateAccess(t *testing.T) {
 	s, _ := warmFixture(t, false, false)
 	ctx := t.Context()
 	s.caps.Snapshots = true
-	require.NoError(t, s.OpenSnapshots(ctx, t.TempDir()))
+	require.NoError(t, s.OpenSnapshots(ctx, t.TempDir(), 10<<30))
 	_, err := s.WarmWithSecurity(ctx, warmRef, 2, sandbox.SecurityOptions{})
 	require.NoError(t, err)
 	rows, err := s.repo.FindAll()

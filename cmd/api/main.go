@@ -153,7 +153,7 @@ func runServer(cfg *config.Config) (result error) {
 	if err != nil {
 		return fmt.Errorf("application setup: %w", err)
 	}
-	if err := app.OpenSnapshots(ctx, dbPath+".snapshots"); err != nil {
+	if err := app.OpenSnapshots(ctx, dbPath+".snapshots", cfg.SnapshotBudgetMiB<<20); err != nil {
 		return fmt.Errorf("snapshot recovery: %w", err)
 	}
 	proxyServer := proxy.New(app.Route)
