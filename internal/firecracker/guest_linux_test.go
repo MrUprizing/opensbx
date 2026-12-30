@@ -130,6 +130,10 @@ func TestReserveChannelIsSingleUseAndBootBound(t *testing.T) {
 			cancel()
 			_, ok := c.telemetry.Load(id)
 			require.Equal(t, mode != "old kit", ok)
+			if ok {
+				// Periodic health checks must leave the admitted stream intact.
+				c.prepareReserveChannel(t.Context(), m)
+			}
 			if mode == "stale" {
 				m.BootOperation = "next"
 			}
@@ -144,6 +148,34 @@ func TestReserveChannelIsSingleUseAndBootBound(t *testing.T) {
 			require.False(t, ok)
 		})
 	}
+}
+
+func TestPreparedSampleCancellationClosesStream(t *testing.T) {
+	c, id := runningClient(t)
+	row, err := c.owned(id)
+	require.NoError(t, err)
+	m, err := c.load(row)
+	require.NoError(t, err)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	serveGuest(t, c.backend.jail(id), exchange{"prepareStats", func(conn net.Conn, _ gp.Frame) error {
+		if err := gp.Write(conn, gp.Frame{Kind: "ready"}); err != nil {
+			return err
+		}
+		if _, err := gp.Read(conn); err != nil {
+			return err
+		}
+		cancel()
+		if _, err := gp.Read(conn); !errors.Is(err, io.EOF) {
+			return fmt.Errorf("expected disconnect on cancellation: %v", err)
+		}
+		return nil
+	}})
+	c.prepareReserveChannel(ctx, m)
+	_, err = c.reserveUsage(m)(ctx, id)
+	require.ErrorIs(t, err, context.Canceled)
+	_, ok := c.telemetry.Load(id)
+	require.False(t, ok)
 }
 
 func TestGuestFilesAndStats(t *testing.T) {

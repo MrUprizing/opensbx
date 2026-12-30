@@ -54,6 +54,29 @@ func TestAutomaticReserveAvailableBeforeSiblingFailure(t *testing.T) {
 	})
 }
 
+func TestAutomaticFillDiscardedOnPressureAfterVerification(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s, _ := warmFixture(t, true, false)
+		p := s.warm
+		native := p.runtime
+		p.runtime = warmChecks{WarmRuntime: native, check: func(ctx context.Context, id sandbox.SandboxID, key sandbox.WarmImage) error {
+			err := native.CheckWarm(ctx, id, key)
+			p.setPressure(true)
+			return err
+		}}
+		claimed, err := s.Create(t.Context(), createOptions(warmRef))
+		require.NoError(t, err)
+		synctest.Wait()
+		status := s.ListWarm()[0]
+		require.True(t, status.Paused)
+		require.Zero(t, status.Ready)
+		rows, err := s.repo.FindAll()
+		require.NoError(t, err)
+		require.Len(t, rows, 1)
+		require.Equal(t, string(claimed.ID), rows[0].ID)
+	})
+}
+
 func TestAutomaticDemandUsesSuccessfulArrivalRate(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s, _ := warmFixture(t, true, true)

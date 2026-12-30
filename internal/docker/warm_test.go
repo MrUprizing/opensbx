@@ -116,6 +116,7 @@ func TestElasticClaimRequiresVerifiedLiveUpdate(t *testing.T) {
 		{"warning", nil},
 		{"transport failure", nil},
 		{"shrink", nil},
+		{"isolation changed", nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tr := &warmTransport{onUpdate: tc.change, info: container.InspectResponse{
@@ -146,6 +147,9 @@ func TestElasticClaimRequiresVerifiedLiveUpdate(t *testing.T) {
 			if tc.name == "shrink" {
 				action.Resources.MemoryMB = 128
 			}
+			if tc.name == "isolation changed" {
+				dc.startup.Isolation = "gvisor"
+			}
 			if tc.name == "defaults" {
 				action.Resources = sandbox.ResourceLimits{}
 			}
@@ -168,7 +172,7 @@ func TestElasticClaimRequiresVerifiedLiveUpdate(t *testing.T) {
 			} else {
 				require.Error(t, err)
 			}
-			require.Equal(t, tc.name != "shrink", tr.updates == 1)
+			require.Equal(t, tc.name != "shrink" && tc.name != "isolation changed", tr.updates == 1)
 			stored, err := dc.repo.FindByNativeID(row.NativeID)
 			require.NoError(t, err)
 			require.NotNil(t, stored)

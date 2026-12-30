@@ -106,6 +106,10 @@ func TestAppleCountersCancelPendingReplyBeforeRelease(t *testing.T) {
 	_, err := x.read(ctx, fixtureID)
 	require.Error(t, err)
 	require.Equal(t, []uintptr{2, 1}, released)
+	x.cancel = func(uintptr) {}
+	x.send = func(_, _, _ uintptr) uintptr { return 0 }
+	_, err = x.list(t.Context())
+	require.ErrorIs(t, err, errInventoryUnavailable)
 	x.connect = func(string, uintptr, uint64, uintptr) uintptr { return 0 }
 	_, err = x.read(t.Context(), fixtureID)
 	require.ErrorContains(t, err, "unavailable")

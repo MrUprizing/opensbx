@@ -5,6 +5,7 @@ package guest
 import (
 	"io/fs"
 	"os"
+	"strings"
 	"testing"
 	"testing/fstest"
 	"testing/synctest"
@@ -46,6 +47,8 @@ func TestSampleProcCounters(t *testing.T) {
 	}{
 		{"missing stat", "", "", "", "", "stat"},
 		{"bad stat", "cpu 1", "", "", "", "EOF"},
+		{"oversized stat", "cpu " + strings.Repeat("1", 4096), "", "", "", "too long"},
+		{"truncated meminfo", stat, stat, "MemTotal: 50 kB\n", "", "EOF"},
 		{"invalid tick", "cpu 1 x 0 0 0 0 0 0", "", "", "", "invalid syntax"},
 		{"sum overflow", "cpu 18446744073709551615 1 0 0 0 0 0 0", "", "", "", "invalid guest CPU"},
 		{"memory overflow", stat, stat, "MemTotal: 18014398509481984 kB", "", "invalid guest memory"},

@@ -111,7 +111,7 @@ func (c *Client) inventory(ctx context.Context) (map[string]containerInfo, error
 	return indexContainers(all)
 }
 
-var errInventoryUnavailable = errors.New("Apple inventory transport unavailable")
+var errInventoryUnavailable = errors.New("runtime: Apple inventory transport unavailable")
 
 func (c *Client) listContainers(ctx context.Context) ([]containerInfo, error) {
 	if reader, ok := c.runner.(interface {

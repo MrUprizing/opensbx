@@ -72,6 +72,9 @@ func TestHandleStatsAndRejectsInvalidProcessRequests(t *testing.T) {
 }
 
 func TestPreparedStatsOnlyAcceptsOneFreshRead(t *testing.T) {
+	closed := testSocketPair(t)
+	require.NoError(t, closed[1].Close())
+	require.Error(t, (&agent{ready: true}).handle(closed[0], gp.Frame{Kind: "prepareStats"}))
 	for _, next := range []gp.Frame{{Kind: "stats", SingleSample: true}, {Kind: "stats"}, {Kind: "shutdown"}, {Kind: "disconnect"}} {
 		pair := testSocketPair(t)
 		a := newAgent()

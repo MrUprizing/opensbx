@@ -506,6 +506,10 @@ func TestWarmClaimIsPrivateExactSizeAndSingleUse(t *testing.T) {
 	action := runtimeio.WarmAction{ID: "public", Claim: true, TTL: time.Minute, Image: sandbox.WarmImage{
 		Root: "root", Manifest: "manifest", Policy: req.Security, Resources: sandbox.ResourceLimits{}.WithDefaults()}}
 	require.ErrorIs(t, c.HandleWarm(ctx, id, action), sandbox.ErrNotRunning)
+	check := action
+	check.Claim = false
+	// An unavailable telemetry endpoint must not reject a verified reserve.
+	require.NoError(t, c.HandleWarm(ctx, id, check))
 	action.Resources = action.Image.Resources
 	require.NoError(t, c.HandleWarm(ctx, id, action))
 	require.ErrorIs(t, c.HandleWarm(ctx, id, action), sandbox.ErrNotFound)
