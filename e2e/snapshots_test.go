@@ -126,7 +126,7 @@ func (h *harness) snapshots(t *testing.T) {
 	require.NoError(t, json.Unmarshal(raw, &restored))
 	require.NotEmpty(t, restored.ID)
 	require.NoError(t, h.captureOwnership())
-	out, stderr, err := h.commandCLI(t, nil, "snapshot", "restore", "prepared", "--yes", "--quiet")
+	out, stderr, err := h.commandCLI(t, nil, "create", "--snapshot", "prepared", "--quiet")
 	require.NoError(t, err, "%s", stderr)
 	other := strings.TrimSpace(string(out))
 	require.NotEqual(t, restored.ID, other)

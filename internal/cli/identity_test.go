@@ -157,7 +157,7 @@ func TestSandboxIdentityErrorsAreOffline(t *testing.T) {
 		t.Errorf("unexpected request %s %s", r.Method, r.RequestURI)
 	})
 	for _, args := range []string{
-		"create local --name=", "clone demo --name Invalid", "snapshot restore base --yes --name sbx-reserved",
+		"create local --name=", "clone demo --name Invalid", "create --snapshot base --name sbx-reserved",
 		"clone demo --tag invalid", "create local --tag a=1 --tag a=2", "ls --tag =empty", "ls --tag a=x --tag a=y",
 		"sandbox tags demo --set env=x --clear", "sandbox tags demo --set=", "sandbox tags demo --quiet",
 		"sandbox tags demo --set a=1 --set a=2", "sandbox tags missing --set team=bad\x1b",

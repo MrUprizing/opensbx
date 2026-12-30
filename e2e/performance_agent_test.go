@@ -68,7 +68,7 @@ func measureAgents(t *testing.T, h *harness, r *performanceReport) {
 			case "cli":
 				args := []string{"create", importedImage, "--quiet"}
 				if scenario == "reuse" {
-					args = []string{"snapshot", "restore", snap.ID, "--yes", "--quiet"}
+					args = []string{"create", "--snapshot", snap.ID, "--quiet"}
 				}
 				sb.ID = strings.TrimSpace(string(benchmarkCLI(t, h, nil, args...)))
 			case "mcp":

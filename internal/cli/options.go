@@ -42,9 +42,6 @@ func bindOptions(cmd *cobra.Command, spec commandSpec) *options {
 	if spec.group == "snapshot" && spec.name == "create" {
 		fs.StringVar(&o.snapshotName, "name", "", "Snapshot name (1-64 characters; start with a letter or digit, then letters, digits, ., _ or -)")
 	}
-	if spec.name == "restore" {
-		fs.BoolVar(&o.yes, "yes", false, "Confirm restoration. "+restoreWarning)
-	}
 	if spec.name == "prune" {
 		fs.BoolVar(&o.yes, "yes", false, "Confirm removal of eligible automatic snapshots")
 		fs.BoolVar(&o.pruneDryRun, "dry-run", false, "Show eligible snapshots without removing them")
@@ -61,11 +58,10 @@ func bindOptions(cmd *cobra.Command, spec commandSpec) *options {
 		fs.StringArrayVar(&o.mounts, "mount", nil, "Mount VOLUME:/path or VOLUME@VERSION:/path:ro, repeatable (images only)")
 		_ = cmd.RegisterFlagCompletionFunc("mount", mountCompletions)
 	}
-	if spec.createsSandbox() && spec.name != "ensure" && spec.name != "run" {
-		fs.StringVar(&o.name, "name", "", "Lowercase DNS label outside the sbx- namespace (generated if omitted)")
-	}
 	if spec.group == "sandbox" {
 		switch spec.name {
+		case "create", "clone":
+			fs.StringVar(&o.name, "name", "", "Lowercase DNS label outside the sbx- namespace (generated if omitted)")
 		case "ensure":
 			fs.StringVar(&o.image, "image", "", "Required local image")
 			_ = cmd.MarkFlagRequired("image")
@@ -78,14 +74,12 @@ func bindOptions(cmd *cobra.Command, spec commandSpec) *options {
 			cmd.MarkFlagsMutuallyExclusive("set", "clear")
 		}
 	}
-	if spec.acceptsImage() || spec.name == "restore" {
-		source := "an image"
-		if spec.name == "restore" {
-			source = "a snapshot"
-		}
-		fs.StringVar(&o.template, "template", "", "Use a local version 1 YAML or JSON template specifying "+source)
+	if spec.acceptsImage() {
+		fs.StringVar(&o.template, "template", "", "Use a local version 1 YAML or JSON template at `PATH`")
 		_ = cmd.MarkFlagFilename("template", "yaml", "yml", "json")
 		if spec.name == "create" {
+			fs.StringVar(&o.snapshot, "snapshot", "", "Use `SNAPSHOT` by exact name or ID")
+			_ = cmd.RegisterFlagCompletionFunc("snapshot", snapshotCompletions)
 			o.workspace.bind(cmd)
 		}
 	}

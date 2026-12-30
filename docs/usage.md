@@ -213,7 +213,7 @@ opensbx sandbox stop frontend
 opensbx sandbox ensure frontend --image node:24 --start
 ```
 
-`create`, `clone` and `snapshot restore` accept `--name` and repeated `--tag`.
+`create` and `clone` accept `--name` and repeated `--tag`.
 Omit the name to generate one. A custom name is a single lowercase DNS label
 (1–63 ASCII letters, digits or interior hyphens); `sbx-` is reserved for IDs.
 Names are unique per runtime and remain assigned through stops and restarts.
@@ -302,10 +302,11 @@ security: {network: none, read_only: true}
 `profile`, `drop_all_capabilities` and `no_new_privileges`. For
 published ports use the default network and set e.g. `ports: ["3000/tcp"]`.
 The template is data: no shell evaluation, host variable substitution, or
-implicit image download. Use a positional image or an image template with
-`create` and `run`. For a snapshot use `snapshot restore NAME --yes` or
-`snapshot restore --template PATH --yes`. See [snapshots and clones](snapshots.md) for the
-stopped-source requirement, inherited settings and storage limits.
+implicit image download. Both `create` and `run` accept an image or an image
+template. To start a copy of a snapshot, use `create --snapshot NAME` or
+`create --template PATH` with `snapshot:` in place of `image:`. Review the
+source first: the copy starts immediately and its files may contain secrets.
+See [snapshots and clones](snapshots.md) for inherited settings and storage limits.
 Explicit flags override template settings; `-e` merges by key and `-p` replaces
 the complete port list. Omit `--cpus`, `--memory` or `--ttl` to inherit a setting.
 An empty value for any of these flags is an error. The daemon always enforces
@@ -562,7 +563,7 @@ helper response cannot undo a signal that was already delivered.
 New management commands default to readable output. `--json` returns structured
 API-shaped output; foreground exec returns **one** final `{command,stdout,stderr}`
 object even for nonzero guest exits, without raw log chunks. `--quiet/-q` prints
-only IDs for create, clone, sandbox ensure/list, snapshot create/restore/ls, volume and
+only IDs for create, clone, sandbox ensure/list, snapshot create/ls, volume and
 volume version create/ls, and detached exec. `--json` and `--quiet` are
 incompatible; foreground exec cannot be quiet. Diagnostics go to stderr.
 

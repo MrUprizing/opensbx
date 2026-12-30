@@ -14,7 +14,7 @@ opensbx snapshot inspect node-ready --json
 # A direct clone does not leave a named snapshot.
 clone_id=$(opensbx clone "$source_id" --quiet)
 opensbx rm "$source_id"
-copy_id=$(opensbx snapshot restore node-ready --yes --name frontend --tag env=dev --ttl 30m --cpus 2 --quiet)
+copy_id=$(opensbx create --snapshot node-ready --name frontend --tag env=dev --ttl 30m --cpus 2 --quiet)
 opensbx exec "$copy_id" -- cat /work/status
 opensbx snapshot rm node-ready
 opensbx rm "$clone_id"
@@ -29,7 +29,7 @@ Use a full snapshot ID or exact name. Snapshot names are 1–64 ASCII letters, d
 periods, underscores or hyphens, starting with a letter or digit. The generated
 `snap-` plus 32 lowercase hex digits format is reserved. Omit `--name` to use
 the ID. To restore from a version 1 template, use
-`opensbx snapshot restore --template opensbx.yaml --yes`:
+`opensbx create --template opensbx.yaml`:
 
 ```yaml
 version: 1
@@ -39,11 +39,15 @@ resources:
   memory: 512MiB
 ```
 
+Review the snapshot or template before running `create`. Selecting a snapshot
+directly or through a template confirms the restore. The CLI warns on stderr
+that files may contain secrets and starts the copy without a prompt.
+
 ## Automatic captures
 
 Automatic capture is off by default. **Files can contain secrets.** Enable it
-when creating a persistent sandbox with `create`, `sandbox ensure`, `clone`
-or `snapshot restore`. Copies have their own policy. For example:
+when creating a persistent sandbox with `create`, `sandbox ensure` or `clone`.
+Copies have their own policy. For example:
 
 ```sh
 id=$(opensbx create node:22-alpine --snapshot-on-stop \
@@ -80,7 +84,7 @@ clone records `cloned_from` and carries the source's parent ID. A deleted
 parent leaves a marked root; reusing a name cannot reconnect the branch.
 Use `snapshot inspect ID --json` to compare `source_generation`, `created_at`
 and `expires_at`. To return to a previous version, review it and run
-`opensbx snapshot restore ID --yes`. The original sandbox is unchanged.
+`opensbx create --snapshot ID`. The original sandbox is unchanged.
 
 ## Retention and storage
 

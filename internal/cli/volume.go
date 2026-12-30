@@ -18,6 +18,9 @@ func (o *options) parseMounts() ([]models.Mount, error) {
 	if len(o.mounts) == 0 {
 		return nil, nil
 	}
+	if o.snapshot != "" {
+		return nil, errors.New("--mount cannot be used when restoring a snapshot")
+	}
 	mounts := make([]sandbox.Mount, 0, len(o.mounts))
 	for _, raw := range o.mounts {
 		src, target, ok := strings.Cut(raw, ":")

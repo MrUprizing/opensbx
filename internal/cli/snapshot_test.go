@@ -25,7 +25,7 @@ func TestSnapshotPolicyValidationIsOffline(t *testing.T) {
 		"create local --snapshot-on-stop --keep-last-snapshots 0",
 		"create local --snapshot-on-stop --keep-last-snapshots -1",
 		"create local --snapshot-on-stop --keep-last-snapshots 2.5",
-		"snapshot restore base --yes --snapshot-on-stop --snapshot-expiration=",
+		"create --snapshot base --snapshot-on-stop --snapshot-expiration=",
 		"create local --snapshot-on-stop --snapshot-expiration 0d",
 		"create local --snapshot-on-stop --snapshot-expiration 1.5d",
 		"create local --snapshot-on-stop --snapshot-expiration 106752d",
@@ -133,13 +133,13 @@ security: {read_only: true}
 			"POST /v1/sandboxes/sbx-123/clone", `{}`, created, "sbx-new\n"},
 		{[]string{"sandbox", "clone", "sbx-123", "--name", "new", "--tag", "team=api", "--tag", "env=dev", "--ttl", "30m", "--cpus", "1.5", "--pids-limit", "64", "--network", "none", "--no-new-privileges", "--env", "K=v", "--json"}, true,
 			"POST /v1/sandboxes/sbx-123/clone", `{"name":"new","tags":{"team":"api","env":"dev"},"timeout":1800,"resources":{"cpus":1.5,"pids":64},"security":{"network":"none","no_new_privileges":true},"env":["K=v"]}`, created, created + "\n"},
-		{[]string{"snapshot", "restore", "Base_1.0", "--yes", "--quiet"}, false,
+		{[]string{"create", "--snapshot", "Base_1.0", "--quiet"}, false,
 			"POST /v1/snapshots/Base_1.0/restore", `{"confirm":true}`, created, "sbx-new\n"},
-		{[]string{"snapshot", "restore", "snap-1", "--yes", "--name", "new", "--tag", "team=api", "--storage", "2GiB", "--read-only=false", "-p", "8080/udp", "-e", "A=1,2"}, false,
+		{[]string{"sandbox", "create", "--snapshot", "snap-1", "--name", "new", "--tag", "team=api", "--storage", "2GiB", "--read-only=false", "-p", "8080/udp", "-e", "A=1,2"}, false,
 			"POST /v1/snapshots/snap-1/restore", `{"confirm":true,"name":"new","tags":{"team":"api"},"resources":{"storage_mib":2048},"security":{"read_only":false},"ports":["8080/udp"],"env":["A=1,2"]}`, created, "id: sbx-new\n"},
-		{[]string{"snapshot", "restore", "--template", path, "--yes", "--name", "new", "--tag", "team=api", "--read-only=false", "-p", "8080", "--ttl", "1m", "-e", "BASE=flag", "-q"}, false,
+		{[]string{"create", "--template", path, "--name", "new", "--tag", "team=api", "--read-only=false", "-p", "8080", "--ttl", "1m", "-e", "BASE=flag", "-q"}, false,
 			"POST /v1/snapshots/Base_1.0/restore", `{"confirm":true,"name":"new","tags":{"team":"api"},"resources":{"memory":1024},"security":{"read_only":false},"ports":["8080"],"timeout":60,"env":["BASE=flag","OTHER=keep"]}`, created, "sbx-new\n"},
-		{[]string{"snapshot", "restore", "base", "--yes", "--snapshot-on-stop", "--keep-last-snapshots", "4", "--snapshot-expiration", "7d", "--json"}, false,
+		{[]string{"create", "--snapshot", "base", "--snapshot-on-stop", "--keep-last-snapshots", "4", "--snapshot-expiration", "7d", "--json"}, false,
 			"POST /v1/snapshots/base/restore", `{"confirm":true,"snapshot_policy":{"on_stop":true,"keep_last":4,"expiration_seconds":604800}}`, created, created},
 		{[]string{"clone", "demo", "--snapshot-on-stop", "--snapshot-expiration", "2h30m", "-q"}, true,
 			"POST /v1/sandboxes/sbx-123/clone", `{"snapshot_policy":{"on_stop":true,"expiration_seconds":9000}}`, created, "sbx-new\n"},
@@ -205,35 +205,25 @@ func TestSnapshotValidationIsOffline(t *testing.T) {
 	})
 	t.Setenv("ADDR", addr)
 	path := writeTemplate(t, `{"version":1,"snapshot":"base"}`)
-	imagePath := writeTemplate(t, `{"version":1,"image":"local"}`)
 	var out bytes.Buffer
 	require.NoError(t, Run(t.Context(), []string{"template", "validate", path, "--json"}, nil, &out, io.Discard))
 	require.JSONEq(t, `{"valid":true,"snapshot":"base"}`, out.String())
 	out.Reset()
-	require.NoError(t, Run(t.Context(), []string{"snapshot", "restore", "--help"}, nil, &out, io.Discard))
+	require.NoError(t, Run(t.Context(), []string{"create", "--help"}, nil, &out, io.Discard))
+	require.Contains(t, out.String(), "create --snapshot base")
 	require.Contains(t, out.String(), "files may contain secrets")
-	require.ErrorIs(t, Run(t.Context(), []string{"snapshot", "restore", "base", "--yes"}, nil, io.Discard, closedOutput{}), io.ErrClosedPipe)
-	for _, args := range [][]string{
-		{"snapshot", "restore", "base"}, {"snapshot", "restore", "base", "--yes=false"},
-		{"snapshot", "restore", "--template", path, "-q"},
-	} {
-		err := Run(t.Context(), args, nil, io.Discard, io.Discard)
-		require.ErrorContains(t, err, "files may contain secrets")
-		require.ErrorContains(t, err, "--yes")
-	}
+	require.ErrorIs(t, Run(t.Context(), []string{"create", "--snapshot", "base"}, nil, io.Discard, closedOutput{}), io.ErrClosedPipe)
 	for _, args := range [][]string{
 		{"snapshot", "create", "demo", "--name", "../base"},
 		{"snapshot", "create", "demo", "--name="},
 		{"snapshot", "create", "demo", "--cpus", "2"},
 		{"snapshot", "inspect", "."}, {"snapshot", "rm", "x?y"},
 		{"snapshot", "inspect", "base", "-q"}, {"snapshot", "ls", "-q", "--json"},
-		{"create", "--snapshot", "base"}, {"sandbox", "create", "--snapshot", "base"},
-		{"create", "--template", path}, {"sandbox", "create", "--template", path},
-		{"snapshot", "restore", "--yes"}, {"snapshot", "restore", "base", "other", "--yes"},
-		{"snapshot", "restore", "base", "--yes", "--template", path},
-		{"snapshot", "restore", "--yes", "--template", imagePath},
-		{"snapshot", "restore", "../base", "--yes"}, {"snapshot", "restore", "base", "--yes", "--json", "-q"},
-		{"snapshot", "restore", "base", "--yes", "--network", "none", "-p", "80"},
+		{"snapshot", "restore", "base"}, {"create", "--snapshot", "base", "--yes"},
+		{"create", "--snapshot"}, {"create", "--snapshot="}, {"create", "local", "--snapshot", "base"},
+		{"create", "--snapshot", "base", "--template", path},
+		{"sandbox", "create", "--snapshot", "../base"}, {"create", "--snapshot", "base", "--json", "-q"},
+		{"create", "--snapshot", "base", "--network", "none", "-p", "80"},
 		{"snapshot", "tree", "-q"}, {"snapshot", "prune", "--dry-run", "-q"},
 		{"snapshot", "prune"}, {"snapshot", "prune", "--dry-run=false"}, {"snapshot", "prune", "--yes=false"},
 		{"snapshot", "prune", "--yes", "--dry-run"}, {"clone", "demo", "--yes"},
@@ -255,7 +245,7 @@ func TestSnapshotCompletionsUseOnlyTheRelevantCollection(t *testing.T) {
 		serveCLIResponse(w, r)
 	})
 	t.Setenv("ADDR", addr)
-	for _, args := range [][]string{{"snapshot", "inspect", "b"}, {"snapshot", "rm", "b"}, {"snapshot", "restore", "b"}, {"snapshot", "restore", "--yes", "b"}} {
+	for _, args := range [][]string{{"snapshot", "inspect", "b"}, {"snapshot", "rm", "b"}, {"create", "--snapshot", "b"}, {"sandbox", "create", "--snapshot", "b"}} {
 		var out bytes.Buffer
 		require.NoError(t, Complete(args, &out))
 		require.Equal(t, "base\n:4\n", out.String(), "%q", args)
@@ -267,6 +257,6 @@ func TestSnapshotCompletionsUseOnlyTheRelevantCollection(t *testing.T) {
 	require.NoError(t, Complete([]string{"snapshot", "inspect", "snap-3"}, &out))
 	require.Equal(t, "snap-3\n:4\n", out.String())
 	out.Reset()
-	require.NoError(t, Complete([]string{"snapshot", "restore", "--template", "base.yaml", "b"}, &out))
+	require.NoError(t, Complete([]string{"create", "--template", "base.yaml", "b"}, &out))
 	require.Equal(t, ":4\n", out.String())
 }

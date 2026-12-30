@@ -29,7 +29,7 @@ func (w *workspaceOptions) bind(cmd *cobra.Command) {
 	fs.StringVar(&w.tarball, "tarball", "", "Import a tar or tar.gz from a public HTTPS `URL` with --sha256 (IMAGE only)")
 	fs.StringVar(&w.sha256, "sha256", "", "Expected hexadecimal `SHA256` digest for --tarball")
 	fs.StringVar(&w.destination, "destination", "/workspace", "Absolute guest `PATH` for --copy, --git or --tarball")
-	cmd.MarkFlagsMutuallyExclusive("template", "copy", "git", "tarball")
+	cmd.MarkFlagsMutuallyExclusive("template", "snapshot", "copy", "git", "tarball")
 	cmd.MarkFlagsRequiredTogether("tarball", "sha256")
 }
 

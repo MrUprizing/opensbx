@@ -71,7 +71,7 @@ func resourceCompletions(spec commandSpec, afterSeparator bool) func(*cobra.Comm
 		if !afterSeparator && (spec.name == "push" && len(args) == 1 || spec.name == "pull" && len(args) == 2) {
 			return nil, cobra.ShellCompDirectiveDefault
 		}
-		if afterSeparator || len(args) >= spec.min || spec.acceptsImage() || spec.name == "ensure" || cmd.Flags().Changed("template") {
+		if afterSeparator || len(args) >= spec.min || spec.acceptsImage() || spec.name == "ensure" {
 			return nil, directive
 		}
 		if spec.isVolume() {
@@ -87,10 +87,14 @@ func resourceCompletions(spec commandSpec, afterSeparator bool) func(*cobra.Comm
 			return nil, directive
 		}
 		if spec.group == "snapshot" && spec.name != "create" {
-			return targetCompletions(cmd, prefix, "snapshot", "")
+			return snapshotCompletions(cmd, args, prefix)
 		}
 		return targetCompletions(cmd, prefix, "sandbox", "")
 	}
+}
+
+func snapshotCompletions(cmd *cobra.Command, _ []string, prefix string) ([]string, cobra.ShellCompDirective) {
+	return targetCompletions(cmd, prefix, "snapshot", "")
 }
 
 func mountCompletions(cmd *cobra.Command, _ []string, prefix string) ([]string, cobra.ShellCompDirective) {

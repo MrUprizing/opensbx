@@ -32,7 +32,7 @@ func (s commandSpec) acceptsImage() bool {
 }
 
 func (s commandSpec) createsSandbox() bool {
-	return s.acceptsImage() || s.name == "clone" || s.name == "ensure" || s.name == "restore"
+	return s.acceptsImage() || s.name == "clone" || s.name == "ensure"
 }
 
 func (s commandSpec) isVolume() bool {
@@ -40,17 +40,16 @@ func (s commandSpec) isVolume() bool {
 }
 
 func (s commandSpec) supportsQuiet() bool {
-	return s.name == "create" || s.name == "clone" || s.name == "ensure" || s.name == "restore" || s.name == "exec" ||
+	return s.name == "create" || s.name == "clone" || s.name == "ensure" || s.name == "exec" ||
 		s.group == "sandbox" && s.name == "list" || s.name == "ls"
 }
 
 var commands = []commandSpec{
 	{"sandbox", "run", "run", "IMAGE [options] -- PROGRAM ARGS...", "Run once in an ephemeral sandbox and remove it on exit.", 1, 1},
-	{"sandbox", "create", "create", "IMAGE | --template PATH", "Create a sandbox from a local image.", 0, 1},
+	{"sandbox", "create", "create", "IMAGE | --snapshot SNAPSHOT | --template PATH", "Create a sandbox from a local image or snapshot.", 0, 1},
 	{"sandbox", "ensure", "", "NAME --image IMAGE [--start]", "Create a named sandbox or reuse a matching one.", 1, 1},
 	{"sandbox", "clone", "clone", "TARGET", "Create a sandbox from a stopped sandbox.", 1, 1},
 	{"snapshot", "create", "", "TARGET [--name NAME]", "Save a stopped sandbox's filesystem as a snapshot.", 1, 1},
-	{"snapshot", "restore", "", "(SNAPSHOT | --template PATH) --yes", "Create a sandbox from a snapshot.", 1, 1},
 	{"snapshot", "ls", "", "", "List snapshots.", 0, 0},
 	{"snapshot", "tree", "", "", "Show snapshot ancestry and source sandboxes.", 0, 0},
 	{"snapshot", "prune", "", "--dry-run | --yes", "Preview or remove automatic snapshots under the retention policy.", 0, 0},
@@ -100,7 +99,7 @@ func (e *ExitError) Error() string { return fmt.Sprintf("exit status %d", e.Code
 // shortcuts and grouped Cobra leaves call this same operation.
 func runOperation(ctx context.Context, spec commandSpec, pos, program []string, o *options, in io.Reader, out, stderr io.Writer) error {
 	if o.quiet && !spec.supportsQuiet() {
-		return errors.New("--quiet is supported only for create, clone, sandbox ensure/list, snapshot restore, snapshot or volume create/ls (including versions) and detached exec")
+		return errors.New("--quiet is supported only for create, clone, sandbox ensure/list, snapshot or volume create/ls (including versions) and detached exec")
 	}
 	if o.json && o.quiet {
 		return errors.New("--json and --quiet are incompatible")
@@ -215,14 +214,14 @@ func runOperation(ctx context.Context, spec commandSpec, pos, program []string, 
 		if o.security != (models.SecurityOptions{}) {
 			security = &o.security
 		}
-		if spec.name == "clone" || spec.name == "restore" {
+		if spec.name == "clone" || o.snapshot != "" {
 			req := models.RestoreRequest{Name: o.name, Tags: tags, Ports: o.ports, Timeout: ttl, Resources: resources, Env: o.env, Security: security, SnapshotPolicy: o.snapshotPolicy}
 			var value models.CreateSandboxResponse
-			if spec.name == "restore" {
+			if o.snapshot != "" {
 				if _, err := fmt.Fprintln(stderr, "Warning:", restoreWarning); err != nil {
 					return err
 				}
-				req.Confirm = o.yes
+				req.Confirm = true
 				value, err = c.RestoreSnapshot(ctx, o.snapshot, req)
 			} else {
 				id, resolveErr := c.Resolve(ctx, pos[0])

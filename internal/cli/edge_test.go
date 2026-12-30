@@ -52,7 +52,7 @@ func TestManagementFailuresDoNotPrintSuccess(t *testing.T) {
 		http.Error(w, "temporarily unavailable", http.StatusServiceUnavailable)
 	})
 	for _, args := range []string{
-		"health", "snapshot create demo", "snapshot ls", "snapshot restore snap --yes", "snapshot tree", "snapshot prune --dry-run",
+		"health", "snapshot create demo", "snapshot ls", "create --snapshot snap", "snapshot tree", "snapshot prune --dry-run",
 		"sandbox ensure demo --image node", "sandbox tags demo", "sandbox tags demo --clear",
 		"command list demo", "command wait demo cmd", "command inspect demo cmd",
 		"exec demo -- sh", "logs demo cmd", "file push demo INPUT /guest",

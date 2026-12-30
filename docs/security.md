@@ -48,9 +48,10 @@ Keep the directory and its backups private.
 See [gVisor](gvisor.md) for the optional Docker isolation mechanism and
 [snapshots](snapshots.md) for filesystem retention and restoration rules.
 Automatic capture is opt-in. Any secret written to the root filesystem may
-persist after the sandbox is deleted. Review the source before confirming
-a restore. The copy inherits the source security floor and must satisfy the
-current daemon minimum.
+persist after the sandbox is deleted. Review the source before using
+`create --snapshot` or a snapshot template. Both start a copy without a prompt.
+REST and MCP require `confirm: true`. The copy inherits the source security
+floor and must satisfy the current daemon minimum.
 
 The controls limit what guest processes can reach, change and consume. Trust
 the host, runtime, daemon, local state directory and anyone with management
