@@ -38,6 +38,10 @@ func TestSnapshotPolicyAdmissionAndOwnership(t *testing.T) {
 	require.ErrorIs(t, err, sandbox.ErrUnsupported)
 	s.caps.Snapshots = true
 	require.NoError(t, s.OpenSnapshots(ctx, t.TempDir(), 10<<30))
+	report, err := s.PruneSnapshots(ctx, true)
+	require.NoError(t, err)
+	require.True(t, report.DryRun)
+	require.EqualValues(t, 10<<30, report.BudgetBytes)
 	_, err = s.provision(ctx, opts, provisionRequest{ephemeral: true})
 	require.ErrorIs(t, err, sandbox.ErrInvalidInput)
 	for _, invalid := range []sandbox.SnapshotPolicy{{KeepLast: 1}, {OnStop: true, KeepLast: -1}, {OnStop: true, Expiration: time.Millisecond}} {

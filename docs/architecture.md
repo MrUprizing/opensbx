@@ -116,8 +116,8 @@ the relevant adapter, and OCI image operations in `internal/images`.
 - Each runtime opens `runtimes/<runtime>/sandbox.db` under the data directory.
   An empty database acquires its schema, application ID and version atomically.
   Startup rejects incompatible state without migrating it.
-  Pre-release databases whose network constraint included `allowlist` are
-  incompatible even if no sandbox used it. Use the previous binary to
+  Pre-release databases without automatic snapshot metadata or with a network
+  constraint including `allowlist` are incompatible. Use the previous binary to
   clean up its guests before switching, keep the old state and select a
   fresh `--data-dir`.
 - Ownership records require public and native IDs, runtime, attempt token,
@@ -154,6 +154,13 @@ the relevant adapter, and OCI image operations in `internal/images`.
   unfinished captures, direct-clone staging and unpublished snapshots on startup
   under the execution DB lock. In-flight restores pin their immutable ID until
   provisioning returns. See [filesystem snapshots](snapshots.md).
+- With automatic capture enabled, the stop intent records the trigger and
+  evidence that the sandbox was running before native mutation. Stop completion
+  clears the deadline and queues the generation on its owner in one transaction.
+  The worker starts after recovery and profile validation. Publication checks
+  the owner, generation and attempt, then retires eligible versions in the
+  same transaction. Removing the latest version selects the previous published
+  automatic copy for protection. Filesystem cleanup follows commit.
 - For [volumes](volumes.md), SQLite reserves every attachment inside the
   sandbox create transaction. A partial unique index enforces one writer.
   Adoption preserves the reservation; confirmed rollback or removal releases

@@ -67,7 +67,9 @@ opensbx rm "$SANDBOX_ID"
 ```
 
 Sandboxes default to 1 CPU, 1 GiB memory and a 15-minute timeout. Limits are 4
-CPUs and 8 GiB memory.
+CPUs and 8 GiB memory. To capture files on explicit stop or TTL expiry, add
+`--snapshot-on-stop` at creation. Files can contain secrets. See
+[automatic captures](snapshots.md#automatic-captures) for retention and recovery.
 
 ### Choose an isolation policy
 
@@ -211,7 +213,7 @@ opensbx sandbox stop frontend
 opensbx sandbox ensure frontend --image node:24 --start
 ```
 
-`create`, `clone` and `create --snapshot` accept `--name` and repeated `--tag`.
+`create`, `clone` and `snapshot restore` accept `--name` and repeated `--tag`.
 Omit the name to generate one. A custom name is a single lowercase DNS label
 (1–63 ASCII letters, digits or interior hyphens); `sbx-` is reserved for IDs.
 Names are unique per runtime and remain assigned through stops and restarts.
@@ -230,8 +232,9 @@ existing one. Concurrent compatible requests share one sandbox. Each request
 resolves the local OCI image and compares its root and platform manifest,
 the effective security policy (including PID and storage limits) and runtime
 isolation. A changed image tag, different policy or different mounts produce
-a conflict. Repeat custom security flags and [volume mounts](volumes.md) on
-every call. The environment, ports, CPU, memory, TTL and tags apply only at
+a conflict. Repeat custom security flags, the [snapshot policy](snapshots.md#automatic-captures)
+and [volume mounts](volumes.md) on every call. The environment, ports, CPU,
+memory, TTL and tags apply only at
 creation. Reuse leaves the deadline alone.
 `--start` explicitly starts a stopped sandbox with the usual fresh deadline.
 Paused sandboxes stay paused. Use `sandbox resume` to resume them.
@@ -299,9 +302,9 @@ security: {network: none, read_only: true}
 `profile`, `drop_all_capabilities` and `no_new_privileges`. For
 published ports use the default network and set e.g. `ports: ["3000/tcp"]`.
 The template is data: no shell evaluation, host variable substitution, or
-implicit image download. Use a positional image, `--snapshot NAME` or `--template PATH`.
-For `create`, a template can specify `snapshot` instead of `image`. Only image
-templates work with `run`. See [snapshots and clones](snapshots.md) for the
+implicit image download. Use a positional image or an image template with
+`create` and `run`. For a snapshot use `snapshot restore NAME --yes` or
+`snapshot restore --template PATH --yes`. See [snapshots and clones](snapshots.md) for the
 stopped-source requirement, inherited settings and storage limits.
 Explicit flags override template settings; `-e` merges by key and `-p` replaces
 the complete port list. Omit `--cpus`, `--memory` or `--ttl` to inherit a setting.
@@ -559,7 +562,7 @@ helper response cannot undo a signal that was already delivered.
 New management commands default to readable output. `--json` returns structured
 API-shaped output; foreground exec returns **one** final `{command,stdout,stderr}`
 object even for nonzero guest exits, without raw log chunks. `--quiet/-q` prints
-only IDs for create, clone, sandbox ensure/list, snapshot create/ls, volume and
+only IDs for create, clone, sandbox ensure/list, snapshot create/restore/ls, volume and
 volume version create/ls, and detached exec. `--json` and `--quiet` are
 incompatible; foreground exec cannot be quiet. Diagnostics go to stderr.
 

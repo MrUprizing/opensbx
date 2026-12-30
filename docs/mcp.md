@@ -77,8 +77,8 @@ Run commands separately with `command_run` and `cwd` set to the destination.
 
 Use `sandbox_ensure` with `{"name":"frontend","image":"node:24","tags":{"project":"app"}}`
 to create a persistent sandbox or return a compatible owner. Add `start: true`
-to start a stopped sandbox. Supply the same effective security settings on
-each request; an image, mount or policy mismatch returns `CONFLICT`. Creation options
+to start a stopped sandbox. Repeat the same effective security and snapshot
+policies on each request. An image, mount or policy mismatch returns `CONFLICT`. Creation options
 such as tags and environment apply only to a new sandbox. `sandbox_create`
 always requires a fresh name or generates one. Both tools, `sandbox_clone`
 and `snapshot_restore` return `action` and a `sandbox` object; use `sandbox.id`
@@ -105,10 +105,16 @@ match. `sandbox_get` includes current tags. `sandbox_set_tags` takes `id` and
    `id` and returns a new sandbox. Use the new ID for tests and cleanup.
 4. To keep a reusable filesystem, call `snapshot_create` with `sandbox_id`
    and an optional `name` on a stopped source. Files may contain secrets.
-   `snapshot_list` and `snapshot_get` inspect captures. `snapshot_restore`
-   takes a snapshot `id` or name and creates a new sandbox. Injected environment
+   `snapshot_list` and `snapshot_get` inspect captures. Use `snapshot_tree`
+   to review ancestry. With explicit approval, call `snapshot_restore` with
+   the snapshot `id` or name and `confirm: true` to create a new sandbox. Injected environment
    variables and published ports are not inherited. `snapshot_delete` removes
    the capture; `sandbox_delete` removes a sandbox.
+5. For [automatic captures](snapshots.md#automatic-captures), supply
+   `"snapshot_policy":{"on_stop":true}` when creating a persistent sandbox.
+   After stop or TTL expiry, check `sandbox_get` for `snapshot_status` and
+   `last_snapshot_id`. Preview `snapshot_prune` with `dry_run: true`. Only
+   after approval, apply it with `confirm: true`. Manual captures are excluded.
 
 ## Client contract
 

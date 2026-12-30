@@ -112,6 +112,7 @@ throughput. Run it separately from other native suites; see
 | Prewarming | Private manual slots, override bypass, single-use run and create, Docker resizing, Apple VM sizing, TTL reset, refill, pressure status, crash cleanup, history replay and opt-out |
 | PersistentVolumes | Writer conflicts after expiry and daemon recovery, optional quotas, capacity enforcement or explicit rejection, mixed mounts, persistence after removal and two concurrent read-only readers. Apple Container 1.4.1 checks rejection of unsupported volumes |
 | SnapshotAndClone | Stopped source, immutable filesystem, exclusion of mounted data and attachments, rejected policy downgrade, fresh CLI and MCP restores after daemon restart and source removal, inherited file deletion, binary data and permissions, second generation after parent deletion, exact cache cleanup |
+| AutomaticSnapshots | Policy persistence across daemon shutdown, explicit stop and TTL capture, confirmed independent restore, version retention, manual preservation, tree, prune and cleanup |
 | IsolationPolicy | Constrained CLI creation, inspection, guest network, capabilities and mounts across restart; Docker also checks no-new-privileges, PID and tmpfs limits and daemon minimum after reopening SQLite |
 | NamedSandboxLifecycle | Concurrent ensure, name and policy conflicts, tag filters and replacement, explicit start, deletion and URL reuse with a new owner |
 | Workspace | Reject an existing destination, reuse the released name, copy filtered project files and execute from `/workspace` offline |
@@ -125,8 +126,9 @@ throughput. Run it separately from other native suites; see
 | AbruptExpirationRecovery | SIGKILL the process while a short-TTL sandbox is live, wait past its persisted deadline, restart, then verify the listener remains available while same-process background recovery stops the exact owned resource and clears its deadline |
 | ShutdownAndPersistence | SIGTERM exits within budget and stops the native sandbox, restart using the same DB preserves identity/history/files, API deletion clears state |
 
-`SnapshotAndClone` removes the Node toolchain only in its own writable sandbox
-before capture. This keeps repeated compression and restores small under `-race`.
+`SnapshotAndClone` and `AutomaticSnapshots` remove the Node toolchain from
+their own writable sandboxes before capture. This keeps repeated compression
+and restores small under `-race`.
 Every clone and restore must preserve the deletion. The shared image stays intact
 for the Node application scenarios and the separate performance benchmarks.
 

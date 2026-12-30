@@ -28,6 +28,12 @@ func (a snapshotApp) ListSnapshots(context.Context) ([]sandbox.Snapshot, error) 
 	return []sandbox.Snapshot{a.item}, nil
 }
 
+func (a snapshotApp) Inspect(_ context.Context, id sandbox.SandboxID) (sandbox.Detail, error) {
+	return sandbox.Detail{Summary: sandbox.Summary{ID: id}, SnapshotPolicy: sandbox.SnapshotPolicy{OnStop: true, KeepLast: 2, Expiration: time.Hour},
+		SnapshotStatus: "failed", SnapshotTrigger: "ttl", LastSnapshotID: a.item.ID, SnapshotError: "capture failed",
+		ParentSnapshotID: a.item.ParentSnapshotID}, nil
+}
+
 func (a snapshotApp) SnapshotTree(context.Context) ([]sandbox.SnapshotNode, error) {
 	return []sandbox.SnapshotNode{{Snapshot: a.item, MissingParent: true}}, nil
 }
@@ -54,6 +60,17 @@ func TestSnapshotRetentionContracts(t *testing.T) {
 	require.JSONEq(t, res.Body.String(), call("snapshot_tree", map[string]any{}))
 	require.Contains(t, res.Body.String(), `"parent_snapshot_id":"gone"`)
 	require.Contains(t, res.Body.String(), `"missing_parent":true`)
+	res = r.request("GET", "/sandboxes/source", "")
+	require.Equal(t, 200, res.Code)
+	require.JSONEq(t, res.Body.String(), call("sandbox_get", map[string]string{"id": "source"}))
+	var detail models.SandboxDetail
+	require.NoError(t, json.Unmarshal(res.Body.Bytes(), &detail))
+	require.Equal(t, &models.SnapshotPolicy{OnStop: true, KeepLast: 2, ExpirationSeconds: 3600}, detail.SnapshotPolicy)
+	require.Equal(t, "failed", detail.SnapshotStatus)
+	require.Equal(t, "ttl", detail.SnapshotTrigger)
+	require.Equal(t, "capture failed", detail.SnapshotError)
+	require.Equal(t, "snap-1", detail.LastSnapshotID)
+	require.Equal(t, "gone", detail.ParentSnapshotID)
 	require.Equal(t, 400, r.request("GET", "/snapshots?view=bad", "").Code)
 	require.Equal(t, 400, r.request("POST", "/snapshots/prune?dry_run=true", `{"confirm":true}`).Code)
 	for _, body := range []string{"", `{}`, `{"confirm":false}`, `{"dry_run":true,"confirm":true}`, `{"confirm":false,"confirm":true}`, `{"dry_run":null,"confirm":true}`} {
@@ -120,6 +137,7 @@ func TestSnapshotContracts(t *testing.T) {
 		require.Equal(t, 400, post("sandboxes/source/clone", bad).Code)
 	}
 	require.Empty(t, app.calls)
+	require.Equal(t, 400, post("snapshots/source/restore", `{"confirm":true,"snapshot_policy":{"on_stop":true,"unknown":3}}`).Code)
 	require.Equal(t, 400, post("snapshots/source/restore", `{}`).Code)
 	unconfirmed, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "snapshot_restore", Arguments: map[string]any{"id": "source"}})
 	checkMCPError(t, unconfirmed, err, "BAD_REQUEST")
@@ -234,7 +252,10 @@ func TestSnapshotMetadataAcrossTransports(t *testing.T) {
 
 func TestSnapshotRoutesWithoutSupport(t *testing.T) {
 	r := testRoutes(&mcpDockerStub{})
+	report := r.request("POST", "/snapshots/prune", `{"dry_run":true}`)
+	require.Contains(t, report.Body.String(), sandbox.ErrUnsupported.Error())
 	for _, tc := range []struct{ method, path string }{
+		{"GET", "/snapshots?view=tree"},
 		{"GET", "/snapshots"}, {"GET", "/snapshots/id"}, {"DELETE", "/snapshots/id"},
 		{"POST", "/sandboxes/sb/snapshots"}, {"POST", "/snapshots/id/restore"},
 	} {

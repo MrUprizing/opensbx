@@ -35,6 +35,7 @@ func TestEndToEnd(t *testing.T) {
 		{"Prewarming", h.prewarming},
 		{"PersistentVolumes", h.volumes},
 		{"SnapshotAndClone", h.snapshots},
+		{"AutomaticSnapshots", h.automaticSnapshots},
 		{"IsolationPolicy", h.isolationPolicy},
 		{"NamedSandboxLifecycle", h.namedLifecycle},
 		{"Workspace", h.workspace},
