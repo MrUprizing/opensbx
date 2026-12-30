@@ -111,14 +111,18 @@ func (c *Client) verifyStoredSecurity(ctx context.Context, id string, info conta
 	return c.verifyOwnerSecurity(ctx, row, info)
 }
 
-func (c *Client) verifyOwnerSecurity(ctx context.Context, row *database.Sandbox, info container.InspectResponse) error {
+func (c *Client) verifyOwnerIsolation(row *database.Sandbox, info container.InspectResponse) error {
 	if row.RuntimeKind != "docker" || !matchesOwner(info, row.NativeID, row.AttemptToken) || row.Security == nil {
 		return sandbox.ErrNotFound
 	}
 	if err := c.checkIsolation(row); err != nil {
 		return err
 	}
-	if err := verifyIsolation(info, row.Isolation); err != nil {
+	return verifyIsolation(info, row.Isolation)
+}
+
+func (c *Client) verifyOwnerSecurity(ctx context.Context, row *database.Sandbox, info container.InspectResponse) error {
+	if err := c.verifyOwnerIsolation(row, info); err != nil {
 		return err
 	}
 	resolved, err := c.repo.WithContext(ctx).VolumeMounts(row.ID)

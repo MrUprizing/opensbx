@@ -31,7 +31,7 @@ func insertTags(tx *gorm.DB, id string, tags map[string]string) error {
 }
 
 func replaceTags(tx *gorm.DB, id string, tags map[string]string) error {
-	if err := tx.Delete(&sandboxTag{}, "sandbox_id = ?", id).Error; err != nil {
+	if err := tx.Exec("DELETE FROM sandbox_tags WHERE sandbox_id = ?", id).Error; err != nil {
 		return err
 	}
 	return insertTags(tx, id, tags)

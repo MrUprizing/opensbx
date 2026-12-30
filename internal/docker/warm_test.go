@@ -111,6 +111,8 @@ func TestElasticClaimRequiresVerifiedLiveUpdate(t *testing.T) {
 		{"CPU ignored", func(i *container.InspectResponse) { i.HostConfig.NanoCPUs = 250000000 }},
 		{"memory ignored", func(i *container.InspectResponse) { i.HostConfig.Memory = 256 << 20 }},
 		{"owner changed", func(i *container.InspectResponse) { i.Config.Labels[ownerLabel] = "other" }},
+		{"volume appeared", func(i *container.InspectResponse) { i.Config.Volumes = map[string]struct{}{"/data": {}} }},
+		{"bind appeared", func(i *container.InspectResponse) { i.HostConfig.Binds = []string{"/data:/data"} }},
 		{"warning", nil},
 		{"transport failure", nil},
 		{"shrink", nil},

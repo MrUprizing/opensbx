@@ -77,7 +77,11 @@ func (a *Adapter) DiscardWarm(ctx context.Context, id sandbox.SandboxID) error {
 
 func (action WarmAction) Owner(repo *database.Repository, runtime, id string, now time.Time) (*database.Sandbox, error) {
 	done := warmtrace.Start("owner")
-	row, err := repo.FindByNativeID(id)
+	find := repo.WarmOwner
+	if action.Discard {
+		find = repo.FindByNativeID
+	}
+	row, err := find(id)
 	done()
 	if err != nil {
 		return nil, err

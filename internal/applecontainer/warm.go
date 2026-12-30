@@ -22,15 +22,23 @@ func (c *Client) HandleWarm(ctx context.Context, id string, action runtimeio.War
 	if action.Discard {
 		return c.removeLocked(ctx, id)
 	}
+	if !validID(id) || row.AttemptToken != id {
+		return sandbox.ErrNotFound
+	}
 	done := warmtrace.Start("apple_lookup")
-	info, err := c.lookup(ctx, id)
+	info, err := c.inventoryEntry(ctx, id)
 	done()
 	if err != nil {
 		return err
 	}
+	// Owner excluded persistent attachments. Still verify every native mount
+	// (including the policy's bounded temporary filesystem).
+	if err := verifySecurity(info, *row.Security); err != nil {
+		return err
+	}
 	limits := action.Image.Resources
 	cfg := info.Configuration
-	if row.AttemptToken != id || row.NativeImage == "" || cfg.Image.Reference != row.NativeImage ||
+	if row.NativeImage == "" || cfg.Image.Reference != row.NativeImage ||
 		info.Status.State != "running" || cfg.Resources.CPUs != limits.CPUs ||
 		cfg.Resources.MemoryInBytes != limits.MemoryMB<<20 || len(cfg.PublishedPorts) != 0 ||
 		action.Claim && action.Resources != limits {

@@ -20,6 +20,14 @@ func (r *Repository) WarmNativeID(id string) (string, error) {
 	return native, err
 }
 
+const noAttachments = `NOT EXISTS (SELECT 1 FROM volume_attachments WHERE sandbox_id=sandboxes.id)`
+
+// WarmOwner excludes even dangling attachments before native work. Discard
+// still uses the ordinary owner lookup so rejected reserves can be removed.
+func (r *Repository) WarmOwner(native string) (*Sandbox, error) {
+	return (&Repository{db: r.db.Where("warm=1 AND " + noAttachments)}).FindByNativeID(native)
+}
+
 // The daemon holds the execution DB lock. Save the preference and bounded
 // most-recently-used list together so a restart sees a consistent decision.
 type WarmHistory struct {
@@ -62,7 +70,8 @@ func (r *Repository) ClaimWarm(row Sandbox, ephemeral bool, now, deadline time.T
 		result := tx.Exec(`UPDATE sandboxes SET warm=0, ephemeral=?, expires_at=?, name=?,
 			snapshot_on_stop=?, snapshot_keep_last=?, snapshot_expiration=?
 			WHERE id=? AND native_id=? AND runtime_kind=? AND attempt_token=?
-			AND warm=1 AND ephemeral=1 AND expires_at>? AND image_root=? AND image_manifest=?`,
+			AND warm=1 AND ephemeral=1 AND expires_at>? AND image_root=? AND image_manifest=?
+			AND `+noAttachments,
 			ephemeral, deadline, row.Name, p.OnStop, p.KeepLast, p.Expiration,
 			row.ID, row.NativeID, row.RuntimeKind, row.AttemptToken, now, row.ImageRoot, row.ImageManifest)
 		if result.Error != nil {

@@ -101,5 +101,13 @@ func (c *Client) inspectWarm(ctx context.Context, row *database.Sandbox, limits 
 		(h.Runtime != "runc" && h.Runtime != "io.containerd.runc.v2")) {
 		return info, sandbox.ErrUnsupported
 	}
-	return info, c.verifyOwnerSecurity(ctx, row, info)
+	if err := c.verifyOwnerIsolation(row, info); err != nil {
+		return info, err
+	}
+	// Owner checked the absence of attachments under the lifecycle lock.
+	// Reject unexpected native storage on both sides of a resize.
+	if len(info.Mounts) != 0 || len(info.Config.Volumes) != 0 {
+		return info, sandbox.ErrUnsupported
+	}
+	return info, verifySecurity(info, *row.Security)
 }

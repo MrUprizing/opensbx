@@ -64,6 +64,12 @@ func TestWarmClaimRechecksUnboundIntentAtPublication(t *testing.T) {
 		Isolation: "default", Security: testsupport.CompatiblePolicy(), Ephemeral: true, Warm: true, ExpiresAt: &expires}
 	require.NoError(t, r.CreateOwnership(row))
 	require.NoError(t, r.RequireOwnerIdle(&row))
+	require.NoError(t, r.db.Create(&volumeAttachment{SandboxID: row.ID, VolumeID: "missing"}).Error)
+	got, err := r.WarmOwner(row.NativeID)
+	require.NoError(t, err)
+	require.Nil(t, got)
+	require.ErrorIs(t, r.ClaimWarm(row, false, now, expires), sandbox.ErrNotFound)
+	require.NoError(t, r.db.Delete(&volumeAttachment{SandboxID: row.ID, VolumeID: "missing"}).Error)
 	// A create with a lost native binding can still match either identity.
 	for _, op := range []Operation{
 		{ID: "by-token", Kind: "create", RuntimeKind: "docker", PublicID: "other", Token: row.AttemptToken},
@@ -77,7 +83,7 @@ func TestWarmClaimRechecksUnboundIntentAtPublication(t *testing.T) {
 	stale.AttemptToken = "previous"
 	require.ErrorIs(t, r.ClaimWarm(stale, false, now, expires), sandbox.ErrNotFound)
 	require.NoError(t, r.ClaimWarm(row, false, now, expires))
-	_, err := r.WarmNativeID(row.ID)
+	_, err = r.WarmNativeID(row.ID)
 	require.ErrorIs(t, err, sandbox.ErrNotFound)
 }
 

@@ -184,6 +184,7 @@ func TestHandleWarmRejectsDriftBeforeTransfer(t *testing.T) {
 		{"expired", "", sandbox.ErrNotRunning},
 		{"wrong public ID", "", sandbox.ErrNotFound},
 		{"different policy", "", sandbox.ErrNotRunning},
+		{"unexpected mount", strings.Replace(running, `"Resources":`, `"Mounts":[{"Destination":"/tmp","Type":{"volume":{}}}],"Resources":`, 1), sandbox.ErrUnsupported},
 		{"missing guest", "[]", sandbox.ErrNotFound},
 		{"stopped", listJSON(fixtureID, "stopped", "[]"), sandbox.ErrNotRunning},
 		{"image changed", strings.Replace(running, "node:24", "node:25", 1), sandbox.ErrNotRunning},
