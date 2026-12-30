@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"net/http"
 	"net/url"
 
@@ -359,6 +360,42 @@ func (h *Handler) renewExpiration(c *gin.Context) {
 	}
 
 	c.JSON(http.StatusOK, models.RenewExpirationResponse{Status: "renewed", Timeout: req.Timeout})
+}
+
+// @Summary List the latest 128 confirmed sandbox events and pending work
+// @Tags sandboxes
+// @Produce json
+// @Param id path string true "Sandbox ID"
+// @Success 200 {object} models.SandboxEvents
+// @Failure 404,500 {object} ErrorResponse
+// @Security ApiKeyAuth
+// @Router /sandboxes/{id}/events [get]
+func (h *Handler) getSandboxEvents(c *gin.Context) {
+	history, err := h.app.Events(c.Request.Context(), c.Param("id"))
+	if err != nil {
+		internalError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, history)
+}
+
+func (f *facade) Events(ctx context.Context, id string) (models.SandboxEvents, error) {
+	app, ok := f.app.(sandbox.Diagnostics)
+	if !ok {
+		return models.SandboxEvents{}, sandbox.ErrUnsupported
+	}
+	history, err := app.Events(ctx, sandbox.SandboxID(id))
+	if err != nil {
+		return models.SandboxEvents{}, err
+	}
+	out := models.SandboxEvents{Events: make([]models.SandboxEvent, 0, len(history.Events))}
+	for _, e := range history.Events {
+		out.Events = append(out.Events, models.SandboxEvent{ID: e.ID, Type: e.Type, Reason: e.Reason, OccurredAt: e.OccurredAt, DurationMS: e.DurationMS, SnapshotID: e.SnapshotID})
+	}
+	if p := history.Pending; p != nil {
+		out.Pending = &models.PendingOperation{Kind: p.Kind, CreatedAt: p.CreatedAt, LastAttemptAt: p.LastAttemptAt, LastErrorCode: p.LastErrorCode, RetryCount: p.RetryCount}
+	}
+	return out, nil
 }
 
 // getSandboxNetwork handles GET /v1/sandboxes/:id/network.

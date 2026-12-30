@@ -102,6 +102,13 @@ func appendServerChecks(ctx context.Context, report *doctor.Report, addr, dataDi
 		return
 	}
 	report.Add("protected-access", doctor.Pass, "authenticated capabilities endpoint reachable", "")
+	if summary := capabilities.Recovery; summary != nil {
+		status, fix := doctor.Pass, ""
+		if summary.Retrying > 0 {
+			status, fix = doctor.Warning, "check sandbox events and daemon logs for failed recovery attempts"
+		}
+		report.Add("recovery", status, fmt.Sprintf("pending=%d retrying=%d oldest=%ds", summary.Pending, summary.Retrying, summary.OldestAgeSeconds), fix)
+	}
 	if capabilities.Runtime != "" && capabilities.Runtime != expectedRuntime {
 		report.Add("runtime-match", doctor.Fail, fmt.Sprintf("daemon uses %s; expected %s", capabilities.Runtime, expectedRuntime), "select the daemon's runtime or restart it with --runtime "+expectedRuntime)
 	} else if capabilities.Runtime != "" {

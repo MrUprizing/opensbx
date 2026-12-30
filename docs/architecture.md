@@ -300,12 +300,17 @@ on the next one. Mutations and routing always use live ownership checks.
 
 ## Startup recovery and expiration
 
-Execution schema version 2 stores publication and transition metadata in
+Execution schema version 3 stores publication and transition metadata in
 `sandbox_metadata`, keyed by public ID. This keeps inspection data out of
 ownership lookups. Publication, warm assignment and confirmed lifecycle
 changes update metadata in the same transaction as ownership. Deleting
 ownership removes the metadata. Use a fresh data directory for this version;
 finish cleanup with the previous binary before switching.
+`sandbox_events` uses a clustered (sandbox ID, sequence) primary key. Each
+insert evicts at most one older entry by exact key. Events and lifecycle
+changes commit together; pending intents are separate. Only failed recovery
+attempts increment diagnostics, guarded by the original token, operation ID,
+kind and public ID. Diagnostic writes cannot reset the absolute deadline.
 Execution intents require non-null names and native IDs.
 An empty native ID is valid while a Docker create response is unknown.
 On reopen, the daemon compares table, index and trigger definitions with a

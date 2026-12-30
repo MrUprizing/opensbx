@@ -291,6 +291,7 @@ func TestResourceCommandMatrixUsesExpectedHTTPVerbPathAndPayload(t *testing.T) {
 		{"sandbox renew", http.MethodPost, "/v1/sandboxes/sbx-123/renew-expiration", []string{"sandbox", "renew", "demo", "--ttl", "2m"}, map[string]any{"timeout": float64(120)}},
 		{"sandbox stats", http.MethodGet, "/v1/sandboxes/sbx-123/stats", []string{"sandbox", "stats", "demo"}, nil},
 		{"sandbox network", http.MethodGet, "/v1/sandboxes/sbx-123/network", []string{"sandbox", "network", "demo"}, nil},
+		{"sandbox events", http.MethodGet, "/v1/sandboxes/sbx-123/events", []string{"sandbox", "events", "demo"}, nil},
 		{"command list", http.MethodGet, "/v1/sandboxes/sbx-123/cmd", []string{"command", "list", "demo"}, nil},
 		{"command inspect", http.MethodGet, "/v1/sandboxes/sbx-123/cmd/cmd-9", []string{"command", "inspect", "demo", "cmd-9"}, nil},
 		{"command wait", http.MethodGet, "/v1/sandboxes/sbx-123/cmd/cmd-9?wait=true", []string{"command", "wait", "demo", "cmd-9"}, nil},

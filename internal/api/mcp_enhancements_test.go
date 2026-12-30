@@ -20,6 +20,36 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+type diagnosticsApp struct{ capabilitiesApp }
+
+func (diagnosticsApp) Events(_ context.Context, id sandbox.SandboxID) (sandbox.History, error) {
+	if id != "public" {
+		return sandbox.History{}, sandbox.ErrNotFound
+	}
+	return sandbox.History{Events: []sandbox.Event{{ID: 1, Type: "created", Reason: "image", OccurredAt: time.Now()}},
+		Pending: &sandbox.PendingOperation{Kind: "stop", CreatedAt: time.Now(), RetryCount: 2, LastErrorCode: "timeout"}}, nil
+}
+
+func (diagnosticsApp) RecoverySummary(context.Context) (sandbox.RecoverySummary, error) {
+	return sandbox.RecoverySummary{Pending: 1, Retrying: 1}, nil
+}
+
+func TestEventDiagnosticsTransports(t *testing.T) {
+	app := diagnosticsApp{}
+	r := testRoutes(app)
+	get := func(path string) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest("GET", path, nil))
+		return w
+	}
+	require.Equal(t, 404, get("/v1/sandboxes/other/events").Code)
+	require.Contains(t, get("/v1/capabilities").Body.String(), `"retrying":1`)
+	require.Contains(t, get("/v1/sandboxes/public/events").Body.String(), `"retry_count":2`)
+	session := newMCPTestSession(t, app)
+	result, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "sandbox_events", Arguments: map[string]any{"id": "public"}})
+	require.Contains(t, mcpSuccess(t, result, err), "timeout")
+}
+
 func mcpSuccess(t *testing.T, result *mcp.CallToolResult, err error) string {
 	t.Helper()
 	require.NoError(t, err)

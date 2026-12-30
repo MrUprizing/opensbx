@@ -302,7 +302,7 @@ func TestShutdownSkipsUnresolvedWorkAndDeletesEphemeralGuest(t *testing.T) {
 	row, _ := warmFixture(c.now())
 	require.NoError(t, repo.CreateOwnership(row))
 	const other = "opensbx-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
-	op := database.Operation{ID: "container:" + other, PublicID: other, PublicName: other, NativeID: other, RuntimeKind: "container", Token: other, Kind: "create"}
+	op := database.Operation{CreatedAt: c.now().UnixMilli(), ID: "container:" + other, PublicID: other, PublicName: other, NativeID: other, RuntimeKind: "container", Token: other, Kind: "create"}
 	require.NoError(t, repo.BeginCreate(op))
 	require.NoError(t, repo.CommitCreation(op, appleOwner(other)))
 	c.Shutdown(t.Context())

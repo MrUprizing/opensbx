@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"net/http"
 
 	"opensbx/internal/sandbox"
@@ -24,13 +25,28 @@ type capabilityProvider interface {
 // @Failure      503  {object}  map[string]string
 // @Router       /capabilities [get]
 func (h *Handler) capabilities(c *gin.Context) {
-	provider, ok := h.app.app.(capabilityProvider)
-	if !ok {
+	response, err := h.app.capabilities(c.Request.Context())
+	if err != nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "runtime capabilities unavailable"})
 		return
 	}
-	caps, minimum := provider.DoctorCapabilities()
-	c.JSON(http.StatusOK, capabilityResponse(caps, minimum))
+	c.JSON(http.StatusOK, response)
+}
+
+func (f *facade) capabilities(ctx context.Context) (models.CapabilitiesResponse, error) {
+	provider, ok := f.app.(capabilityProvider)
+	if !ok {
+		return models.CapabilitiesResponse{}, sandbox.ErrUnsupported
+	}
+	response := capabilityResponse(provider.DoctorCapabilities())
+	if diagnostics, ok := f.app.(sandbox.Diagnostics); ok {
+		summary, err := diagnostics.RecoverySummary(ctx)
+		if err != nil {
+			return models.CapabilitiesResponse{}, err
+		}
+		response.Recovery = &models.RecoverySummary{Pending: summary.Pending, Retrying: summary.Retrying, OldestAgeSeconds: summary.OldestAgeSeconds}
+	}
+	return response, nil
 }
 
 func capabilityResponse(caps sandbox.Capabilities, minimum string) models.CapabilitiesResponse {

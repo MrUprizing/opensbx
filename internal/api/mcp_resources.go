@@ -48,7 +48,7 @@ func addMCPContext(server *mcp.Server, d *facade) {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		caps, err := mcpCapabilities(d)
+		caps, err := d.capabilities(ctx)
 		return mcpJSONResource(req.Params.URI, caps, err)
 	})
 

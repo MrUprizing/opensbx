@@ -328,11 +328,14 @@ func (r *Repository) completeOperation(op Operation, ports JSONMap, deadline *ti
 			fields["ports"] = ports
 		}
 		now := time.Now().UTC()
+		var event string
 		if !missing && op.Kind == "stop" && op.StopObserved {
+			event = "stopped"
 			if err := tx.Exec("UPDATE sandbox_metadata SET last_stopped_at = ?, stop_reason = ? WHERE sandbox_id = ?", now, op.StopReason, op.PublicID).Error; err != nil {
 				return err
 			}
 		} else if (op.Kind == "start" || op.Kind == "restart") && deadline != nil {
+			event = op.Kind + "ed"
 			if err := tx.Exec("UPDATE sandbox_metadata SET last_started_at = ? WHERE sandbox_id = ?", now, op.PublicID).Error; err != nil {
 				return err
 			}
@@ -351,6 +354,16 @@ func (r *Repository) completeOperation(op Operation, ports JSONMap, deadline *ti
 		}
 		if result.RowsAffected != 1 {
 			return fmt.Errorf("operation %s ownership changed", op.ID)
+		}
+		if event != "" {
+			reason := op.StopReason
+			if reason == "" {
+				reason = "manual"
+			}
+			duration := max(0, now.UnixMilli()-op.CreatedAt)
+			if err := appendEvent(tx, op.PublicID, event, reason, now, &duration, ""); err != nil {
+				return err
+			}
 		}
 		return repo.clearOperation(op, true)
 	})
@@ -407,7 +420,10 @@ func (r *Repository) SetDeadline(id, runtime string, deadline *time.Time) error 
 		if op != nil {
 			return fmt.Errorf("sandbox %s has pending %s; run startup recovery", row.ID, op.Kind)
 		}
-		return tx.Model(&Sandbox{}).Where("id = ?", row.ID).Update("expires_at", deadline).Error
+		if err := tx.Model(&Sandbox{}).Where("id = ?", row.ID).Update("expires_at", deadline).Error; err != nil || deadline == nil {
+			return err
+		}
+		return appendEvent(tx, row.ID, "renewed", "manual", time.Now(), nil, "")
 	})
 }
 

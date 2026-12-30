@@ -98,6 +98,8 @@ func TestCreationRetryAfterFailedBindingAndInsertion(t *testing.T) {
 	require.ErrorContains(t, r.CommitCreation(op, row), "insert failed")
 	pending, err := r.Pending("docker", "native")
 	require.NoError(t, err)
+	require.Positive(t, pending.CreatedAt)
+	op.CreatedAt = pending.CreatedAt
 	require.Equal(t, &op, pending)
 	require.NoError(t, r.db.Exec("DROP TRIGGER fail_insert").Error)
 	require.NoError(t, r.CommitCreation(op, row))
@@ -117,6 +119,8 @@ func TestPendingCreateCannotDeleteReusedNativeID(t *testing.T) {
 	require.ErrorContains(t, err, "ownership changed")
 	stored, err := r.FindOperation(op.ID)
 	require.NoError(t, err)
+	require.Positive(t, stored.CreatedAt)
+	op.CreatedAt = stored.CreatedAt
 	require.Equal(t, &op, stored)
 }
 

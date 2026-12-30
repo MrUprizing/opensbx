@@ -475,6 +475,16 @@ lineage. Workspace metadata includes the guest destination, normalized tar
 size in bytes, its SHA-256 digest and the optional client-reported commit.
 The digest identifies the uploaded archive, not the live guest filesystem.
 Host paths, source URLs and archive contents are excluded from this record.
+
+`opensbx sandbox events TARGET [--json]` shows the most recent 128 confirmed
+creations, starts, restarts, stops, renewals and snapshot publications, in
+commit order. A pending operation appears separately with its creation time,
+failed recovery count, last failed attempt time and sanitized error category.
+Durations for lifecycle operations include time spent awaiting recovery.
+Removal clears history. This also works through `GET /v1/sandboxes/{id}/events`
+and the `sandbox_events` MCP tool. `opensbx doctor` reports the number of
+pending and retrying operations and the age of the oldest intent via the
+authenticated capabilities response. A pending operation may still be in flight.
 Memory requires explicit units: `MiB/GiB/KiB` are binary,
 `MB/GB/KB` decimal, `B` bytes. The result must be an exact whole MiB within 0–8192
 (for example, `1GiB` = 1024 MiB; `512MB` is not an exact whole MiB and is rejected).

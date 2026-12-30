@@ -127,6 +127,7 @@ func addMCPSandboxTools(server *mcp.Server, d *facade) {
 		})
 
 	addMCPTool(server, "sandbox_get", "Get sandbox details and tags", mcpRead, withSandboxID(d.Inspect))
+	addMCPTool(server, "sandbox_events", "Get recent confirmed events and pending lifecycle work", mcpRead, withSandboxID(d.Events))
 	addMCPTool(server, "sandbox_stats", "Get sandbox resource stats", mcpRead, withSandboxID(d.Stats))
 	addMCPTool(server, "sandbox_network_get", "Get sandbox proxy routing network", mcpRead, withSandboxID(d.GetNetwork))
 	addMCPTool(server, "sandbox_start", "Start a sandbox", mcpChange, withSandboxID(d.Start))

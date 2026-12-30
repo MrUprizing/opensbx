@@ -59,8 +59,8 @@ func addMCPTools(server *mcp.Server, d *facade) {
 			return mcpStatus{"healthy"}, d.Ping(ctx)
 		})
 	addMCPTool(server, "system_capabilities", "Get runtime, isolation, security controls and feature availability", mcpRead,
-		func(_ context.Context, _ noArgs) (models.CapabilitiesResponse, error) {
-			return mcpCapabilities(d)
+		func(ctx context.Context, _ noArgs) (models.CapabilitiesResponse, error) {
+			return d.capabilities(ctx)
 		})
 
 	addMCPSandboxTools(server, d)
@@ -71,12 +71,4 @@ func addMCPTools(server *mcp.Server, d *facade) {
 	addMCPImageTools(server, d)
 	addMCPSnapshotTools(server, d)
 	addMCPVolumeTools(server, d)
-}
-
-func mcpCapabilities(d *facade) (models.CapabilitiesResponse, error) {
-	provider, ok := d.app.(capabilityProvider)
-	if !ok {
-		return models.CapabilitiesResponse{}, sandbox.ErrUnsupported
-	}
-	return capabilityResponse(provider.DoctorCapabilities()), nil
 }

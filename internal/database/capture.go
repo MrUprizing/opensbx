@@ -67,6 +67,6 @@ func (r *Repository) PublishCapture(owner Sandbox, row Snapshot) error {
 		if err := finishCapture(tx, owner, map[string]any{"snapshot_status": "ready", "snapshot_error": "", "snapshot_retry_at": nil, "last_snapshot_id": row.ID}); err != nil {
 			return err
 		}
-		return (&Repository{db: tx}).PublishSnapshot(row)
+		return publishSnapshot(tx, row)
 	})
 }

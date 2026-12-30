@@ -3,6 +3,7 @@ package runtimeio
 import (
 	"context"
 	"errors"
+	"log"
 	"sync"
 	"time"
 
@@ -40,9 +41,22 @@ func (q *RecoveryQueue) ScheduleOperation(op database.Operation, lifecycle *Life
 			return errors.New("recovery attempt identity changed")
 		}
 		err = reconcile(ctx, *current)
+		if err != nil {
+			recordRetry(ctx, repo, *current, err)
+		}
 		if err == nil && (current.Kind == "create" || current.Kind == "delete") {
 			attempts.Delete(current.NativeID)
 		}
 		return err
 	})
+}
+
+// A timed-out native attempt can still leave diagnostics. Never replace its
+// original error or hold the lifecycle lock for another native retry.
+func recordRetry(ctx context.Context, repo *database.Repository, op database.Operation, cause error) {
+	write, cancel := context.WithTimeout(context.WithoutCancel(ctx), 100*time.Millisecond)
+	defer cancel()
+	if err := repo.WithContext(write).RecordRetry(op, cause); err != nil {
+		log.Printf("record recovery diagnostics: %v", err)
+	}
 }

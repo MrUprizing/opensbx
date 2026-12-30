@@ -75,6 +75,10 @@ type Sandbox struct {
 // Operation is a write-ahead intent, not evidence that a native call completed.
 // NativeName and Token identify even a create whose response was lost.
 type Operation struct {
+	CreatedAt       int64  `gorm:"autoCreateTime:milli;not null"`
+	RetryCount      int    `gorm:"not null"`
+	LastAttemptAt   int64  `gorm:"not null"`
+	LastErrorCode   string `gorm:"not null"`
 	StopReason      string
 	SnapshotTrigger string
 	StopObserved    bool

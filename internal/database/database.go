@@ -57,7 +57,7 @@ func connect(path string) (*gorm.DB, *sql.DB, error) {
 
 // Only an empty database may acquire the current schema. Publish the marker
 // atomically with all tables, indexes and triggers.
-const schemaVersion = 2
+const schemaVersion = 3
 const applicationID = 0x4f534258 // OSBX
 
 func initialize(tx *gorm.DB) error {
@@ -102,7 +102,17 @@ func createSchema(tx *gorm.DB) error {
 	if err := tx.Migrator().CreateTable(&Sandbox{}, &sandboxTag{}, &Command{}, &Operation{}, &Snapshot{}, &WarmHistory{}, &Volume{}, &volumeAttachment{}); err != nil {
 		return err
 	}
-	return tx.Exec(fmt.Sprintf(`CREATE TABLE sandbox_metadata (
+	return tx.Exec(fmt.Sprintf(`CREATE TABLE sandbox_events (
+				sandbox_id TEXT NOT NULL, id INTEGER NOT NULL, event_type TEXT NOT NULL,
+				occurred_at INTEGER NOT NULL, reason TEXT NOT NULL,
+				duration_ms INTEGER CHECK(duration_ms >= 0), snapshot_id TEXT,
+				PRIMARY KEY (sandbox_id, id)
+			) WITHOUT ROWID;
+			CREATE TRIGGER trim_sandbox_events AFTER INSERT ON sandbox_events WHEN NEW.id > 128
+				BEGIN DELETE FROM sandbox_events WHERE sandbox_id = NEW.sandbox_id AND id = NEW.id - 128; END;
+			CREATE TRIGGER delete_sandbox_events AFTER DELETE ON sandboxes
+				BEGIN DELETE FROM sandbox_events WHERE sandbox_id = OLD.id; END;
+			CREATE TABLE sandbox_metadata (
 				sandbox_id TEXT PRIMARY KEY,
 				created_at DATETIME NOT NULL, last_started_at DATETIME NOT NULL, last_stopped_at DATETIME,
 				stop_reason TEXT NOT NULL DEFAULT '',

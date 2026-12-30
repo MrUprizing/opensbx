@@ -52,8 +52,12 @@ func (r *Repository) ReserveSnapshot(row *Snapshot) error {
 }
 
 func (r *Repository) PublishSnapshot(row Snapshot) error {
+	return r.db.Transaction(func(tx *gorm.DB) error { return publishSnapshot(tx, row) })
+}
+
+func publishSnapshot(tx *gorm.DB, row Snapshot) error {
 	row.Ready = true
-	result := r.db.Model(&Snapshot{}).Where("id = ? AND ready = ?", row.ID, false).
+	result := tx.Model(&Snapshot{}).Where("id = ? AND ready = ?", row.ID, false).
 		Select("Ready", "Digest", "Size", "Resources").Updates(&row)
 	if result.Error != nil {
 		return result.Error
@@ -61,7 +65,9 @@ func (r *Repository) PublishSnapshot(row Snapshot) error {
 	if result.RowsAffected != 1 {
 		return sandbox.ErrSnapshotConflict
 	}
-	return nil
+	now := time.Now()
+	duration := max(0, now.Sub(row.CreatedAt).Milliseconds())
+	return appendEvent(tx, row.SandboxID, "snapshot", row.Trigger, now, &duration, row.ID)
 }
 
 func (r *Repository) FindSnapshot(ref string) (Snapshot, error) {

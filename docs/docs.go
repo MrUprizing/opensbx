@@ -1175,6 +1175,51 @@ const docTemplate = `{
                 }
             }
         },
+        "/sandboxes/{id}/events": {
+            "get": {
+                "security": [
+                    {
+                        "ApiKeyAuth": []
+                    }
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "sandboxes"
+                ],
+                "summary": "List the latest 128 confirmed sandbox events and pending work",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Sandbox ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/models.SandboxEvents"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.ErrorResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.ErrorResponse"
+                        }
+                    }
+                }
+            }
+        },
         "/sandboxes/{id}/files": {
             "get": {
                 "security": [
@@ -3022,6 +3067,9 @@ const docTemplate = `{
                 "profile": {
                     "type": "string"
                 },
+                "recovery": {
+                    "$ref": "#/definitions/models.RecoverySummary"
+                },
                 "runtime": {
                     "type": "string"
                 },
@@ -3582,6 +3630,26 @@ const docTemplate = `{
                 }
             }
         },
+        "models.PendingOperation": {
+            "type": "object",
+            "properties": {
+                "created_at": {
+                    "type": "string"
+                },
+                "kind": {
+                    "type": "string"
+                },
+                "last_attempt_at": {
+                    "type": "string"
+                },
+                "last_error_code": {
+                    "type": "string"
+                },
+                "retry_count": {
+                    "type": "integer"
+                }
+            }
+        },
         "models.PruneItem": {
             "type": "object",
             "properties": {
@@ -3645,6 +3713,20 @@ const docTemplate = `{
                 },
                 "dry_run": {
                     "type": "boolean"
+                }
+            }
+        },
+        "models.RecoverySummary": {
+            "type": "object",
+            "properties": {
+                "oldest_age_seconds": {
+                    "type": "integer"
+                },
+                "pending": {
+                    "type": "integer"
+                },
+                "retrying": {
+                    "type": "integer"
                 }
             }
         },
@@ -3924,6 +4006,43 @@ const docTemplate = `{
                 },
                 "workspace": {
                     "$ref": "#/definitions/models.WorkspaceMetadata"
+                }
+            }
+        },
+        "models.SandboxEvent": {
+            "type": "object",
+            "properties": {
+                "duration_ms": {
+                    "type": "integer"
+                },
+                "id": {
+                    "type": "integer"
+                },
+                "occurred_at": {
+                    "type": "string"
+                },
+                "reason": {
+                    "type": "string"
+                },
+                "snapshot_id": {
+                    "type": "string"
+                },
+                "type": {
+                    "type": "string"
+                }
+            }
+        },
+        "models.SandboxEvents": {
+            "type": "object",
+            "properties": {
+                "events": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/models.SandboxEvent"
+                    }
+                },
+                "pending": {
+                    "$ref": "#/definitions/models.PendingOperation"
                 }
             }
         },

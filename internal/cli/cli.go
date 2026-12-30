@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/mattn/go-isatty"
@@ -65,6 +66,7 @@ var commands = []commandSpec{
 	{"volume version", "rm", "", "VOLUME VERSION", "Remove a version by exact name or ID.", 2, 2},
 	{"sandbox", "list", "ls", "", "List owned sandboxes.", 0, 0},
 	{"sandbox", "inspect", "inspect", "TARGET", "Inspect by exact name, full ID or unique ID prefix.", 1, 1},
+	{"sandbox", "events", "", "TARGET", "Show the latest 128 lifecycle events and pending recovery work.", 1, 1},
 	{"sandbox", "tags", "", "TARGET [--set KEY=VALUE ... | --clear]", "View, replace or clear all tags on a sandbox.", 1, 1},
 	{"command", "exec", "exec", "TARGET [options] -- PROGRAM ARGS...", "Run in the foreground, or return immediately with --detach.", 1, 1},
 	{"command", "logs", "logs", "TARGET COMMAND_ID [--follow]", "Read retained command logs; snapshot by default.", 2, 2},
@@ -308,6 +310,27 @@ func runOperation(ctx context.Context, spec commandSpec, pos, program []string, 
 		return output(out, result, o.json)
 	}
 	base := client.Path("sandboxes", id)
+	if spec.group == "sandbox" && spec.name == "events" {
+		var history models.SandboxEvents
+		if err := c.Request(ctx, http.MethodGet, base+"/events", nil, &history); err != nil {
+			return err
+		}
+		if o.json {
+			return output(out, history, true)
+		}
+		rows := make([][]string, 0, len(history.Events))
+		for _, e := range history.Events {
+			duration := "-"
+			if e.DurationMS != nil {
+				duration = fmt.Sprintf("%dms", *e.DurationMS)
+			}
+			rows = append(rows, []string{e.OccurredAt.Format(time.RFC3339), e.Type, e.Reason, duration, e.SnapshotID})
+		}
+		if p := history.Pending; p != nil {
+			rows = append(rows, []string{p.CreatedAt.Format(time.RFC3339), "pending: " + p.Kind, fmt.Sprintf("%d retries %s", p.RetryCount, p.LastErrorCode), "-", ""})
+		}
+		return terminaltext.Table(out, []string{"TIME", "EVENT", "REASON", "DURATION", "SNAPSHOT"}, rows)
+	}
 	if o.interactive || o.tty {
 		req := models.ExecCommandRequest{Command: program[0], Args: program[1:], Cwd: o.cwd, Env: env}
 		return terminal(ctx, c, id, nil, req, o, in, out, stderr)

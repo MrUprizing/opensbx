@@ -28,6 +28,8 @@ definitions:
         $ref: '#/definitions/models.CapabilityPlatform'
       profile:
         type: string
+      recovery:
+        $ref: '#/definitions/models.RecoverySummary'
       runtime:
         type: string
       security:
@@ -411,6 +413,19 @@ definitions:
     - destination
     - volume
     type: object
+  models.PendingOperation:
+    properties:
+      created_at:
+        type: string
+      kind:
+        type: string
+      last_attempt_at:
+        type: string
+      last_error_code:
+        type: string
+      retry_count:
+        type: integer
+    type: object
   models.PruneItem:
     properties:
       id:
@@ -453,6 +468,15 @@ definitions:
         type: boolean
       dry_run:
         type: boolean
+    type: object
+  models.RecoverySummary:
+    properties:
+      oldest_age_seconds:
+        type: integer
+      pending:
+        type: integer
+      retrying:
+        type: integer
     type: object
   models.RemoveWarmRequest:
     properties:
@@ -643,6 +667,30 @@ definitions:
         type: string
       workspace:
         $ref: '#/definitions/models.WorkspaceMetadata'
+    type: object
+  models.SandboxEvent:
+    properties:
+      duration_ms:
+        type: integer
+      id:
+        type: integer
+      occurred_at:
+        type: string
+      reason:
+        type: string
+      snapshot_id:
+        type: string
+      type:
+        type: string
+    type: object
+  models.SandboxEvents:
+    properties:
+      events:
+        items:
+          $ref: '#/definitions/models.SandboxEvent'
+        type: array
+      pending:
+        $ref: '#/definitions/models.PendingOperation'
     type: object
   models.SandboxIdentity:
     properties:
@@ -1552,6 +1600,34 @@ paths:
       summary: Get command logs
       tags:
       - commands
+  /sandboxes/{id}/events:
+    get:
+      parameters:
+      - description: Sandbox ID
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/models.SandboxEvents'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/internal_api.ErrorResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/internal_api.ErrorResponse'
+      security:
+      - ApiKeyAuth: []
+      summary: List the latest 128 confirmed sandbox events and pending work
+      tags:
+      - sandboxes
   /sandboxes/{id}/files:
     delete:
       description: Remove a file or directory (recursive) inside the sandbox.

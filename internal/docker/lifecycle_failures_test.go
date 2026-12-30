@@ -246,7 +246,7 @@ func TestCreateRequiresDurableReservation(t *testing.T) {
 
 func TestNameReservationDistinguishesExistingAndInFlightOwners(t *testing.T) {
 	c, f := newOwnedFixture(t)
-	op := database.Operation{ID: "docker:pending", RuntimeKind: "docker", PublicID: "other", Kind: "create", PublicName: "new", NativeName: "opensbx-pending", Token: "pending"}
+	op := database.Operation{CreatedAt: time.Now().UnixMilli(), ID: "docker:pending", RuntimeKind: "docker", PublicID: "other", Kind: "create", PublicName: "new", NativeName: "opensbx-pending", Token: "pending"}
 	require.NoError(t, c.repo.BeginCreate(op))
 	for _, name := range []string{"demo", "new"} {
 		req := fixtureCreateRequest(t, "alpine")

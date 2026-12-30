@@ -81,6 +81,7 @@ func (s StartupRecovery) Run(ctx context.Context, lifecycle *Lifecycle, repo *da
 			if !deferred(err) {
 				return err
 			}
+			recordRetry(ctx, repo, op, err)
 			log.Printf("%s startup intent %s deferred to background recovery: %v", s.Runtime, op.ID, err)
 		}
 	}
