@@ -52,7 +52,7 @@ func TestWorkspaceFlagsRequireExactlyOneImageSource(t *testing.T) {
 		"create image --copy . --destination /", "create image --git url --destination /src/../app",
 		"sandbox create image --copy . --dry-run --destination relative",
 		"create --template missing.yml --copy .", "create --template missing.yml --git url",
-		"create --snapshot base --copy .", "sandbox create --snapshot base --tarball url --sha256 abc",
+		"snapshot restore base --yes --copy .", "snapshot restore base --yes --tarball url --sha256 abc",
 		"snapshot create demo --copy .", "run image --git url -- true", "sandbox ensure name --image image --copy .",
 	} {
 		var out bytes.Buffer

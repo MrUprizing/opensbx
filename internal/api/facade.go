@@ -155,7 +155,14 @@ func creationOptions(req models.CreateSandboxRequest) (sandbox.CreateOptions, er
 	for _, m := range req.Mounts {
 		mounts = append(mounts, sandbox.Mount{Volume: m.Volume, Version: m.Version, Destination: m.Destination, ReadOnly: m.ReadOnly})
 	}
-	return sandbox.CreateOptions{Mounts: mounts, Name: req.Name, Tags: req.Tags, Security: security, Image: req.Image, Ports: ports, Timeout: timeout, Resources: resources, Env: req.Env}, nil
+	var policy sandbox.SnapshotPolicy
+	if p := req.SnapshotPolicy; p != nil {
+		if !p.OnStop || p.KeepLast < 0 || p.ExpirationSeconds < 0 || p.ExpirationSeconds > math.MaxInt64/int64(time.Second) {
+			return sandbox.CreateOptions{}, fmt.Errorf("%w: invalid snapshot policy", sandbox.ErrInvalidInput)
+		}
+		policy = sandbox.SnapshotPolicy{OnStop: true, KeepLast: p.KeepLast, Expiration: time.Duration(p.ExpirationSeconds) * time.Second}
+	}
+	return sandbox.CreateOptions{SnapshotPolicy: policy, Mounts: mounts, Name: req.Name, Tags: req.Tags, Security: security, Image: req.Image, Ports: ports, Timeout: timeout, Resources: resources, Env: req.Env}, nil
 }
 
 func securityOptions(v *models.SecurityOptions) sandbox.SecurityOptions {
@@ -199,6 +206,12 @@ func (f *facade) list(ctx context.Context, display bool, filters map[string]stri
 func (f *facade) Inspect(ctx context.Context, id string) (models.SandboxDetail, error) {
 	x, err := f.app.Inspect(ctx, sandbox.SandboxID(id))
 	detail := models.SandboxDetail{ID: string(x.ID), Name: x.Name, Image: string(x.Image), Status: x.Status, Running: x.Running, Ports: sandbox.PortStrings(x.Ports), Resources: models.ResourceLimits{Memory: x.Resources.MemoryMB, CPUs: x.Resources.CPUs}, StartedAt: x.StartedAt, FinishedAt: x.FinishedAt, ExpiresAt: x.ExpiresAt, URL: x.URL, Tags: tagsDTO(x.Tags)}
+	detail.ParentSnapshotID, detail.ClonedFrom = string(x.ParentSnapshotID), string(x.ClonedFrom)
+	if p := x.SnapshotPolicy; p.OnStop {
+		detail.SnapshotPolicy = &models.SnapshotPolicy{OnStop: true, KeepLast: p.KeepLast, ExpirationSeconds: int64(p.Expiration / time.Second)}
+		detail.SnapshotStatus, detail.SnapshotTrigger = x.SnapshotStatus, x.SnapshotTrigger
+		detail.LastSnapshotID, detail.SnapshotError = string(x.LastSnapshotID), x.SnapshotError
+	}
 	if x.Security != nil {
 		policy := securityDTO(*x.Security, &detail.Resources)
 		detail.Security = &policy

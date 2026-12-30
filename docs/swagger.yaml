@@ -169,6 +169,8 @@ definitions:
         description: 'Defaults: 1 GiB RAM, 1 vCPU and profile-specific limits.'
       security:
         $ref: '#/definitions/models.SecurityOptions'
+      snapshot_policy:
+        $ref: '#/definitions/models.SnapshotPolicy'
       tags:
         additionalProperties:
           type: string
@@ -272,6 +274,8 @@ definitions:
         description: 'Defaults: 1 GiB RAM, 1 vCPU and profile-specific limits.'
       security:
         $ref: '#/definitions/models.SecurityOptions'
+      snapshot_policy:
+        $ref: '#/definitions/models.SnapshotPolicy'
       start:
         description: Start a matching stopped sandbox.
         type: boolean
@@ -407,6 +411,49 @@ definitions:
     - destination
     - volume
     type: object
+  models.PruneItem:
+    properties:
+      id:
+        type: string
+      reason:
+        type: string
+      sandbox_id:
+        type: string
+      size:
+        type: integer
+    type: object
+  models.PruneReport:
+    properties:
+      budget_bytes:
+        type: integer
+      candidates:
+        items:
+          $ref: '#/definitions/models.PruneItem'
+        type: array
+      deferred:
+        items:
+          type: string
+        type: array
+      dry_run:
+        type: boolean
+      over_budget_bytes:
+        type: integer
+      protected:
+        items:
+          $ref: '#/definitions/models.PruneItem'
+        type: array
+      reclaimable_bytes:
+        type: integer
+      used_bytes:
+        type: integer
+    type: object
+  models.PruneRequest:
+    properties:
+      confirm:
+        type: boolean
+      dry_run:
+        type: boolean
+    type: object
   models.RemoveWarmRequest:
     properties:
       all:
@@ -462,6 +509,9 @@ definitions:
     type: object
   models.RestoreRequest:
     properties:
+      confirm:
+        description: Required for snapshot restore; omit for direct clones.
+        type: boolean
       env:
         items:
           type: string
@@ -477,6 +527,8 @@ definitions:
         $ref: '#/definitions/models.ResourceLimits'
       security:
         $ref: '#/definitions/models.SecurityOptions'
+      snapshot_policy:
+        $ref: '#/definitions/models.SnapshotPolicy'
       tags:
         additionalProperties:
           type: string
@@ -507,6 +559,8 @@ definitions:
     type: object
   models.SandboxDetail:
     properties:
+      cloned_from:
+        type: string
       expires_at:
         type: string
       finished_at:
@@ -515,11 +569,15 @@ definitions:
         type: string
       image:
         type: string
+      last_snapshot_id:
+        type: string
       mounts:
         items:
           $ref: '#/definitions/models.Mount'
         type: array
       name:
+        type: string
+      parent_snapshot_id:
         type: string
       ports:
         items:
@@ -531,6 +589,21 @@ definitions:
         type: boolean
       security:
         $ref: '#/definitions/models.SecurityPolicy'
+      snapshot_error:
+        type: string
+      snapshot_policy:
+        $ref: '#/definitions/models.SnapshotPolicy'
+      snapshot_status:
+        enum:
+        - pending
+        - failed
+        - ready
+        type: string
+      snapshot_trigger:
+        enum:
+        - stop
+        - ttl
+        type: string
       started_at:
         type: string
       status:
@@ -596,6 +669,8 @@ definitions:
         description: 'Defaults: 1 GiB RAM, 1 vCPU and profile-specific limits.'
       security:
         $ref: '#/definitions/models.SecurityOptions'
+      snapshot_policy:
+        $ref: '#/definitions/models.SnapshotPolicy'
       timeout:
         description: seconds until auto-stop, 0 = default (900s)
         example: 900
@@ -690,13 +765,21 @@ definitions:
     type: object
   models.Snapshot:
     properties:
+      cloned_from:
+        type: string
       created_at:
         type: string
       digest:
         type: string
+      expires_at:
+        type: string
       id:
         type: string
+      keep_last:
+        type: integer
       name:
+        type: string
+      parent_snapshot_id:
         type: string
       platform:
         type: string
@@ -710,6 +793,27 @@ definitions:
         $ref: '#/definitions/models.SecurityPolicy'
       size:
         type: integer
+      source_generation:
+        type: integer
+      trigger:
+        enum:
+        - manual
+        - stop
+        - ttl
+        type: string
+    type: object
+  models.SnapshotPolicy:
+    properties:
+      expiration_seconds:
+        example: 604800
+        minimum: 1
+        type: integer
+      keep_last:
+        example: 3
+        minimum: 1
+        type: integer
+      on_stop:
+        type: boolean
     type: object
   models.Volume:
     properties:
@@ -2075,7 +2179,7 @@ paths:
       - application/json
       description: Requires name and image. Creates a missing sandbox, reuses a match
         or starts a stopped match when start is true. Existing tags are preserved.
-        Image or isolation mismatches return 409.
+        Image, isolation, mount or snapshot policy mismatches return 409.
       parameters:
       - description: Named sandbox configuration
         in: body
@@ -2213,6 +2317,15 @@ paths:
       - sandboxes
   /snapshots:
     get:
+      description: With view=tree, returns an object whose nodes array contains {snapshot,
+        depth, missing_parent} in parent-first order.
+      parameters:
+      - description: Return the snapshot tree
+        enum:
+        - tree
+        in: query
+        name: view
+        type: string
       produces:
       - application/json
       responses:
@@ -2222,6 +2335,10 @@ paths:
             items:
               $ref: '#/definitions/models.Snapshot'
             type: array
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/internal_api.ErrorResponse'
       security:
       - ApiKeyAuth: []
       summary: List published snapshots
@@ -2284,9 +2401,10 @@ paths:
         name: id
         required: true
         type: string
-      - description: Overrides
+      - description: Set confirm=true. Restored files may contain secrets.
         in: body
         name: body
+        required: true
         schema:
           $ref: '#/definitions/models.RestoreRequest'
       produces:
@@ -2315,6 +2433,37 @@ paths:
       security:
       - ApiKeyAuth: []
       summary: Create a sandbox from a snapshot
+      tags:
+      - snapshots
+  /snapshots/prune:
+    post:
+      consumes:
+      - application/json
+      parameters:
+      - description: Set dry_run or confirm, exclusively
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/models.PruneRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/models.PruneReport'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/internal_api.ErrorResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/internal_api.ErrorResponse'
+      security:
+      - ApiKeyAuth: []
+      summary: Preview or apply automatic snapshot retention
       tags:
       - snapshots
   /volumes:

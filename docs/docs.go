@@ -468,7 +468,7 @@ const docTemplate = `{
                         "ApiKeyAuth": []
                     }
                 ],
-                "description": "Requires name and image. Creates a missing sandbox, reuses a match or starts a stopped match when start is true. Existing tags are preserved. Image or isolation mismatches return 409.",
+                "description": "Requires name and image. Creates a missing sandbox, reuses a match or starts a stopped match when start is true. Existing tags are preserved. Image, isolation, mount or snapshot policy mismatches return 409.",
                 "consumes": [
                     "application/json"
                 ],
@@ -2204,6 +2204,7 @@ const docTemplate = `{
                         "ApiKeyAuth": []
                     }
                 ],
+                "description": "With view=tree, returns an object whose nodes array contains {snapshot, depth, missing_parent} in parent-first order.",
                 "produces": [
                     "application/json"
                 ],
@@ -2211,6 +2212,17 @@ const docTemplate = `{
                     "snapshots"
                 ],
                 "summary": "List published snapshots",
+                "parameters": [
+                    {
+                        "enum": [
+                            "tree"
+                        ],
+                        "type": "string",
+                        "description": "Return the snapshot tree",
+                        "name": "view",
+                        "in": "query"
+                    }
+                ],
                 "responses": {
                     "200": {
                         "description": "OK",
@@ -2219,6 +2231,62 @@ const docTemplate = `{
                             "items": {
                                 "$ref": "#/definitions/models.Snapshot"
                             }
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.ErrorResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/snapshots/prune": {
+            "post": {
+                "security": [
+                    {
+                        "ApiKeyAuth": []
+                    }
+                ],
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "snapshots"
+                ],
+                "summary": "Preview or apply automatic snapshot retention",
+                "parameters": [
+                    {
+                        "description": "Set dry_run or confirm, exclusively",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/models.PruneRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/models.PruneReport"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.ErrorResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.ErrorResponse"
                         }
                     }
                 }
@@ -2326,9 +2394,10 @@ const docTemplate = `{
                         "required": true
                     },
                     {
-                        "description": "Overrides",
+                        "description": "Set confirm=true. Restored files may contain secrets.",
                         "name": "body",
                         "in": "body",
+                        "required": true,
                         "schema": {
                             "$ref": "#/definitions/models.RestoreRequest"
                         }
@@ -3163,6 +3232,9 @@ const docTemplate = `{
                 "security": {
                     "$ref": "#/definitions/models.SecurityOptions"
                 },
+                "snapshot_policy": {
+                    "$ref": "#/definitions/models.SnapshotPolicy"
+                },
                 "tags": {
                     "description": "Up to 32 key/value pairs.",
                     "type": "object",
@@ -3314,6 +3386,9 @@ const docTemplate = `{
                 },
                 "security": {
                     "$ref": "#/definitions/models.SecurityOptions"
+                },
+                "snapshot_policy": {
+                    "$ref": "#/definitions/models.SnapshotPolicy"
                 },
                 "start": {
                     "description": "Start a matching stopped sandbox.",
@@ -3507,6 +3582,72 @@ const docTemplate = `{
                 }
             }
         },
+        "models.PruneItem": {
+            "type": "object",
+            "properties": {
+                "id": {
+                    "type": "string"
+                },
+                "reason": {
+                    "type": "string"
+                },
+                "sandbox_id": {
+                    "type": "string"
+                },
+                "size": {
+                    "type": "integer"
+                }
+            }
+        },
+        "models.PruneReport": {
+            "type": "object",
+            "properties": {
+                "budget_bytes": {
+                    "type": "integer"
+                },
+                "candidates": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/models.PruneItem"
+                    }
+                },
+                "deferred": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "dry_run": {
+                    "type": "boolean"
+                },
+                "over_budget_bytes": {
+                    "type": "integer"
+                },
+                "protected": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/models.PruneItem"
+                    }
+                },
+                "reclaimable_bytes": {
+                    "type": "integer"
+                },
+                "used_bytes": {
+                    "type": "integer"
+                }
+            }
+        },
+        "models.PruneRequest": {
+            "type": "object",
+            "properties": {
+                "confirm": {
+                    "type": "boolean"
+                },
+                "dry_run": {
+                    "type": "boolean"
+                }
+            }
+        },
         "models.RemoveWarmRequest": {
             "type": "object",
             "properties": {
@@ -3587,6 +3728,10 @@ const docTemplate = `{
         "models.RestoreRequest": {
             "type": "object",
             "properties": {
+                "confirm": {
+                    "description": "Required for snapshot restore; omit for direct clones.",
+                    "type": "boolean"
+                },
                 "env": {
                     "type": "array",
                     "items": {
@@ -3608,6 +3753,9 @@ const docTemplate = `{
                 },
                 "security": {
                     "$ref": "#/definitions/models.SecurityOptions"
+                },
+                "snapshot_policy": {
+                    "$ref": "#/definitions/models.SnapshotPolicy"
                 },
                 "tags": {
                     "description": "Tags for the new sandbox.",
@@ -3655,6 +3803,9 @@ const docTemplate = `{
         "models.SandboxDetail": {
             "type": "object",
             "properties": {
+                "cloned_from": {
+                    "type": "string"
+                },
                 "expires_at": {
                     "type": "string"
                 },
@@ -3667,6 +3818,9 @@ const docTemplate = `{
                 "image": {
                     "type": "string"
                 },
+                "last_snapshot_id": {
+                    "type": "string"
+                },
                 "mounts": {
                     "type": "array",
                     "items": {
@@ -3674,6 +3828,9 @@ const docTemplate = `{
                     }
                 },
                 "name": {
+                    "type": "string"
+                },
+                "parent_snapshot_id": {
                     "type": "string"
                 },
                 "ports": {
@@ -3690,6 +3847,27 @@ const docTemplate = `{
                 },
                 "security": {
                     "$ref": "#/definitions/models.SecurityPolicy"
+                },
+                "snapshot_error": {
+                    "type": "string"
+                },
+                "snapshot_policy": {
+                    "$ref": "#/definitions/models.SnapshotPolicy"
+                },
+                "snapshot_status": {
+                    "type": "string",
+                    "enum": [
+                        "pending",
+                        "failed",
+                        "ready"
+                    ]
+                },
+                "snapshot_trigger": {
+                    "type": "string",
+                    "enum": [
+                        "stop",
+                        "ttl"
+                    ]
                 },
                 "started_at": {
                     "type": "string"
@@ -3790,6 +3968,9 @@ const docTemplate = `{
                 },
                 "security": {
                     "$ref": "#/definitions/models.SecurityOptions"
+                },
+                "snapshot_policy": {
+                    "$ref": "#/definitions/models.SnapshotPolicy"
                 },
                 "timeout": {
                     "description": "seconds until auto-stop, 0 = default (900s)",
@@ -3931,16 +4112,28 @@ const docTemplate = `{
         "models.Snapshot": {
             "type": "object",
             "properties": {
+                "cloned_from": {
+                    "type": "string"
+                },
                 "created_at": {
                     "type": "string"
                 },
                 "digest": {
                     "type": "string"
                 },
+                "expires_at": {
+                    "type": "string"
+                },
                 "id": {
                     "type": "string"
                 },
+                "keep_last": {
+                    "type": "integer"
+                },
                 "name": {
+                    "type": "string"
+                },
+                "parent_snapshot_id": {
                     "type": "string"
                 },
                 "platform": {
@@ -3960,6 +4153,35 @@ const docTemplate = `{
                 },
                 "size": {
                     "type": "integer"
+                },
+                "source_generation": {
+                    "type": "integer"
+                },
+                "trigger": {
+                    "type": "string",
+                    "enum": [
+                        "manual",
+                        "stop",
+                        "ttl"
+                    ]
+                }
+            }
+        },
+        "models.SnapshotPolicy": {
+            "type": "object",
+            "properties": {
+                "expiration_seconds": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "example": 604800
+                },
+                "keep_last": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "example": 3
+                },
+                "on_stop": {
+                    "type": "boolean"
                 }
             }
         },

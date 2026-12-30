@@ -23,14 +23,15 @@ func mcpCreation(result models.CreateSandboxResponse, err error) (mcpCreated, er
 }
 
 type sandboxOptions struct {
-	Mounts    []models.Mount          `json:"mounts,omitempty" jsonschema:"Managed writable volumes or immutable read-only versions"`
-	Tags      map[string]string       `json:"tags,omitempty" jsonschema:"Up to 32 tags with string values"`
-	Security  *models.SecurityOptions `json:"security,omitempty" jsonschema:"Isolation profile and controls. Network none forbids published ports."`
-	Image     string                  `json:"image" jsonschema:"managed OCI image (required), e.g. node:24"`
-	Ports     []string                `json:"ports,omitempty" jsonschema:"container ports, e.g. [3000,8080/tcp]"`
-	Timeout   int                     `json:"timeout,omitempty" jsonschema:"auto stop timeout in seconds (0 uses default)"`
-	Resources *models.ResourceLimits  `json:"resources,omitempty" jsonschema:"resource limits"`
-	Env       []string                `json:"env,omitempty" jsonschema:"environment vars as KEY=VALUE"`
+	SnapshotPolicy *models.SnapshotPolicy  `json:"snapshot_policy,omitempty" jsonschema:"Capture after stop and TTL expiry. Files may contain secrets."`
+	Mounts         []models.Mount          `json:"mounts,omitempty" jsonschema:"Managed writable volumes or immutable read-only versions"`
+	Tags           map[string]string       `json:"tags,omitempty" jsonschema:"Up to 32 tags with string values"`
+	Security       *models.SecurityOptions `json:"security,omitempty" jsonschema:"Isolation profile and controls. Network none forbids published ports."`
+	Image          string                  `json:"image" jsonschema:"managed OCI image (required), e.g. node:24"`
+	Ports          []string                `json:"ports,omitempty" jsonschema:"container ports, e.g. [3000,8080/tcp]"`
+	Timeout        int                     `json:"timeout,omitempty" jsonschema:"auto stop timeout in seconds (0 uses default)"`
+	Resources      *models.ResourceLimits  `json:"resources,omitempty" jsonschema:"resource limits"`
+	Env            []string                `json:"env,omitempty" jsonschema:"environment vars as KEY=VALUE"`
 }
 
 func (args sandboxOptions) request() (models.SandboxOptions, error) {
@@ -41,7 +42,8 @@ func (args sandboxOptions) request() (models.SandboxOptions, error) {
 		return models.SandboxOptions{}, mcpInvalid(violation.mcp)
 	}
 	return models.SandboxOptions{
-		Mounts: args.Mounts, Security: args.Security, Image: args.Image,
+		SnapshotPolicy: args.SnapshotPolicy,
+		Mounts:         args.Mounts, Security: args.Security, Image: args.Image,
 		Ports: args.Ports, Timeout: args.Timeout, Resources: args.Resources, Env: args.Env,
 	}, nil
 }
@@ -110,7 +112,7 @@ func addMCPSandboxTools(server *mcp.Server, d *facade) {
 			}, bytes.NewReader(payload), nil))
 		})
 
-	addMCPTool(server, "sandbox_ensure", "Create a named sandbox or reuse one with matching image and isolation. Creation options such as tags apply only on creation. Set start to start a stopped match.", mcpChange,
+	addMCPTool(server, "sandbox_ensure", "Create a named sandbox or reuse one with matching image, isolation, mounts and snapshot policy. Tags apply only on creation. Set start to start a stopped match.", mcpChange,
 		func(ctx context.Context, args sandboxEnsureArgs) (mcpCreated, error) {
 			opts, err := args.request()
 			if err != nil {

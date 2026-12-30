@@ -16,6 +16,8 @@ import (
 type options struct {
 	dataDir                                     string
 	template, snapshot, snapshotName            string
+	snapshotPolicy                              *models.SnapshotPolicy
+	yes, pruneDryRun                            bool
 	workspace                                   workspaceOptions
 	name, image                                 string
 	tags                                        []string
@@ -40,6 +42,14 @@ func bindOptions(cmd *cobra.Command, spec commandSpec) *options {
 	if spec.group == "snapshot" && spec.name == "create" {
 		fs.StringVar(&o.snapshotName, "name", "", "Snapshot name (1-64 characters; start with a letter or digit, then letters, digits, ., _ or -)")
 	}
+	if spec.name == "restore" {
+		fs.BoolVar(&o.yes, "yes", false, "Confirm restoration. "+restoreWarning)
+	}
+	if spec.name == "prune" {
+		fs.BoolVar(&o.yes, "yes", false, "Confirm removal of eligible automatic snapshots")
+		fs.BoolVar(&o.pruneDryRun, "dry-run", false, "Show eligible snapshots without removing them")
+		cmd.MarkFlagsMutuallyExclusive("dry-run", "yes")
+	}
 	if spec.group == "volume" && spec.name == "create" {
 		fs.String("size", "", "Volume quota, e.g. 5GiB (requires runtime support)")
 	}
@@ -51,10 +61,11 @@ func bindOptions(cmd *cobra.Command, spec commandSpec) *options {
 		fs.StringArrayVar(&o.mounts, "mount", nil, "Mount VOLUME:/path or VOLUME@VERSION:/path:ro, repeatable (images only)")
 		_ = cmd.RegisterFlagCompletionFunc("mount", mountCompletions)
 	}
+	if spec.createsSandbox() && spec.name != "ensure" && spec.name != "run" {
+		fs.StringVar(&o.name, "name", "", "Lowercase DNS label outside the sbx- namespace (generated if omitted)")
+	}
 	if spec.group == "sandbox" {
 		switch spec.name {
-		case "create", "clone":
-			fs.StringVar(&o.name, "name", "", "Lowercase DNS label outside the sbx- namespace (generated if omitted)")
 		case "ensure":
 			fs.StringVar(&o.image, "image", "", "Required local image")
 			_ = cmd.MarkFlagRequired("image")
@@ -67,18 +78,23 @@ func bindOptions(cmd *cobra.Command, spec commandSpec) *options {
 			cmd.MarkFlagsMutuallyExclusive("set", "clear")
 		}
 	}
-	if spec.acceptsImage() {
-		fs.StringVar(&o.template, "template", "", "Create from a local version 1 YAML or JSON template instead of IMAGE")
+	if spec.acceptsImage() || spec.name == "restore" {
+		source := "an image"
+		if spec.name == "restore" {
+			source = "a snapshot"
+		}
+		fs.StringVar(&o.template, "template", "", "Use a local version 1 YAML or JSON template specifying "+source)
 		_ = cmd.MarkFlagFilename("template", "yaml", "yml", "json")
 		if spec.name == "create" {
-			fs.StringVar(&o.snapshot, "snapshot", "", "Restore an exact snapshot name or ID instead of IMAGE")
 			o.workspace.bind(cmd)
-			_ = cmd.RegisterFlagCompletionFunc("snapshot", snapshotCompletions)
 		}
 	}
 	if spec.createsSandbox() {
 		if spec.name != "run" {
 			fs.StringArrayVar(&o.tags, "tag", nil, "Sandbox tag KEY=VALUE, repeatable (creation only)")
+			fs.Bool("snapshot-on-stop", false, "Automatically snapshot the filesystem on stop or TTL expiry")
+			fs.String("keep-last-snapshots", "", "Retain the latest `N` automatic snapshots (default 3; requires --snapshot-on-stop)")
+			fs.String("snapshot-expiration", "", "Automatic snapshot lifetime in days or whole seconds, e.g. 7d or 12h (default 7d; requires --snapshot-on-stop)")
 		}
 		o.bindSecurity(cmd)
 		fs.Int64("pids-limit", 0, "Maximum number of tasks, including threads")
@@ -114,6 +130,53 @@ func bindOptions(cmd *cobra.Command, spec commandSpec) *options {
 		_ = cmd.RegisterFlagCompletionFunc("signal", fixedCompletions("TERM", "INT", "KILL", "HUP", "QUIT", "USR1", "USR2", "STOP", "CONT"))
 	}
 	return o
+}
+
+func (o *options) snapshotPolicyFlags(cmd *cobra.Command) error {
+	fs := cmd.Flags()
+	onStop, _ := fs.GetBool("snapshot-on-stop")
+	if !onStop {
+		if fs.Changed("keep-last-snapshots") || fs.Changed("snapshot-expiration") {
+			return errors.New("--keep-last-snapshots and --snapshot-expiration require --snapshot-on-stop")
+		}
+		return nil
+	}
+	policy := &models.SnapshotPolicy{OnStop: true}
+	if fs.Changed("keep-last-snapshots") {
+		raw, _ := fs.GetString("keep-last-snapshots")
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 1 {
+			return errors.New("--keep-last-snapshots requires a positive integer")
+		}
+		policy.KeepLast = n
+	}
+	if fs.Changed("snapshot-expiration") {
+		raw, _ := fs.GetString("snapshot-expiration")
+		d, err := snapshotExpiration(raw)
+		if err != nil {
+			return err
+		}
+		policy.ExpirationSeconds = int64(d / time.Second)
+	}
+	o.snapshotPolicy = policy
+	return nil
+}
+
+func snapshotExpiration(raw string) (time.Duration, error) {
+	const day = 24 * time.Hour
+	invalid := errors.New("--snapshot-expiration requires a positive whole-second duration or whole days, e.g. 12h or 7d")
+	if days, ok := strings.CutSuffix(raw, "d"); ok {
+		n, err := strconv.ParseInt(days, 10, 64)
+		if err != nil || n < 1 || n > math.MaxInt64/int64(day) {
+			return 0, invalid
+		}
+		return time.Duration(n) * day, nil
+	}
+	d, err := time.ParseDuration(raw)
+	if err != nil || d <= 0 || d%time.Second != 0 {
+		return 0, invalid
+	}
+	return d, nil
 }
 
 func (o *options) bindSecurity(cmd *cobra.Command) {

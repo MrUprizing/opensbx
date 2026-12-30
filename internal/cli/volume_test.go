@@ -98,7 +98,7 @@ func TestVolumeAndMountValidationIsOffline(t *testing.T) {
 		"volume version create cache", "volume version create cache --name=",
 		"volume version create cache --name x --size 5GiB", "volume version inspect cache",
 		"volume version rm cache ../bad", "volume ls --json -q", "volume inspect cache -q",
-		"create --snapshot base --mount x:/cache", "clone dev --mount x:/cache",
+		"snapshot restore base --yes --mount x:/cache", "clone dev --mount x:/cache",
 		"snapshot create dev --mount x:/cache", "warm local --mount x:/cache",
 		"create local --mount=", "create local --mount cache", "create local --mount cache:relative",
 		"create local --mount cache@:/app", "create local --mount cache@stable:/app",
@@ -113,7 +113,7 @@ func TestVolumeAndMountValidationIsOffline(t *testing.T) {
 		require.Error(t, Run(t.Context(), strings.Fields(args), nil, io.Discard, io.Discard), args)
 	}
 	path := writeTemplate(t, `{"version":1,"snapshot":"base"}`)
-	require.ErrorContains(t, Run(t.Context(), []string{"create", "--template", path, "--mount", "x:/cache"}, nil, io.Discard, io.Discard), "--mount")
+	require.ErrorContains(t, Run(t.Context(), []string{"snapshot", "restore", "--yes", "--template", path, "--mount", "x:/cache"}, nil, io.Discard, io.Discard), "--mount")
 	var out bytes.Buffer
 	require.NoError(t, Complete([]string{"run", "local", "--", "sh", "--mount", "n"}, &out))
 	require.NotContains(t, out.String(), "npm-cache")

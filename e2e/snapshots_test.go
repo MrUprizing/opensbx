@@ -65,7 +65,7 @@ func (h *harness) snapshots(t *testing.T) {
 		_, _, _ = h.request("DELETE", "/v1/snapshots/"+snap.ID, nil, h.key, nil)
 	})
 	h.api(t, "POST", base+"/snapshots", models.CreateSnapshotRequest{Name: "prepared"}, 409, nil)
-	h.api(t, "POST", "/v1/snapshots/prepared/restore", models.RestoreRequest{Security: &models.SecurityOptions{Network: "default"}}, 400, nil)
+	h.api(t, "POST", "/v1/snapshots/prepared/restore", models.RestoreRequest{Confirm: true, Security: &models.SecurityOptions{Network: "default"}}, 400, nil)
 	h.api(t, "GET", "/v1/images/"+snap.Digest, nil, 404, nil)
 	start = time.Now()
 	var clone models.CreateSandboxResponse
@@ -116,7 +116,7 @@ func (h *harness) snapshots(t *testing.T) {
 	require.NoError(t, err)
 	require.Contains(t, resource.Contents[0].Text, snap.Digest)
 	start = time.Now()
-	result, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "snapshot_restore", Arguments: map[string]any{"id": snap.ID, "timeout": 180}})
+	result, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "snapshot_restore", Arguments: map[string]any{"id": snap.ID, "timeout": 180, "confirm": true}})
 	require.NoError(t, err)
 	require.False(t, result.IsError, "%v", result.Content)
 	t.Logf("MCP restore=%s", time.Since(start))
@@ -126,7 +126,7 @@ func (h *harness) snapshots(t *testing.T) {
 	require.NoError(t, json.Unmarshal(raw, &restored))
 	require.NotEmpty(t, restored.ID)
 	require.NoError(t, h.captureOwnership())
-	out, stderr, err := h.commandCLI(t, nil, "create", "--snapshot", "prepared", "--quiet")
+	out, stderr, err := h.commandCLI(t, nil, "snapshot", "restore", "prepared", "--yes", "--quiet")
 	require.NoError(t, err, "%s", stderr)
 	other := strings.TrimSpace(string(out))
 	require.NotEqual(t, restored.ID, other)
@@ -160,6 +160,7 @@ func (h *harness) snapshots(t *testing.T) {
 	h.remove(t, restored.ID)
 	var last models.CreateSandboxResponse
 	h.api(t, "POST", "/v1/snapshots/"+child+"/restore", models.RestoreRequest{
+		Confirm:   true,
 		Resources: &models.ResourceLimits{Memory: 768},
 	}, 201, &last)
 	require.NoError(t, h.captureOwnership())

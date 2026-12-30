@@ -117,7 +117,7 @@ func measureSnapshots(t *testing.T, h *harness, r *performanceReport) {
 		for _, op := range []struct{ name, url string }{{"restore", path + "/restore"}, {"clone", base + "/clone"}} {
 			var copy models.CreateSandboxResponse
 			start := time.Now()
-			h.api(t, "POST", op.url, nil, 201, &copy)
+			h.api(t, "POST", op.url, models.RestoreRequest{Confirm: op.name == "restore"}, 201, &copy)
 			r.record("snapshot/"+op.name+"/"+label, "REST operation through startup; excludes checksum verification", time.Since(start))
 			verifyCreated(t, h, copy.ID)
 			check := h.command(t, copy.ID, "sha256sum", "-c", "/bench.sha")

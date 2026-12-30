@@ -59,7 +59,18 @@ func validSandboxField(key string, value json.RawMessage) bool {
 		return utf8.Valid(value) && uniqueFields(value, func(_ string, v json.RawMessage) bool { return v[0] == '"' })
 	case "name":
 		return value[0] == '"' && len(value) > 2
-	case "start":
+	case "snapshot_policy":
+		return uniqueFields(value, func(k string, v json.RawMessage) bool {
+			switch k {
+			case "on_stop":
+				return string(v) == "true"
+			case "keep_last", "expiration_seconds":
+				var n int64
+				return json.Unmarshal(v, &n) == nil && n > 0
+			}
+			return false
+		})
+	case "start", "confirm", "dry_run":
 		return string(value) == "true" || string(value) == "false"
 	}
 	// The struct decoder also matches case-insensitive aliases.

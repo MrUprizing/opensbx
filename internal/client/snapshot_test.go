@@ -27,18 +27,24 @@ func TestSnapshotRequestsRejectUnsafePathSegments(t *testing.T) {
 		_, err = c.InspectSnapshot(ctx, ref)
 		require.Error(t, err, "%q", ref)
 		require.Error(t, c.DeleteSnapshot(ctx, ref), "%q", ref)
-		_, err = c.RestoreSnapshot(ctx, ref, models.RestoreRequest{})
+		_, err = c.RestoreSnapshot(ctx, ref, models.RestoreRequest{Confirm: true})
 		require.Error(t, err, "%q", ref)
 	}
 	_, err := c.CreateSnapshot(ctx, "sb-1", models.CreateSnapshotRequest{Name: "a/b"})
 	require.ErrorContains(t, err, "snapshot name")
+	_, err = c.RestoreSnapshot(ctx, "base", models.RestoreRequest{})
+	require.ErrorContains(t, err, "files may contain secrets")
+	for _, req := range []models.PruneRequest{{}, {DryRun: true, Confirm: true}} {
+		_, err = c.PruneSnapshots(ctx, req)
+		require.ErrorContains(t, err, "confirmation")
+	}
 }
 
 func TestSnapshotRequests(t *testing.T) {
 	c := servingClient(t, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		const snapshot = `{"id":"snap-1","name":"base","sandbox_id":"sb-1"}`
-		switch r.Method + " " + r.URL.Path {
+		switch r.Method + " " + r.RequestURI {
 		case "POST /v1/sandboxes/sb-1/snapshots":
 			body, err := io.ReadAll(r.Body)
 			if err != nil || string(body) != `{"name":"base"}` {
@@ -47,6 +53,14 @@ func TestSnapshotRequests(t *testing.T) {
 			_, _ = io.WriteString(w, snapshot)
 		case "GET /v1/snapshots":
 			_, _ = io.WriteString(w, "["+snapshot+"]")
+		case "GET /v1/snapshots?view=tree":
+			_, _ = io.WriteString(w, `{"nodes":[{"depth":1,"snapshot":`+snapshot+`}]}`)
+		case "POST /v1/snapshots/prune":
+			body, err := io.ReadAll(r.Body)
+			if err != nil || string(body) != `{"dry_run":true}` {
+				t.Errorf("prune body = %s, err = %v", body, err)
+			}
+			_, _ = io.WriteString(w, `{"dry_run":true,"budget_bytes":1000}`)
 		case "GET /v1/snapshots/base":
 			_, _ = io.WriteString(w, snapshot)
 		case "POST /v1/sandboxes/sb-1/clone":
@@ -64,6 +78,12 @@ func TestSnapshotRequests(t *testing.T) {
 	items, err := c.ListSnapshots(ctx)
 	require.NoError(t, err)
 	require.Equal(t, []models.Snapshot{created}, items)
+	tree, err := c.SnapshotTree(ctx)
+	require.NoError(t, err)
+	require.Equal(t, []models.SnapshotNode{{Depth: 1, Snapshot: created}}, tree.Nodes)
+	report, err := c.PruneSnapshots(ctx, models.PruneRequest{DryRun: true})
+	require.NoError(t, err)
+	require.Equal(t, models.PruneReport{DryRun: true, BudgetBytes: 1000}, report)
 	item, err := c.InspectSnapshot(ctx, "base")
 	require.NoError(t, err)
 	require.Equal(t, created, item)
@@ -76,6 +96,10 @@ func TestSnapshotRequests(t *testing.T) {
 func TestSnapshotRejectsInvalidResponseIDs(t *testing.T) {
 	c := servingClient(t, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Query().Get("view") == "tree" {
+			_, _ = io.WriteString(w, `{"nodes":[{"snapshot":{"id":"../bad"}}]}`)
+			return
+		}
 		if r.URL.Path == "/v1/snapshots" {
 			_, _ = io.WriteString(w, `[{"id":"valid"},{"id":"../bad"}]`)
 			return
@@ -90,6 +114,8 @@ func TestSnapshotRejectsInvalidResponseIDs(t *testing.T) {
 	items, err := c.ListSnapshots(ctx)
 	require.ErrorContains(t, err, "invalid snapshot ID")
 	require.Nil(t, items)
+	_, err = c.SnapshotTree(ctx)
+	require.ErrorContains(t, err, "invalid snapshot ID")
 
 	c = servingClient(t, http.NotFound)
 	_, err = c.ListSnapshots(ctx)
@@ -114,7 +140,7 @@ func TestRestoreNeverRetriesOrFallsBack(t *testing.T) {
 			_, _ = io.WriteString(w, tc.reply)
 		}))
 		c := localClient(t, srv, "")
-		_, err := c.RestoreSnapshot(t.Context(), "base", models.RestoreRequest{})
+		_, err := c.RestoreSnapshot(t.Context(), "base", models.RestoreRequest{Confirm: true})
 		srv.Close()
 		require.ErrorContains(t, err, tc.want)
 		require.Equal(t, int32(1), calls.Load())

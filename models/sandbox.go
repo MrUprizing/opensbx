@@ -37,13 +37,14 @@ type ResourceLimits struct {
 
 // SandboxOptions are shared by persistent creation and ephemeral runs.
 type SandboxOptions struct {
-	Mounts    []Mount          `json:"mounts,omitempty"`
-	Security  *SecurityOptions `json:"security,omitempty"`
-	Image     string           `json:"image" binding:"required" example:"node:24"`
-	Ports     []string         `json:"ports" example:"3000,8080"` // container ports to expose, e.g. ["3000", "8080/tcp"]. First port is the default for proxy routing.
-	Timeout   int              `json:"timeout" example:"900"`     // seconds until auto-stop, 0 = default (900s)
-	Resources *ResourceLimits  `json:"resources"`                 // Defaults: 1 GiB RAM, 1 vCPU and profile-specific limits.
-	Env       []string         `json:"env"`                       // extra environment variables (e.g. ["KEY=VALUE"])
+	SnapshotPolicy *SnapshotPolicy  `json:"snapshot_policy,omitempty"`
+	Mounts         []Mount          `json:"mounts,omitempty"`
+	Security       *SecurityOptions `json:"security,omitempty"`
+	Image          string           `json:"image" binding:"required" example:"node:24"`
+	Ports          []string         `json:"ports" example:"3000,8080"` // container ports to expose, e.g. ["3000", "8080/tcp"]. First port is the default for proxy routing.
+	Timeout        int              `json:"timeout" example:"900"`     // seconds until auto-stop, 0 = default (900s)
+	Resources      *ResourceLimits  `json:"resources"`                 // Defaults: 1 GiB RAM, 1 vCPU and profile-specific limits.
+	Env            []string         `json:"env"`                       // extra environment variables (e.g. ["KEY=VALUE"])
 }
 
 // CreateSandboxRequest is the body for POST /v1/sandboxes.
@@ -115,20 +116,27 @@ type SandboxSummary struct {
 
 // SandboxDetail is the full inspect response with only relevant fields.
 type SandboxDetail struct {
-	Mounts     []Mount           `json:"mounts,omitempty"`
-	Tags       map[string]string `json:"tags"`
-	Security   *SecurityPolicy   `json:"security,omitempty"`
-	ID         string            `json:"id"`
-	Name       string            `json:"name"`
-	Image      string            `json:"image"`
-	Status     string            `json:"status"`
-	Running    bool              `json:"running"`
-	Ports      []string          `json:"ports"`
-	Resources  ResourceLimits    `json:"resources"`
-	StartedAt  string            `json:"started_at"`
-	FinishedAt string            `json:"finished_at"`
-	ExpiresAt  *time.Time        `json:"expires_at,omitempty"`
-	URL        string            `json:"url,omitempty"`
+	SnapshotPolicy   *SnapshotPolicy   `json:"snapshot_policy,omitempty"`
+	SnapshotStatus   string            `json:"snapshot_status,omitempty" enums:"pending,failed,ready"`
+	SnapshotError    string            `json:"snapshot_error,omitempty"`
+	SnapshotTrigger  string            `json:"snapshot_trigger,omitempty" enums:"stop,ttl"`
+	LastSnapshotID   string            `json:"last_snapshot_id,omitempty"`
+	ParentSnapshotID string            `json:"parent_snapshot_id,omitempty"`
+	ClonedFrom       string            `json:"cloned_from,omitempty"`
+	Mounts           []Mount           `json:"mounts,omitempty"`
+	Tags             map[string]string `json:"tags"`
+	Security         *SecurityPolicy   `json:"security,omitempty"`
+	ID               string            `json:"id"`
+	Name             string            `json:"name"`
+	Image            string            `json:"image"`
+	Status           string            `json:"status"`
+	Running          bool              `json:"running"`
+	Ports            []string          `json:"ports"`
+	Resources        ResourceLimits    `json:"resources"`
+	StartedAt        string            `json:"started_at"`
+	FinishedAt       string            `json:"finished_at"`
+	ExpiresAt        *time.Time        `json:"expires_at,omitempty"`
+	URL              string            `json:"url,omitempty"`
 }
 
 // RestartResponse is the response for POST /v1/sandboxes/:id/restart

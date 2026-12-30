@@ -56,7 +56,7 @@ func newRoot(io streams, hooks ServerHooks, afterSeparator bool) *cobra.Command 
 	cfg := config.Defaults()
 	root.PersistentFlags().StringVar(&cfg.Addr, "addr", cfg.Addr, "Loopback API host:port (ADDR)")
 	root.PersistentFlags().Bool("json", false, "Structured management output")
-	root.PersistentFlags().BoolP("quiet", "q", false, "IDs only: create, clone, sandbox ensure/list, snapshot or volume create/ls (including versions) or detached exec")
+	root.PersistentFlags().BoolP("quiet", "q", false, "IDs only: create, clone, sandbox ensure/list, snapshot restore, snapshot or volume create/ls (including versions) or detached exec")
 	root.CompletionOptions.DisableDefaultCmd = true
 	root.AddGroup(&cobra.Group{ID: "common", Title: "Common commands:"}, &cobra.Group{ID: "resources", Title: "Resource groups:"}, &cobra.Group{ID: "daemon", Title: "Daemon commands:"}, &cobra.Group{ID: "other", Title: "Other commands:"})
 	root.SetHelpCommandGroupID("other")
@@ -80,7 +80,7 @@ func newRoot(io streams, hooks ServerHooks, afterSeparator bool) *cobra.Command 
 	for _, name := range []string{"sandbox", "snapshot", "volume", "command", "file"} {
 		group := &cobra.Command{Use: name, Short: "Manage " + name + " resources", GroupID: "resources", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error { return cmd.Help() }, Long: "Manage " + name + " resources. TARGET is an exact name, full ID or unique ID prefix; ambiguity is an error."}
 		if name == "snapshot" {
-			group.Long += " SNAPSHOT requires an exact snapshot name or ID. Restore with opensbx create --snapshot SNAPSHOT."
+			group.Long += " SNAPSHOT requires an exact snapshot name or ID. Restore with opensbx snapshot restore SNAPSHOT --yes. " + restoreWarning
 		}
 		if name == "volume" {
 			group.Long = "Manage persistent volumes by exact name or ID. A zero size_mib means no quota was requested; zero capacity_mib means no known fixed capacity."
@@ -120,14 +120,14 @@ func newRoot(io streams, hooks ServerHooks, afterSeparator bool) *cobra.Command 
 }
 
 func newLeaf(spec commandSpec, name string, io streams, afterSeparator bool) *cobra.Command {
-	acceptsImage := spec.acceptsImage()
+	acceptsTemplate := spec.acceptsImage() || spec.name == "restore"
 	executes := spec.name == "exec" || spec.name == "run"
 	cmd := &cobra.Command{
 		Use: strings.TrimSpace(name + " " + spec.usage), Short: spec.description,
 		Annotations: map[string]string{"management": "true"},
 		Example:     leafExample(spec, name),
 		Args: func(cmd *cobra.Command, args []string) error {
-			if acceptsImage || executes {
+			if acceptsTemplate || executes {
 				n := len(args)
 				if executes {
 					n = cmd.ArgsLenAtDash()
@@ -135,12 +135,9 @@ func newLeaf(spec commandSpec, name string, io streams, afterSeparator bool) *co
 						return fmt.Errorf("%s requires %s; flags need values before the separator", name, spec.usage)
 					}
 				}
-				if acceptsImage && (cmd.Flags().Changed("template") || cmd.Flags().Changed("snapshot")) {
+				if acceptsTemplate && cmd.Flags().Changed("template") {
 					if n != 0 {
-						if cmd.Flags().Changed("snapshot") {
-							return errors.New("use either IMAGE or --snapshot NAME, not both")
-						}
-						return errors.New("use either IMAGE or --template PATH, not both")
+						return errors.New("--template PATH cannot be combined with a positional source")
 					}
 					return nil
 				}
@@ -157,13 +154,16 @@ func newLeaf(spec commandSpec, name string, io streams, afterSeparator bool) *co
 	if spec.group == "sandbox" && spec.name == "create" {
 		cmd.Long = spec.description + " Image defaults: 1 CPU, 1 GiB memory, 15-minute TTL. Limits: 4 CPUs and 8 GiB. Image pulls are explicit; no runtime/server is started by create." +
 			"\n\nWith IMAGE, use one of --copy, --git or --tarball to populate a new directory. This requires a writable root filesystem and no published ports." +
-			"\n\nSnapshots:" + inheritance
+			"\n\nTemplates must specify an image. Use snapshot restore for snapshot templates."
 	}
 	if spec.name == "clone" {
 		cmd.Long = spec.description + inheritance
 	}
+	if spec.name == "restore" {
+		cmd.Long = spec.description + " " + restoreWarning + " Confirm with --yes. Templates must specify a snapshot." + inheritance
+	}
 	if spec.name == "ensure" {
-		cmd.Long = spec.description + " The image, mounts and effective security policy must match on reuse. Tags, ports, CPUs, memory, TTL and environment variables apply only on creation. Images must already be local."
+		cmd.Long = spec.description + " The image, mounts, snapshot policy and effective security policy must match on reuse. Tags, ports, CPUs, memory, TTL and environment variables apply only on creation. Images must already be local."
 	}
 	if spec.group == "snapshot" || spec.isVolume() {
 		switch spec.name {
@@ -179,7 +179,7 @@ func newLeaf(spec commandSpec, name string, io streams, afterSeparator bool) *co
 		if spec.name == "exec" {
 			cmd.Long += " --quiet requires --detach."
 		} else {
-			cmd.Long += " Templates must specify an image; use create for snapshots."
+			cmd.Long += " Templates must specify an image; use snapshot restore for snapshots."
 		}
 	}
 	cmd.ValidArgsFunction = resourceCompletions(spec, afterSeparator)
@@ -197,7 +197,13 @@ func newLeaf(spec commandSpec, name string, io streams, afterSeparator bool) *co
 			program = args[dash:]
 			args = args[:dash]
 		}
-		if spec.group == "snapshot" && cmd.Flags().Changed("name") {
+		if spec.name == "restore" && !o.yes {
+			return errors.New("snapshot restore requires --yes: snapshot files may contain secrets")
+		}
+		if spec.name == "prune" && !o.pruneDryRun && !o.yes {
+			return errors.New("snapshot prune requires --dry-run to preview or --yes to remove automatic snapshots")
+		}
+		if spec.group == "snapshot" && spec.name == "create" && cmd.Flags().Changed("name") {
 			if err := resourceid.ValidateSnapshot(o.snapshotName); err != nil {
 				return err
 			}
@@ -227,22 +233,30 @@ func newLeaf(spec commandSpec, name string, io streams, afterSeparator bool) *co
 					return err
 				}
 			}
-			if cmd.Flags().Changed("snapshot") {
-				if err := resourceid.ValidateSnapshot(o.snapshot); err != nil {
-					return err
-				}
-			}
 			if cmd.Flags().Changed("template") {
 				image, err := applyTemplate(cmd, o.template, o)
 				if err != nil {
 					return err
 				}
-				if o.snapshot != "" && spec.name == "run" {
-					return errors.New("run requires an image; use create to restore a snapshot template")
+				if spec.name == "restore" && o.snapshot == "" {
+					return errors.New("snapshot restore requires a template specifying a snapshot")
+				}
+				if spec.acceptsImage() && image == "" {
+					return fmt.Errorf("%s requires an image; use snapshot restore --template PATH --yes for a snapshot template", name)
 				}
 				o.image = image
-			} else if spec.acceptsImage() && o.snapshot == "" {
+			} else if spec.name == "restore" {
+				o.snapshot = args[0]
+				if err := resourceid.ValidateSnapshot(o.snapshot); err != nil {
+					return err
+				}
+			} else if spec.acceptsImage() {
 				o.image = args[0]
+			}
+			if spec.name != "run" {
+				if err := o.snapshotPolicyFlags(cmd); err != nil {
+					return err
+				}
 			}
 			if err := o.isolationFlags(cmd); err != nil {
 				return err
@@ -274,7 +288,11 @@ func leafExample(spec commandSpec, name string) string {
 		return "  opensbx " + path + " node:22 --port 3000 --ttl 15m --memory 1GiB --cpus 2" +
 			"\n  opensbx " + path + " node:22 --mount npm-cache:/root/.npm" +
 			"\n  opensbx " + path + " node:22 --copy . --dry-run" +
-			"\n  opensbx " + path + " --snapshot base --port 3000"
+			"\n  opensbx " + path + " node:22 --snapshot-on-stop --keep-last-snapshots 3 --snapshot-expiration 7d"
+	case "restore":
+		return "  opensbx snapshot restore base --yes --port 3000\n  opensbx snapshot restore --template opensbx.yaml --yes"
+	case "prune":
+		return "  opensbx snapshot prune --dry-run\n  opensbx snapshot prune --yes"
 	case "clone":
 		return "  opensbx " + path + " TARGET --ttl 15m --memory 1GiB"
 	case "ensure":

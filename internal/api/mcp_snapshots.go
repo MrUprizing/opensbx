@@ -36,6 +36,11 @@ func addMCPSnapshotTools(server *mcp.Server, d *facade) {
 			items, err := d.listSnapshots(ctx)
 			return snapshotList{items}, err
 		})
+	addMCPTool(server, "snapshot_tree", "List snapshot ancestry in parent-first order, marking deleted parents", mcpRead,
+		func(ctx context.Context, _ noArgs) (models.SnapshotTree, error) {
+			return d.snapshotTree(ctx)
+		})
+	addMCPTool(server, "snapshot_prune", "Preview automatic retention with dry_run=true. Use confirm=true only after approval to delete eligible automatic snapshots.", mcpChange, d.pruneSnapshots)
 	addMCPTool(server, "snapshot_get", "Inspect a snapshot by id or name", mcpRead,
 		func(ctx context.Context, args snapshotRef) (models.Snapshot, error) {
 			return d.getSnapshot(ctx, args.ID)
@@ -44,7 +49,7 @@ func addMCPSnapshotTools(server *mcp.Server, d *facade) {
 		func(ctx context.Context, args snapshotRef) (mcpStatus, error) {
 			return mcpStatus{"deleted"}, d.deleteSnapshot(ctx, args.ID)
 		})
-	addMCPTool(server, "snapshot_restore", "Create a new sandbox from a snapshot id or name. Security is inherited; specify the new name, tags, ports and injected env as needed.", mcpAdd,
+	addMCPTool(server, "snapshot_restore", "Create a new sandbox from a snapshot id or name. Files may contain secrets. Obtain approval and set confirm=true. Security is inherited; specify the new name, tags, ports and injected env as needed.", mcpAdd,
 		func(ctx context.Context, args restoreArgs) (mcpCreated, error) {
 			return mcpCreation(d.restore(ctx, args.ID, args.RestoreRequest, false))
 		})

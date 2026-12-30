@@ -111,7 +111,7 @@ func (h *Handler) createSandbox(c *gin.Context) {
 }
 
 // @Summary      Ensure a named sandbox exists
-// @Description  Requires name and image. Creates a missing sandbox, reuses a match or starts a stopped match when start is true. Existing tags are preserved. Image or isolation mismatches return 409.
+// @Description  Requires name and image. Creates a missing sandbox, reuses a match or starts a stopped match when start is true. Existing tags are preserved. Image, isolation, mount or snapshot policy mismatches return 409.
 // @Tags         sandboxes
 // @Accept       json
 // @Produce      json

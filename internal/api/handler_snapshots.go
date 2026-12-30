@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 
 	"opensbx/internal/sandbox"
 	"opensbx/models"
@@ -21,6 +22,7 @@ func snapshotDTO(s sandbox.Snapshot) models.Snapshot {
 		platform += "/" + s.Platform.Variant
 	}
 	return models.Snapshot{ID: string(s.ID), Name: s.Name, SandboxID: string(s.SandboxID), Runtime: s.Runtime,
+		Trigger: s.Trigger, ParentSnapshotID: string(s.ParentSnapshotID), ClonedFrom: string(s.ClonedFrom), SourceGeneration: s.SourceGeneration, ExpiresAt: s.ExpiresAt, KeepLast: s.KeepLast,
 		Platform: platform, Digest: s.Digest, Size: s.Size, CreatedAt: s.CreatedAt, Security: policy, Resources: resources}
 }
 
@@ -80,7 +82,7 @@ func (f *facade) restore(ctx context.Context, id string, req models.RestoreReque
 	}
 	opts, err := creationOptions(models.CreateSandboxRequest{
 		Name: req.Name, Tags: req.Tags,
-		SandboxOptions: models.SandboxOptions{Env: req.Env, Ports: req.Ports, Timeout: req.Timeout, Resources: req.Resources, Security: req.Security},
+		SandboxOptions: models.SandboxOptions{SnapshotPolicy: req.SnapshotPolicy, Env: req.Env, Ports: req.Ports, Timeout: req.Timeout, Resources: req.Resources, Security: req.Security},
 	})
 	if err != nil {
 		return models.CreateSandboxResponse{}, err
@@ -93,6 +95,9 @@ func (f *facade) restore(ctx context.Context, id string, req models.RestoreReque
 	if clone {
 		x, err = app.Clone(ctx, sandbox.SandboxID(id), opts)
 	} else {
+		if !req.Confirm {
+			return models.CreateSandboxResponse{}, fmt.Errorf("%w: set confirm=true to restore into a new sandbox; files may contain secrets", sandbox.ErrInvalidInput)
+		}
 		x, err = app.RestoreSnapshot(ctx, id, opts)
 	}
 	return createdDTO(x, err)
@@ -152,14 +157,85 @@ func (h *Handler) createSnapshot(c *gin.Context) {
 }
 
 // @Summary List published snapshots
+// @Description With view=tree, returns an object whose nodes array contains {snapshot, depth, missing_parent} in parent-first order.
 // @Tags snapshots
 // @Produce json
 // @Security ApiKeyAuth
+// @Param view query string false "Return the snapshot tree" Enums(tree)
 // @Success 200 {array} models.Snapshot
+// @Failure 400 {object} ErrorResponse
 // @Router /snapshots [get]
 func (h *Handler) listSnapshots(c *gin.Context) {
+	query, err := url.ParseQuery(c.Request.URL.RawQuery)
+	if err != nil || len(query) != 0 && (len(query) != 1 || len(query["view"]) != 1 || query.Get("view") != "tree") {
+		badRequest(c, "expected view=tree")
+		return
+	}
+	if query.Has("view") {
+		tree, err := h.app.snapshotTree(c.Request.Context())
+		snapshotResult(c, http.StatusOK, tree, err)
+		return
+	}
 	result, err := h.app.listSnapshots(c.Request.Context())
 	snapshotResult(c, http.StatusOK, result, err)
+}
+
+func (f *facade) snapshotTree(ctx context.Context) (models.SnapshotTree, error) {
+	app, err := f.snapshots()
+	if err != nil {
+		return models.SnapshotTree{}, err
+	}
+	nodes, err := app.SnapshotTree(ctx)
+	tree := models.SnapshotTree{Nodes: make([]models.SnapshotNode, len(nodes))}
+	for i, node := range nodes {
+		tree.Nodes[i] = models.SnapshotNode{Snapshot: snapshotDTO(node.Snapshot), Depth: node.Depth, MissingParent: node.MissingParent}
+	}
+	return tree, err
+}
+
+func (f *facade) pruneSnapshots(ctx context.Context, req models.PruneRequest) (models.PruneReport, error) {
+	if req.DryRun == req.Confirm {
+		return models.PruneReport{}, fmt.Errorf("%w: choose either dry_run=true or confirm=true", sandbox.ErrInvalidInput)
+	}
+	app, err := f.snapshots()
+	if err != nil {
+		return models.PruneReport{}, err
+	}
+	report, err := app.PruneSnapshots(ctx, req.DryRun)
+	items := func(rows []sandbox.PruneItem) []models.PruneItem {
+		out := make([]models.PruneItem, len(rows))
+		for i, row := range rows {
+			out[i] = models.PruneItem{ID: string(row.ID), SandboxID: string(row.SandboxID), Size: row.Size, Reason: row.Reason}
+		}
+		return out
+	}
+	result := models.PruneReport{DryRun: report.DryRun, BudgetBytes: report.BudgetBytes, UsedBytes: report.UsedBytes,
+		ReclaimableBytes: report.ReclaimableBytes, OverBudgetBytes: report.OverBudgetBytes, Candidates: items(report.Candidates),
+		Protected: items(report.Protected), Deferred: make([]string, len(report.Deferred))}
+	for i, id := range report.Deferred {
+		result.Deferred[i] = string(id)
+	}
+	return result, err
+}
+
+// @Summary Preview or apply automatic snapshot retention
+// @Tags snapshots
+// @Accept json
+// @Produce json
+// @Security ApiKeyAuth
+// @Param body body models.PruneRequest true "Set dry_run or confirm, exclusively"
+// @Success 200 {object} models.PruneReport
+// @Failure 400,500 {object} ErrorResponse
+// @Router /snapshots/prune [post]
+func (h *Handler) pruneSnapshots(c *gin.Context) {
+	if c.Request.URL.RawQuery != "" {
+		badRequest(c, "specify retention options in the JSON body")
+		return
+	}
+	if req, ok := snapshotBody[models.PruneRequest](c); ok {
+		report, err := h.app.pruneSnapshots(c.Request.Context(), *req)
+		snapshotResult(c, http.StatusOK, report, err)
+	}
 }
 
 // @Summary Inspect a snapshot
@@ -192,7 +268,7 @@ func (h *Handler) deleteSnapshot(c *gin.Context) {
 // @Produce json
 // @Security ApiKeyAuth
 // @Param id path string true "Snapshot ID or name"
-// @Param body body models.RestoreRequest false "Overrides"
+// @Param body body models.RestoreRequest true "Set confirm=true. Restored files may contain secrets."
 // @Success 201 {object} models.CreateSandboxResponse
 // @Failure 400,404,409,413 {object} ErrorResponse
 // @Router /snapshots/{id}/restore [post]

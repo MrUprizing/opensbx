@@ -61,19 +61,19 @@ func measureAgents(t *testing.T, h *harness, r *performanceReport) {
 			switch mode {
 			case "rest":
 				if scenario == "reuse" {
-					h.api(t, "POST", "/v1/snapshots/"+snap.ID+"/restore", nil, 201, &sb)
+					h.api(t, "POST", "/v1/snapshots/"+snap.ID+"/restore", models.RestoreRequest{Confirm: true}, 201, &sb)
 				} else {
 					h.api(t, "POST", "/v1/sandboxes", performanceRequest(nil), 201, &sb)
 				}
 			case "cli":
 				args := []string{"create", importedImage, "--quiet"}
 				if scenario == "reuse" {
-					args = []string{"create", "--snapshot", snap.ID, "--quiet"}
+					args = []string{"snapshot", "restore", snap.ID, "--yes", "--quiet"}
 				}
 				sb.ID = strings.TrimSpace(string(benchmarkCLI(t, h, nil, args...)))
 			case "mcp":
 				if scenario == "reuse" {
-					call("snapshot_restore", map[string]any{"id": snap.ID}, &sb)
+					call("snapshot_restore", map[string]any{"id": snap.ID, "confirm": true}, &sb)
 				} else {
 					call("sandbox_create", map[string]any{"image": importedImage}, &sb)
 				}
