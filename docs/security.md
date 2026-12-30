@@ -145,6 +145,16 @@ quota covers only the layer, not image data, tmpfs, logs or the entire host.
 Images declaring `VOLUME` are rejected with either filesystem control to
 avoid unaccounted writable storage.
 
+[Managed volumes](volumes.md) require an explicit mount and an image without
+declared volumes. A read-only root, including `restricted`, permits only
+immutable versions. With a writable-layer quota, each writable volume also
+requires its own enforced quota. Quotas are independent. Keep caches separate
+for projects with different trust levels: a writer can replace packages,
+scripts and dependencies used by future readers. Immutable versions preserve
+the contents at capture time, including malicious files or secrets. The
+management key controls all volumes; use separate trusted operators and state
+directories when management access must be isolated.
+
 ## Runtime support
 
 | Control | Docker (Linux) | Apple Container 1.7.1 / 1.4.1 | [Firecracker](firecracker.md) |

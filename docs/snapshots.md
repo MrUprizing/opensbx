@@ -56,8 +56,11 @@ Only restore on the original backend and platform, using the same execution DB.
 
 - Files, installed packages, modes, owners and supported links come from the
   exported root filesystem. Device nodes and ambiguous layer entries are
-  rejected. Images declaring volumes and additional persistent mounts are
-  unsupported. Runtime-managed mounts and tmpfs contents are not captured.
+  rejected. Images declaring volumes and unknown persistent mounts are
+  unsupported. Verified [managed volumes](volumes.md), their attachments,
+  runtime-managed mounts and tmpfs contents are excluded. Files in the root
+  filesystem underneath a mount can reappear in the copy. Data explicitly
+  copied from a volume to the root filesystem is captured.
 - CPU and memory inherit unless explicitly overridden. The stored security
   policy is a floor, including network, privileges, PID and storage controls.
   The current daemon minimum also applies. A stricter profile can be requested.

@@ -154,6 +154,15 @@ the relevant adapter, and OCI image operations in `internal/images`.
   unfinished captures, direct-clone staging and unpublished snapshots on startup
   under the execution DB lock. In-flight restores pin their immutable ID until
   provisioning returns. See [filesystem snapshots](snapshots.md).
+- For [volumes](volumes.md), SQLite reserves every attachment inside the
+  sandbox create transaction. A partial unique index enforces one writer.
+  Adoption preserves the reservation; confirmed rollback or removal releases
+  it. A version reserves an unpublished child row before checking the native
+  writer state. This blocks fresh writers, starts and restarts until the copy
+  is published or discarded. Native volume operations run outside transactions.
+  Startup reclaims unpublished storage by ID and ownership token. The new
+  tables require a fresh execution database; clean up with the previous binary
+  and keep existing state intact when changing `--data-dir`.
 
 ## Command identity and bounded observations
 

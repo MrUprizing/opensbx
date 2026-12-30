@@ -61,7 +61,8 @@ See [templates and one-off runs](docs/usage.md#templates-and-one-off-runs) and
 For repeated short tasks, use `opensbx start --prewarm` or prepare an already
 pulled image with `opensbx warm node:22-alpine`. See [single-use reserves and
 history controls](docs/usage.md#prewarming).
-Reuse a prepared filesystem with [snapshots and clones](docs/snapshots.md),
+Keep data across sandbox removal with [managed volumes](docs/volumes.md),
+reuse a prepared filesystem with [snapshots and clones](docs/snapshots.md),
 check [gVisor isolation](docs/gvisor.md), or use the [MCP agent tools](docs/mcp.md).
 Use `opensbx help exec` for options. Management never auto-starts the server.
 `opensbx stop` stops the daemon; `opensbx sandbox stop TARGET` stops one sandbox.

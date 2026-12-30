@@ -14,6 +14,11 @@ minimum profile, security controls and feature availability. Check
 `availability.snapshots` before cloning or capturing. If a required control
 is unavailable, stop rather than switching to a weaker profile.
 
+Check `availability.volumes`, `availability.volume_quota` and
+`availability.volume_versions` for [persistent storage](volumes.md).
+Pass `mounts` to `sandbox_create`, `sandbox_create_with_workspace`,
+`sandbox_ensure` or `sandbox_run`. A disposable run leaves its volumes intact.
+
 ## Run a command
 
 Choose the tool by the lifetime of the sandbox and command:
@@ -73,7 +78,7 @@ Run commands separately with `command_run` and `cwd` set to the destination.
 Use `sandbox_ensure` with `{"name":"frontend","image":"node:24","tags":{"project":"app"}}`
 to create a persistent sandbox or return a compatible owner. Add `start: true`
 to start a stopped sandbox. Supply the same effective security settings on
-each request; an image or policy mismatch returns `CONFLICT`. Creation options
+each request; an image, mount or policy mismatch returns `CONFLICT`. Creation options
 such as tags and environment apply only to a new sandbox. `sandbox_create`
 always requires a fresh name or generates one. Both tools, `sandbox_clone`
 and `snapshot_restore` return `action` and a `sandbox` object; use `sandbox.id`

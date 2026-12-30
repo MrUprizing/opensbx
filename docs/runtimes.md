@@ -53,6 +53,10 @@ Published ports may require macOS **Local Network** permission for
 
 ## Runtime differences
 
+- [Managed volumes and immutable versions](volumes.md) work with Docker
+  `runc`, Apple Container 1.7.1 and Firecracker. Apple and Firecracker support
+  explicit volume quotas. Docker rejects `--size`. Apple Container 1.4.1 and
+  Docker with gVisor report volumes as unavailable.
 - Docker with `runc`, Firecracker and Apple Container support [filesystem snapshots and
   clones](snapshots.md) of stopped sandboxes. With [gVisor](gvisor.md), copy
   out changes while the sandbox is running: stopping can discard them.

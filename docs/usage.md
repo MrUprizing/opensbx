@@ -229,9 +229,10 @@ two entries mean the target is ambiguous.
 existing one. Concurrent compatible requests share one sandbox. Each request
 resolves the local OCI image and compares its root and platform manifest,
 the effective security policy (including PID and storage limits) and runtime
-isolation. A changed image tag or different policy produces a conflict.
-Repeat any custom security flags on every call. The environment, ports, CPU,
-memory, TTL and tags apply only at creation. Reuse leaves the deadline alone.
+isolation. A changed image tag, different policy or different mounts produce
+a conflict. Repeat custom security flags and [volume mounts](volumes.md) on
+every call. The environment, ports, CPU, memory, TTL and tags apply only at
+creation. Reuse leaves the deadline alone.
 `--start` explicitly starts a stopped sandbox with the usual fresh deadline.
 Paused sandboxes stay paused. Use `sandbox resume` to resume them.
 
@@ -383,7 +384,8 @@ keep Docker Desktop's Resource Saver from stopping its VM. Use `opensbx warm
 rm --all` to release all reserves.
 
 The image reference, pinned OCI content and effective security policy must
-match. Published ports and creation environment overrides bypass prewarming.
+match. Published ports, [managed volumes](volumes.md) and creation environment
+overrides bypass prewarming.
 Docker images declaring `VOLUME` also bypass prewarming to avoid creating
 unused anonymous volumes. Other requests,
 including snapshot restores, follow normal creation. Prewarming starts real
@@ -557,7 +559,8 @@ helper response cannot undo a signal that was already delivered.
 New management commands default to readable output. `--json` returns structured
 API-shaped output; foreground exec returns **one** final `{command,stdout,stderr}`
 object even for nonzero guest exits, without raw log chunks. `--quiet/-q` prints
-only IDs for create, clone, sandbox ensure/list, snapshot create/ls and detached exec. `--json` and `--quiet` are
+only IDs for create, clone, sandbox ensure/list, snapshot create/ls, volume and
+volume version create/ls, and detached exec. `--json` and `--quiet` are
 incompatible; foreground exec cannot be quiet. Diagnostics go to stderr.
 
 Ctrl+C on an owned foreground exec cancels observation and makes a bounded,

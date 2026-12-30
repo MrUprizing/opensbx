@@ -71,9 +71,19 @@ jail hierarchy and their parents under administrative control. The helper
 is not setuid. The daemon passes the request, including the ownership
 token, over a private Unix socket on standard input, not as command-line
 arguments. The `sudo` policy must preserve that socket. The helper receives
-an open disk descriptor on the same channel and validates the operator,
+the root disk descriptor and up to eight optional volume descriptors on
+the same channel and validates the operator,
 disk type, limits and native identity. It never accepts a path to a program,
 kernel, initramfs or arbitrary host mount from the API.
+
+For [managed volumes](volumes.md), use a local data directory with `O_TMPFILE`,
+user extended attributes and POSIX ACLs. Each volume is a separate sparse
+ext4 file. The daemon formats only new empty disks. When a stopped writer
+leaves a journal to replay, the offline converter prepares the unpublished
+version inside a VM. Each reader gets a private disk with a read-only jail
+mount and a read-only guest filesystem. Budget space for those copies as well
+as the persistent versions. Stopping a reader removes its private copy.
+Rebuild both the launcher and guest kit before using mounts.
 
 ## Try it
 
