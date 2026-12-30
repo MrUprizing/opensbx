@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -75,6 +76,47 @@ func (s *Service) ListSnapshots(ctx context.Context) ([]sandbox.Snapshot, error)
 	return s.snaps.List(ctx)
 }
 
+func (s *Service) SnapshotTree(ctx context.Context) ([]sandbox.SnapshotNode, error) {
+	items, err := s.ListSnapshots(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return snapshotTree(items)
+}
+
+// Use an iterative preorder so a long chain of restores cannot exhaust the
+// stack or force clients to parse arbitrarily nested JSON. List is newest first.
+func snapshotTree(items []sandbox.Snapshot) ([]sandbox.SnapshotNode, error) {
+	known := make(map[sandbox.SnapshotID]bool, len(items))
+	for _, item := range items {
+		known[item.ID] = true
+	}
+	children := make(map[sandbox.SnapshotID][]sandbox.Snapshot)
+	var stack []sandbox.SnapshotNode
+	for _, item := range items {
+		parent := item.ParentSnapshotID
+		if parent != "" && known[parent] {
+			children[parent] = append(children[parent], item)
+		} else {
+			stack = append(stack, sandbox.SnapshotNode{Snapshot: item, MissingParent: parent != ""})
+		}
+	}
+	tree := make([]sandbox.SnapshotNode, 0, len(items))
+	for len(stack) > 0 {
+		i := len(stack) - 1
+		node := stack[i]
+		stack = stack[:i]
+		tree = append(tree, node)
+		for _, child := range children[node.Snapshot.ID] {
+			stack = append(stack, sandbox.SnapshotNode{Snapshot: child, Depth: node.Depth + 1})
+		}
+	}
+	if len(tree) != len(items) {
+		return nil, errors.New("invalid snapshot ancestry")
+	}
+	return tree, nil
+}
+
 func (s *Service) GetSnapshot(ctx context.Context, ref string) (sandbox.Snapshot, error) {
 	if s.snaps == nil {
 		return sandbox.Snapshot{}, sandbox.ErrUnsupported
@@ -105,7 +147,7 @@ func (s *Service) RestoreSnapshot(ctx context.Context, ref string, opts sandbox.
 	}
 	ctx, cancel := context.WithTimeout(ctx, 4*time.Minute)
 	defer cancel()
-	return s.snaps.Restore(ctx, ref, s.restore(ctx, "snapshot:", opts))
+	return s.snaps.Restore(ctx, ref, s.restore(ctx, false, opts))
 }
 
 func (s *Service) Clone(ctx context.Context, id sandbox.SandboxID, opts sandbox.CreateOptions) (sandbox.Created, error) {
@@ -114,21 +156,21 @@ func (s *Service) Clone(ctx context.Context, id sandbox.SandboxID, opts sandbox.
 	}
 	ctx, cancel := context.WithTimeout(ctx, 4*time.Minute)
 	defer cancel()
-	_, created, err := s.snaps.Capture(ctx, id, "", s.restore(ctx, "clone:"+string(id), opts))
+	_, created, err := s.snaps.Capture(ctx, id, "", s.restore(ctx, true, opts))
 	return created, err
 }
 
-func (s *Service) restore(ctx context.Context, source string, opts sandbox.CreateOptions) snapshots.Restore {
+func (s *Service) restore(ctx context.Context, clone bool, opts sandbox.CreateOptions) snapshots.Restore {
 	return func(snap sandbox.Snapshot, image sandbox.Image, base string) (sandbox.Created, error) {
 		req := provisionRequest{pinned: &image, base: base}
-		if source == "snapshot:" {
-			source += string(snap.ID)
+		if !clone {
+			opts.Image = "snapshot:" + string(snap.ID)
 			req.parent = snap.ID
 		} else {
+			opts.Image = "clone:" + string(snap.SandboxID)
 			req.clonedFrom = snap.SandboxID
 			req.parent = snap.ParentSnapshotID
 		}
-		opts.Image = source
 		if opts.Resources.MemoryMB == 0 {
 			opts.Resources.MemoryMB = snap.Resources.MemoryMB
 		}

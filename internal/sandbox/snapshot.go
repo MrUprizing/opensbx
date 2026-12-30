@@ -22,6 +22,14 @@ type SnapshotPolicy struct {
 	Expiration time.Duration
 }
 
+// SnapshotNode is in parent-first order. Deleted parents are represented by
+// their original immutable ID; a reused name never reattaches a branch.
+type SnapshotNode struct {
+	Snapshot      Snapshot
+	Depth         int
+	MissingParent bool
+}
+
 type Snapshot struct {
 	Trigger          string
 	ParentSnapshotID SnapshotID
@@ -42,6 +50,7 @@ type Snapshot struct {
 }
 
 type Snapshots interface {
+	SnapshotTree(context.Context) ([]SnapshotNode, error)
 	PruneSnapshots(context.Context, bool) (PruneReport, error)
 	CreateSnapshot(context.Context, SandboxID, string) (Snapshot, error)
 	ListSnapshots(context.Context) ([]Snapshot, error)

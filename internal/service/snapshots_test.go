@@ -67,6 +67,8 @@ func TestSnapshotServiceUnavailableUntilOpenSucceeds(t *testing.T) {
 	require.ErrorIs(t, err, sandbox.ErrUnsupported)
 	_, err = s.ListSnapshots(ctx)
 	require.ErrorIs(t, err, sandbox.ErrUnsupported)
+	_, err = s.SnapshotTree(ctx)
+	require.ErrorIs(t, err, sandbox.ErrUnsupported)
 	_, err = s.GetSnapshot(ctx, "base")
 	require.ErrorIs(t, err, sandbox.ErrUnsupported)
 	require.ErrorIs(t, s.DeleteSnapshot(ctx, "base"), sandbox.ErrUnsupported)
@@ -91,7 +93,7 @@ func TestFirecrackerProvisioningLimitsAndCapabilities(t *testing.T) {
 	_, err = s.Create(ctx, sandbox.CreateOptions{Image: warmRef, Resources: small})
 	require.ErrorIs(t, err, sandbox.ErrInvalidInput)
 	require.ErrorContains(t, err, "128 MiB")
-	restore := s.restore(ctx, "snapshot:", sandbox.CreateOptions{})
+	restore := s.restore(ctx, false, sandbox.CreateOptions{})
 	_, err = restore(sandbox.Snapshot{Resources: small, Security: sandbox.SecurityPolicy{Version: 1, Profile: "compatible", Network: "default"}}, sandbox.Image{}, "")
 	require.ErrorIs(t, err, sandbox.ErrInvalidInput)
 	require.ErrorContains(t, err, "128 MiB")
@@ -160,8 +162,30 @@ func TestRestoreAndCloneUsePinnedContentAndSourcePolicy(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, []sandbox.Snapshot{snap}, list)
 	require.NoError(t, s.DeleteSnapshot(ctx, string(snap.ID)))
+	child, err := s.CreateSnapshot(ctx, clone.ID, "base")
+	require.NoError(t, err)
+	require.Equal(t, restored.ID, child.ClonedFrom)
+	tree, err := s.SnapshotTree(ctx)
+	require.NoError(t, err)
+	require.Equal(t, []sandbox.SnapshotNode{{Snapshot: child, MissingParent: true}}, tree)
+	require.Equal(t, snap.ID, child.ParentSnapshotID)
+	require.NoError(t, s.DeleteSnapshot(ctx, string(child.ID)))
 	_, err = s.GetSnapshot(ctx, "base")
 	require.ErrorIs(t, err, sandbox.ErrSnapshotNotFound)
+}
+
+func TestSnapshotTreeKeepsSiblingOrderAndRejectsCycles(t *testing.T) {
+	a := sandbox.Snapshot{ID: "a"}
+	b := sandbox.Snapshot{ID: "b", ParentSnapshotID: "a"}
+	c := sandbox.Snapshot{ID: "c", ParentSnapshotID: "a"}
+	d := sandbox.Snapshot{ID: "d", ParentSnapshotID: "b"}
+	items := []sandbox.Snapshot{d, c, b, a}
+	tree, err := snapshotTree(items)
+	require.NoError(t, err)
+	require.Equal(t, []sandbox.SnapshotNode{{Snapshot: a}, {Snapshot: b, Depth: 1}, {Snapshot: d, Depth: 2}, {Snapshot: c, Depth: 1}}, tree)
+	items[3].ParentSnapshotID = "d"
+	_, err = snapshotTree(items)
+	require.ErrorContains(t, err, "ancestry")
 }
 
 func TestSnapshotSecurityOverridesCannotRelaxSource(t *testing.T) {

@@ -33,13 +33,13 @@ func TestDockerLimitsOnRestore(t *testing.T) {
 	snap := sandbox.Snapshot{ID: "base", Resources: sandbox.ResourceLimits{CPUs: 0.001, MemoryMB: 5},
 		Security: sandbox.SecurityPolicy{Version: 1, Profile: "compatible", Network: "default"}}
 	for _, override := range []sandbox.ResourceLimits{{CPUs: 1}, {MemoryMB: 512}} {
-		restore := s.restore(ctx, "snapshot:", sandbox.CreateOptions{Resources: override})
+		restore := s.restore(ctx, false, sandbox.CreateOptions{Resources: override})
 		_, err := restore(snap, image, "")
 		require.ErrorIs(t, err, sandbox.ErrInvalidInput)
 	}
 	require.Zero(t, cache.materializations)
 	require.Empty(t, engine.calls)
-	restore := s.restore(ctx, "snapshot:", sandbox.CreateOptions{Resources: sandbox.ResourceLimits{CPUs: 1, MemoryMB: 512}})
+	restore := s.restore(ctx, false, sandbox.CreateOptions{Resources: sandbox.ResourceLimits{CPUs: 1, MemoryMB: 512}})
 	_, err = restore(snap, image, "")
 	require.NoError(t, err)
 }
