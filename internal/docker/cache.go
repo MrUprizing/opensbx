@@ -135,12 +135,16 @@ func (c *Client) loadCacheArchive(ctx context.Context, path string) error {
 		return err
 	}
 	defer loaded.Close()
-	dec := json.NewDecoder(io.LimitReader(loaded, 16<<20))
+	return checkImageResponse(loaded)
+}
+
+func checkImageResponse(r io.Reader) error {
+	dec := json.NewDecoder(io.LimitReader(r, 16<<20))
 	for {
 		var message struct {
 			Error string `json:"error"`
 		}
-		err = dec.Decode(&message)
+		err := dec.Decode(&message)
 		if err == io.EOF {
 			return nil
 		}

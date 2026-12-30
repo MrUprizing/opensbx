@@ -37,12 +37,18 @@ func (c *Client) Create(ctx context.Context, req runtimeio.CreateSandboxRequest)
 		return response, err
 	}
 	// Verify image exists locally
-	exists, err := c.ImageExists(ctx, req.Image)
-	if err != nil {
-		return runtimeio.CreateSandboxResponse{}, err
+	image, err := c.cli.ImageInspect(ctx, req.Image)
+	if errdefs.IsNotFound(err) {
+		return response, sandbox.ErrImageNotFound
 	}
-	if !exists {
-		return runtimeio.CreateSandboxResponse{}, sandbox.ErrImageNotFound
+	if err != nil {
+		return response, err
+	}
+	if len(req.Mounts) > 0 {
+		if req.Warm || image.ID == "" || image.Config == nil || len(image.Config.Volumes) != 0 {
+			return response, fmt.Errorf("%w: managed mounts require a non-reserve image without declared volumes", sandbox.ErrUnsupported)
+		}
+		req.Image = image.ID
 	}
 
 	ports := normalizePorts(req.Ports)
@@ -86,15 +92,29 @@ func (c *Client) Create(ctx context.Context, req runtimeio.CreateSandboxRequest)
 	if name == "" {
 		name = generateUniqueName(func(candidate string) bool {
 			op.PublicName = candidate
-			err = repo.BeginCreate(op)
+			err = repo.BeginCreate(op, req.Mounts...)
+			if len(req.Mounts) > 0 && errors.Is(err, sandbox.ErrConflict) {
+				// Renaming cannot resolve an occupied writer or a pinned copy.
+				owner, lookupErr := repo.NamedOwner(op.RuntimeKind, candidate)
+				return owner != nil || errors.Is(lookupErr, sandbox.ErrConflict)
+			}
 			return errors.Is(err, sandbox.ErrConflict)
 		})
 	} else {
 		op.PublicName = name
-		err = repo.BeginCreate(op)
+		err = repo.BeginCreate(op, req.Mounts...)
 	}
 	if err != nil {
 		return response, err
+	}
+	hostCfg.Mounts, err = c.prepareMounts(ctx, req.Mounts, req.Security)
+	if err != nil {
+		// No native mutation was attempted. Release the reservation immediately.
+		cleanupErr := c.repo.DeleteOperation(op)
+		if cleanupErr != nil {
+			c.retryOperation(op)
+		}
+		return response, errors.Join(err, cleanupErr)
 	}
 	committed := false
 	defer func() {
@@ -137,14 +157,14 @@ func (c *Client) Create(ctx context.Context, req runtimeio.CreateSandboxRequest)
 	if err := c.repo.BindCreation(&op, result.ID); err != nil {
 		return response, err
 	}
-	if (req.Security.Constrained() || isolation == "gvisor") && len(result.Warnings) != 0 {
+	if (req.Security.Constrained() || isolation == "gvisor" || len(req.Mounts) > 0) && len(result.Warnings) != 0 {
 		return response, fmt.Errorf("%w: Docker returned a warning for a constrained sandbox", sandbox.ErrUnsupported)
 	}
 	created, err := c.cli.ContainerInspect(ctx, result.ID, moby.ContainerInspectOptions{})
 	if err != nil {
 		return response, err
 	}
-	if err := c.verifyOwnerSecurity(&owner, created.Container); err != nil {
+	if err := c.verifyOwnerSecurity(ctx, &owner, created.Container); err != nil {
 		return response, err
 	}
 
@@ -158,7 +178,7 @@ func (c *Client) Create(ctx context.Context, req runtimeio.CreateSandboxRequest)
 		return runtimeio.CreateSandboxResponse{}, err
 	}
 
-	if err := c.verifyOwnerSecurity(&owner, info.Container); err != nil {
+	if err := c.verifyOwnerSecurity(ctx, &owner, info.Container); err != nil {
 		return response, err
 	}
 	if err := verifyRunning(info.Container); err != nil {

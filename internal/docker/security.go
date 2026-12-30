@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/api/types/mount"
 	"github.com/moby/moby/api/types/system"
 	"opensbx/internal/database"
 	"opensbx/internal/sandbox"
@@ -49,11 +50,25 @@ func applySecurity(cfg *container.HostConfig, p sandbox.SecurityPolicy) {
 	}
 }
 
-func verifySecurity(info container.InspectResponse, p sandbox.SecurityPolicy) error {
+func verifySecurity(info container.InspectResponse, p sandbox.SecurityPolicy, mounts ...mount.Mount) error {
+	h := info.HostConfig
+	if len(mounts) > 0 {
+		if err := checkVolumeMounts(info, mounts); err != nil {
+			return err
+		}
+	} else {
+		// Compatible images may declare their own anonymous volumes, but
+		// explicit mounts always require a durable managed attachment.
+		if h != nil && (len(h.Mounts) > 0 || len(h.Binds) > 0 || len(h.VolumesFrom) > 0) {
+			return fmt.Errorf("%w: unexpected Docker mounts", sandbox.ErrUnsupported)
+		}
+		if len(info.Mounts) > 0 && (info.Config == nil || len(info.Config.Volumes) == 0) {
+			return fmt.Errorf("%w: unexpected Docker storage", sandbox.ErrUnsupported)
+		}
+	}
 	if !p.Constrained() {
 		return nil
 	}
-	h := info.HostConfig
 	switch {
 	case h == nil || h.Privileged:
 	case p.Network == "none" && (!h.NetworkMode.IsNone() || len(h.PortBindings) != 0 || h.PublishAllPorts ||
@@ -64,7 +79,7 @@ func verifySecurity(info container.InspectResponse, p sandbox.SecurityPolicy) er
 	case p.PIDs > 0 && (h.PidsLimit == nil || *h.PidsLimit != p.PIDs):
 	case p.TmpMiB > 0 && h.Tmpfs["/tmp"] != tmpOptions(p.TmpMiB):
 	case p.StorageMiB > 0 && h.StorageOpt["size"] != strconv.FormatInt(p.StorageMiB<<20, 10):
-	case (p.ReadOnly || p.StorageMiB > 0) && (info.Config == nil || len(info.Config.Volumes) != 0 || len(h.Binds) != 0 || len(h.Mounts) != 0):
+	case (p.ReadOnly || p.StorageMiB > 0) && (info.Config == nil || len(info.Config.Volumes) != 0):
 	default:
 		return nil
 	}
@@ -93,10 +108,10 @@ func (c *Client) verifyStoredSecurity(ctx context.Context, id string, info conta
 	if row == nil {
 		return sandbox.ErrNotFound
 	}
-	return c.verifyOwnerSecurity(row, info)
+	return c.verifyOwnerSecurity(ctx, row, info)
 }
 
-func (c *Client) verifyOwnerSecurity(row *database.Sandbox, info container.InspectResponse) error {
+func (c *Client) verifyOwnerSecurity(ctx context.Context, row *database.Sandbox, info container.InspectResponse) error {
 	if row.RuntimeKind != "docker" || !matchesOwner(info, row.NativeID, row.AttemptToken) || row.Security == nil {
 		return sandbox.ErrNotFound
 	}
@@ -106,7 +121,15 @@ func (c *Client) verifyOwnerSecurity(row *database.Sandbox, info container.Inspe
 	if err := verifyIsolation(info, row.Isolation); err != nil {
 		return err
 	}
-	return verifySecurity(info, *row.Security)
+	resolved, err := c.repo.WithContext(ctx).VolumeMounts(row.ID)
+	if err != nil {
+		return err
+	}
+	mounts, err := c.prepareMounts(ctx, resolved, *row.Security)
+	if err != nil {
+		return err
+	}
+	return verifySecurity(info, *row.Security, mounts...)
 }
 
 func matchesOwner(info container.InspectResponse, id, token string) bool {

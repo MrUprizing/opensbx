@@ -148,6 +148,7 @@ func (c *Client) probeCapabilities(ctx context.Context, requested string) (sandb
 		Platform: sandbox.Platform{OS: info.Info.OSType, Architecture: arch},
 		Pause:    true, FractionalCPU: true, Security: security,
 		Snapshots: runc, Workspace: true,
+		Volumes:     sandbox.VolumeCapabilities{Enabled: runc, Versions: runc},
 		ElasticWarm: runc && info.Info.MemoryLimit && info.Info.SwapLimit && info.Info.CPUCfsQuota && info.Info.CPUCfsPeriod,
 	}, nil
 }

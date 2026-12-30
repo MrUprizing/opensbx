@@ -37,10 +37,12 @@ func (c *Client) ExportRootFS(ctx context.Context, id string, dst io.Writer) (sa
 	if h == nil || (h.Runtime != "runc" && h.Runtime != "io.containerd.runc.v2") {
 		return limits, fmt.Errorf("%w: snapshots require runc", sandbox.ErrUnsupported)
 	}
-	if len(info.Mounts) != 0 || len(info.Config.Volumes) != 0 || len(h.Binds) != 0 || len(h.Mounts) != 0 {
+	if len(info.Config.Volumes) != 0 {
 		return limits, fmt.Errorf("%w: cannot snapshot mounted storage", sandbox.ErrUnsupported)
 	}
-	if err := c.verifyStoredSecurity(ctx, id, info); err != nil {
+	// ContainerExport excludes mounted data. Only allow mounts that still
+	// match the persisted attachment and its native ownership token.
+	if err := c.verifyOwnerSecurity(ctx, row, info); err != nil {
 		return limits, err
 	}
 	stream, err := c.cli.ContainerExport(ctx, id, moby.ContainerExportOptions{})

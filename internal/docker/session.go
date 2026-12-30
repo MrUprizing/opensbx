@@ -38,7 +38,7 @@ func (c *Client) attachSession(ctx context.Context, id string, opts moby.ExecCre
 	if row == nil {
 		return "", empty, sandbox.ErrNotFound
 	}
-	if err := c.verifyOwnerSecurity(row, native); err != nil {
+	if err := c.verifyOwnerSecurity(ctx, row, native); err != nil {
 		return "", empty, err
 	}
 	if !isRunning(native.State) {

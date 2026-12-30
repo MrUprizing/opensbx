@@ -83,5 +83,5 @@ func (c *Client) inspectWarm(ctx context.Context, row *database.Sandbox, limits 
 		(h.Runtime != "runc" && h.Runtime != "io.containerd.runc.v2")) {
 		return info, sandbox.ErrUnsupported
 	}
-	return info, c.verifyOwnerSecurity(row, info)
+	return info, c.verifyOwnerSecurity(ctx, row, info)
 }

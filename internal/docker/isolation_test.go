@@ -45,6 +45,7 @@ func TestDockerIsolationSelectionAndSnapshots(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, tc.want, caps.Isolation)
 			require.Equal(t, tc.snapshots, caps.Snapshots)
+			require.Equal(t, sandbox.VolumeCapabilities{Enabled: tc.snapshots, Versions: tc.snapshots}, caps.Volumes)
 			require.Equal(t, tc.want != "gvisor", caps.Security.Storage)
 			created, err := c.Create(t.Context(), fixtureCreateRequest(t, "alpine"))
 			require.NoError(t, err)

@@ -11,7 +11,7 @@ import (
 )
 
 func (c *Client) Routing(ctx context.Context, id string) (runtimeio.RoutingState, error) {
-	row, err := c.repo.FindByID(id)
+	row, err := c.repo.WithContext(ctx).FindByNativeID(id)
 	if err != nil {
 		return runtimeio.RoutingState{}, err
 	}
@@ -22,7 +22,7 @@ func (c *Client) Routing(ctx context.Context, id string) (runtimeio.RoutingState
 	if err != nil {
 		return runtimeio.RoutingState{}, wrapNotFound(err)
 	}
-	if err := c.verifyOwnerSecurity(row, info.Container); err != nil {
+	if err := c.verifyOwnerSecurity(ctx, row, info.Container); err != nil {
 		return runtimeio.RoutingState{}, err
 	}
 	if info.Container.State == nil || info.Container.NetworkSettings == nil {
