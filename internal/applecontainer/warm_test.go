@@ -1,9 +1,12 @@
 package applecontainer
 
 import (
+	"context"
+	"fmt"
 	"io"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"opensbx/internal/database"
@@ -12,6 +15,86 @@ import (
 
 	"github.com/stretchr/testify/require"
 )
+
+func TestExpirySampleFailureDoesNotConsumeDeadline(t *testing.T) {
+	const stats = `[{"id":"` + fixtureID + `","cpuUsageUsec":2,"memoryUsageBytes":10,"memoryLimitBytes":40,"numProcesses":2}]`
+	r := &synchronizedRunner{t: t}
+	c, repo, db := lifecycleFixture(t, r)
+	row, _ := warmFixture(c.now())
+	require.NoError(t, repo.CreateOwnership(row))
+	row.Publication = &sandbox.Publication{Started: c.now()}
+	require.NoError(t, repo.ClaimWarm(row, false, c.now(), c.now().Add(time.Minute)))
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var calls int
+	r.run = func(_ context.Context, args []string, _ io.Reader, out, _ io.Writer) error {
+		calls++
+		switch calls {
+		case 1:
+			return io.EOF
+		case 2:
+			cancel()
+		}
+		_, err := io.WriteString(out, stats)
+		return err
+	}
+	synctest.Test(t, func(t *testing.T) {
+		c.scheduleDeadline(fixtureID, c.now().Add(time.Minute), time.Minute)
+		defer c.clearTimer(fixtureID)
+		entry := c.getTimerEntry(fixtureID)
+		time.Sleep(time.Minute - sampleLead)
+		synctest.Wait()
+		require.Equal(t, 1, calls)
+		c.sampleBeforeExpiry(ctx, fixtureID, entry)
+		c.sampleBeforeExpiry(ctx, fixtureID, entry)
+		require.Equal(t, 2, calls)
+		require.NoError(t, db.Exec("CREATE TRIGGER reject BEFORE UPDATE ON sandbox_sessions BEGIN SELECT RAISE(ABORT,'disk full'); END").Error)
+		c.sampleBeforeExpiry(t.Context(), fixtureID, entry)
+		require.Equal(t, 3, calls)
+		h, err := repo.Events("container", row.ID)
+		require.NoError(t, err)
+		require.Nil(t, h.Sessions[0].SampledAt)
+		require.Same(t, entry, c.getTimerEntry(fixtureID))
+	})
+}
+
+func TestWarmUsageAndRenewalDuringFinalSample(t *testing.T) {
+	r := &synchronizedRunner{t: t}
+	c, repo, _ := lifecycleFixture(t, r)
+	row, action := warmFixture(c.now())
+	require.NoError(t, repo.CreateOwnership(row))
+	action.Claim, action.Resources, action.TTL, action.ProvisioningStarted = true, action.Image.Resources, time.Minute, c.now()
+	var samples int
+	r.run = func(ctx context.Context, args []string, _ io.Reader, out, _ io.Writer) error {
+		if args[0] == "list" {
+			_, err := io.WriteString(out, listJSON(fixtureID, "running", "[]"))
+			return err
+		}
+		require.Equal(t, "stats", args[0])
+		samples++
+		if samples == 2 {
+			// The real two-second CLI call must not prevent renewal.
+			require.NoError(t, c.RenewExpiration(t.Context(), fixtureID, 180))
+		}
+		_, err := fmt.Fprintf(out, `[{"id":%q,"cpuUsageUsec":%d,"memoryUsageBytes":10,"memoryLimitBytes":40,"numProcesses":2}]`, fixtureID, samples*10)
+		return err
+	}
+	require.NoError(t, c.HandleWarm(t.Context(), fixtureID, action))
+	defer c.clearTimer(fixtureID)
+	old := c.getTimerEntry(fixtureID)
+	c.sampleBeforeExpiry(t.Context(), fixtureID, old)
+	c.sampleBeforeExpiry(t.Context(), fixtureID, old)
+	h, err := repo.Events("container", row.ID)
+	require.NoError(t, err)
+	require.Len(t, h.Sessions, 1)
+	require.Nil(t, h.Sessions[0].SampledAt)
+	c.sampleBeforeExpiry(t.Context(), fixtureID, c.getTimerEntry(fixtureID))
+	h, err = repo.Events("container", row.ID)
+	require.NoError(t, err)
+	require.Equal(t, 3, samples)
+	require.EqualValues(t, 20000, *h.Sessions[0].CPUNS)
+	require.Nil(t, h.Sessions[0].RXBytes)
+}
 
 func warmFixture(now time.Time) (database.Sandbox, runtimeio.WarmAction) {
 	row := fixtureOwner()
@@ -50,6 +133,7 @@ func TestHandleWarmCheckClaimAndStaleDiscard(t *testing.T) {
 			require.NoError(t, c.HandleWarm(t.Context(), fixtureID, action))
 			want := c.now().Add(action.TTL)
 			require.Equal(t, want, expirationDeadline(c.getTimerEntry(fixtureID)))
+			c.sampleBeforeExpiry(t.Context(), fixtureID, c.getTimerEntry(fixtureID))
 			c.expireLocked(t.Context(), fixtureID, idle)
 			require.ErrorIs(t, c.HandleWarm(t.Context(), fixtureID, action), sandbox.ErrNotFound)
 			discard := runtimeio.WarmAction{ID: action.ID, Discard: true}

@@ -232,6 +232,20 @@ func TestStartupRegistersDeadlinesBeforeNativeWorkAndSkipsPendingOwners(t *testi
 	require.Equal(t, []string{"due"}, stopped)
 }
 
+func TestUnavailableDiagnosticsPreserveRecoveryFailure(t *testing.T) {
+	repo, db := runtimeRepository(t)
+	op := database.Operation{ID: "create", Kind: "create", PublicID: "app", RuntimeKind: "docker", Token: "first"}
+	require.NoError(t, repo.BeginCreate(op))
+	require.NoError(t, db.Exec(`CREATE TRIGGER reject BEFORE UPDATE OF retry_count ON operations
+		BEGIN SELECT RAISE(ABORT,'disk full'); END`).Error)
+	var queue RecoveryQueue
+	defer queue.Stop()
+	offline := errors.New("offline")
+	queue.ScheduleOperation(op, &Lifecycle{}, repo, func(context.Context, database.Operation) error { return offline }, &sync.Map{})
+	require.ErrorIs(t, queue.Run(t.Context(), op.ID), offline)
+	require.NoError(t, repo.ValidateOperation(op))
+}
+
 func TestRecoveryReloadsIntentAfterWaitingForOwnership(t *testing.T) {
 	_, _, _, repo := newAdapterFixture(t)
 	var lifecycle Lifecycle

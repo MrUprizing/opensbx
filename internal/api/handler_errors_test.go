@@ -149,6 +149,19 @@ func (s *cancelableWaitStub) WaitCommand(ctx context.Context, sandboxID, command
 	return s.wait(ctx, sandboxID, commandID)
 }
 
+func TestWaitStreamDisconnectBeforeInitialStatus(t *testing.T) {
+	r := newRouter(&stub{
+		getCommand: func(string, string) (models.CommandDetail, error) { return models.CommandDetail{ID: "cmd-1"}, nil },
+		waitCommand: func(string, string) (models.CommandDetail, error) {
+			t.Fatal("wait started after disconnect")
+			return models.CommandDetail{}, nil
+		},
+	})
+	w := &failingResponseWriter{header: make(http.Header)}
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/v1/sandboxes/sb/cmd/cmd-1?wait=true", nil))
+	require.Contains(t, w.Header().Get("Content-Type"), "application/x-ndjson")
+}
+
 func TestWaitStreamCancellationStopsWaitingWithoutEmittingCompletion(t *testing.T) {
 	waiting := make(chan struct{})
 	finished := make(chan struct{})

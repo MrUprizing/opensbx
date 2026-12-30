@@ -31,12 +31,15 @@ type Event struct {
 }
 
 type SessionRecord struct {
-	ID                       int64
-	StartedAt                time.Time
-	EndedAt                  *time.Time
-	Reason                   string
-	DurationMS               *int64
-	Commands, FailedCommands int64
+	ID                                       int64
+	StartedAt                                time.Time
+	EndedAt                                  *time.Time
+	Reason                                   string
+	DurationMS                               *int64
+	Commands, FailedCommands                 int64
+	MemoryMiB                                int64
+	PeakMemoryBytes, CPUNS, RXBytes, TXBytes *int64
+	SampledAt                                *time.Time
 }
 
 type PendingOperation struct {

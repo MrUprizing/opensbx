@@ -81,6 +81,8 @@ func (c *Client) ListDir(ctx context.Context, id, path string) (string, error) {
 type statsSample struct {
 	ID             string   `json:"id"`
 	CPU            *uint64  `json:"cpuUsageUsec"`
+	RX             *uint64  `json:"networkRxBytes"`
+	TX             *uint64  `json:"networkTxBytes"`
 	CPUUtilization *float64 `json:"cpuUtilization"`
 	Memory         *uint64  `json:"memoryUsageBytes"`
 	Limit          *uint64  `json:"memoryLimitBytes"`
@@ -103,6 +105,24 @@ func (c *Client) sample(ctx context.Context, id string) (statsSample, time.Time,
 	}
 	return s, at, nil
 }
+
+func (s statsSample) stats() runtimeio.SandboxStats {
+	counters := sandbox.Counters{RXBytes: s.RX, TXBytes: s.TX}
+	if *s.CPU <= math.MaxUint64/1000 {
+		counters.CPUNS = new(*s.CPU * 1000)
+	}
+	return runtimeio.SandboxStats{Counters: counters, PIDs: *s.PIDs,
+		Memory: runtimeio.MemoryUsage{Usage: *s.Memory, Limit: *s.Limit, Percent: float64(*s.Memory) / float64(*s.Limit) * 100}}
+}
+
+func (c *Client) usage(ctx context.Context, id string) (runtimeio.SandboxStats, error) {
+	s, _, err := c.sample(ctx, id)
+	if err != nil {
+		return runtimeio.SandboxStats{}, err
+	}
+	return s.stats(), nil
+}
+
 func (c *Client) Stats(ctx context.Context, id string) (runtimeio.SandboxStats, error) {
 	var result runtimeio.SandboxStats
 	initial, err := c.lookup(ctx, id)
@@ -149,8 +169,7 @@ func (c *Client) Stats(ctx context.Context, id string) (runtimeio.SandboxStats, 
 	if string(current.Status.StartedDate) != string(initial.Status.StartedDate) {
 		return result, errors.New("sandbox restarted during Apple stats sampling")
 	}
+	result = latest.stats()
 	result.CPU = cpuPercent
-	result.Memory = runtimeio.MemoryUsage{Usage: *latest.Memory, Limit: *latest.Limit, Percent: float64(*latest.Memory) / float64(*latest.Limit) * 100}
-	result.PIDs = *latest.PIDs
 	return result, nil
 }

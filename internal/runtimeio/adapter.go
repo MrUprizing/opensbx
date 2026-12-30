@@ -302,6 +302,5 @@ func (a *Adapter) Stats(ctx context.Context, id sandbox.SandboxID) (sandbox.Stat
 	if err != nil {
 		return sandbox.Stats{}, err
 	}
-	item, err := a.engine.Stats(ctx, row.NativeID)
-	return sandbox.Stats{CPU: item.CPU, Memory: sandbox.MemoryUsage{Usage: item.Memory.Usage, Limit: item.Memory.Limit, Percent: item.Memory.Percent}, PIDs: item.PIDs}, err
+	return a.engine.Stats(ctx, row.NativeID)
 }

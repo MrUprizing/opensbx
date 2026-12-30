@@ -249,6 +249,46 @@ func BenchmarkSQLiteInspection(b *testing.B) {
 	}
 }
 
+func BenchmarkSQLiteSessionUsage(b *testing.B) {
+	r := openBenchmarkRepository(b, filepath.Join(b.TempDir(), "sessions.db"))
+	now := time.Now()
+	row := Sandbox{ID: "example", Publication: &sandbox.Publication{Started: now}}
+	if err := publishMetadata(r.db, row, false, now); err != nil {
+		b.Fatal(err)
+	}
+	s := UsageSample{SessionID: 1, At: now, Stats: sandbox.Stats{Memory: sandbox.MemoryUsage{Usage: 1024, Limit: 2048},
+		Counters: sandbox.Counters{CPUNS: new(uint64(42)), RXBytes: new(uint64(23)), TXBytes: new(uint64(0))}}}
+	for i := range 127 {
+		if err := recordTransition(r.db, Operation{PublicID: row.ID, Kind: "restart", FinalSample: &s}, now.Add(time.Duration(i)*time.Second), true, false); err != nil {
+			b.Fatal(err)
+		}
+		s.SessionID++
+	}
+	b.Run("observe", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			id, err := r.ActiveSession(row.ID)
+			if err != nil || id != 128 {
+				b.Fatal(id, err)
+			}
+			s.At = time.Now()
+			*s.Stats.Counters.CPUNS += 1000
+			if err := r.ObserveUsage(row.ID, s); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
+	b.Run("history-128", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			rows, err := readSessions(r.db, row.ID)
+			if err != nil || len(rows) != 128 || rows[0].CPUNS == nil {
+				b.Fatal(len(rows), err)
+			}
+		}
+	})
+}
+
 func BenchmarkSQLiteRepositoryCommandHistory(b *testing.B) {
 	benchmarkSQLiteRepository(b, func(repo *Repository) error {
 		sandboxID := "public-000000"

@@ -34,6 +34,7 @@ type Config struct {
 }
 
 type Stats struct {
+	Counters           sandbox.Counters `json:",omitzero"`
 	CPU                float64
 	Usage, Limit, PIDs uint64
 }
@@ -44,18 +45,19 @@ type Result struct {
 }
 
 type Frame struct {
-	Kind    string
-	Config  *Config                 `json:",omitempty"`
-	Process *sandbox.ProcessRequest `json:",omitempty"`
-	Window  sandbox.Window          `json:",omitzero"`
-	ID      string                  `json:",omitempty"`
-	Signal  int                     `json:",omitempty"`
-	Path    string                  `json:",omitempty"`
-	Stats   *Stats                  `json:",omitempty"`
-	Result  *Result                 `json:",omitempty"`
-	Results map[string]Result       `json:",omitempty"`
-	Message string                  `json:",omitempty"`
-	Data    []byte                  `json:"-"`
+	SingleSample bool `json:",omitempty"`
+	Kind         string
+	Config       *Config                 `json:",omitempty"`
+	Process      *sandbox.ProcessRequest `json:",omitempty"`
+	Window       sandbox.Window          `json:",omitzero"`
+	ID           string                  `json:",omitempty"`
+	Signal       int                     `json:",omitempty"`
+	Path         string                  `json:",omitempty"`
+	Stats        *Stats                  `json:",omitempty"`
+	Result       *Result                 `json:",omitempty"`
+	Results      map[string]Result       `json:",omitempty"`
+	Message      string                  `json:",omitempty"`
+	Data         []byte                  `json:"-"`
 }
 
 func limit(kind string) int {

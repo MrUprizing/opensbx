@@ -137,9 +137,17 @@ func (c *Client) Stats(ctx context.Context, id string) (runtimeio.SandboxStats, 
 	if _, err := c.inspectOwned(ctx, id); err != nil {
 		return runtimeio.SandboxStats{}, err
 	}
+	return c.readStats(ctx, id, true)
+}
+
+func (c *Client) usage(ctx context.Context, id string) (runtimeio.SandboxStats, error) {
+	return c.readStats(ctx, id, false)
+}
+
+func (c *Client) readStats(ctx context.Context, id string, previousSample bool) (runtimeio.SandboxStats, error) {
 	result, err := c.cli.ContainerStats(ctx, id, moby.ContainerStatsOptions{
 		Stream:                false,
-		IncludePreviousSample: true,
+		IncludePreviousSample: previousSample,
 	})
 	if err != nil {
 		return runtimeio.SandboxStats{}, wrapNotFound(err)
@@ -168,8 +176,24 @@ func (c *Client) Stats(ctx context.Context, id string) (runtimeio.SandboxStats, 
 		memPercent = float64(raw.MemoryStats.Usage) / float64(raw.MemoryStats.Limit) * 100.0
 	}
 
+	var counters sandbox.Counters
+	if current.SystemUsage != 0 || current.CPUUsage.TotalUsage != 0 {
+		counters.CPUNS = &current.CPUUsage.TotalUsage
+	}
+	if len(raw.Networks) > 0 {
+		var rx, tx uint64
+		for _, n := range raw.Networks {
+			if n.RxBytes > math.MaxUint64-rx || n.TxBytes > math.MaxUint64-tx {
+				return runtimeio.SandboxStats{}, fmt.Errorf("network counters overflow")
+			}
+			rx += n.RxBytes
+			tx += n.TxBytes
+		}
+		counters.RXBytes, counters.TXBytes = &rx, &tx
+	}
 	return runtimeio.SandboxStats{
-		CPU: math.Round(cpuPercent*100) / 100, // 2 decimal places
+		Counters: counters,
+		CPU:      math.Round(cpuPercent*100) / 100, // 2 decimal places
 		Memory: runtimeio.MemoryUsage{
 			Usage:   raw.MemoryStats.Usage,
 			Limit:   raw.MemoryStats.Limit,

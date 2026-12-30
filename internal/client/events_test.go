@@ -1,16 +1,68 @@
 package client
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	"opensbx/models"
 )
+
+func TestFollowEventsRetryBoundaries(t *testing.T) {
+	for _, tc := range []struct {
+		mode, want string
+		attempts   int
+	}{
+		{"unauthorized", "401", 1},
+		{"wrong media", "expected an event stream", 1},
+		{"eof", "disconnected", 6},
+		{"offline after frame", "offline", 6},
+		{"cancel during read", "context canceled", 1},
+		{"cancel during backoff", "context canceled", 1},
+	} {
+		t.Run(tc.mode, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				c, err := New("127.0.0.1:9999", "test")
+				require.NoError(t, err)
+				defer c.Close()
+				attempts := 0
+				c.streamHTTP.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+					attempts++
+					status, media, body := http.StatusOK, "text/event-stream", ""
+					switch tc.mode {
+					case "unauthorized":
+						status = http.StatusUnauthorized
+					case "wrong media":
+						media = "application/json"
+					case "cancel during read":
+						cancel()
+					case "cancel during backoff":
+						time.AfterFunc(time.Millisecond, cancel)
+					case "offline after frame":
+						if attempts > 1 {
+							require.Equal(t, "8", r.Header.Get("Last-Event-ID"))
+							return nil, errors.New("offline")
+						}
+						body = "id: 8\n\n"
+					}
+					return &http.Response{StatusCode: status, Header: http.Header{"Content-Type": {media}}, Body: io.NopCloser(strings.NewReader(body))}, nil
+				})
+				require.ErrorContains(t, c.FollowEvents(ctx, nil), tc.want)
+				require.Equal(t, tc.attempts, attempts)
+			})
+		})
+	}
+}
 
 func TestFollowEventsReplaysPartialFrame(t *testing.T) {
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

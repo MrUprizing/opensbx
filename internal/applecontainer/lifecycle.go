@@ -67,6 +67,9 @@ func (c *Client) finishStop(ctx context.Context, repo *database.Repository, op d
 			if err := repo.ObserveRunning(&op); err != nil {
 				return false, err
 			}
+			if op.StopReason == "manual" {
+				c.sampleFinal(ctx, &op)
+			}
 		}
 		err := c.stopNative(ctx, op.NativeID)
 		missing = errors.Is(err, sandbox.ErrNotFound)
@@ -189,6 +192,7 @@ func (c *Client) start(ctx context.Context, id string, restart bool) (runtimeio.
 		}
 	}
 	if restart && info.Status.State != "stopped" {
+		c.sampleFinal(ctx, op)
 		if _, err := c.run(ctx, nil, "stop", id); err != nil {
 			return runtimeio.RestartResponse{}, err
 		}

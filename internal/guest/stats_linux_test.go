@@ -55,10 +55,25 @@ func TestSampleProcCounters(t *testing.T) {
 				}
 				require.NoError(t, err)
 				require.Equal(t, 60.0, stats.CPU)
+				require.EqualValues(t, 1950000000, *stats.Counters.CPUNS)
+				require.Nil(t, stats.Counters.RXBytes)
 				require.EqualValues(t, 100*1024, stats.Limit)
 				require.EqualValues(t, 75*1024, stats.Usage)
 				require.EqualValues(t, 35, stats.PIDs)
 			})
 		})
+	}
+}
+
+func TestGuestInterfaceCounters(t *testing.T) {
+	proc := fstest.MapFS{"net/dev": {Data: []byte("lo: 7 0 0 0 0 0 0 0 7 0 0 0 0 0 0 0\n eth0: 91 0 0 0 0 0 0 0 25 0 0 0 0 0 0 0\n")}}
+	rx, tx := networkBytes(proc)
+	require.EqualValues(t, 91, *rx)
+	require.EqualValues(t, 25, *tx)
+	for _, body := range []string{"eth0: 10", "eth0: x 0 0 0 0 0 0 0 25 0 0 0 0 0 0 0"} {
+		proc["net/dev"].Data = []byte(body)
+		rx, tx = networkBytes(proc)
+		require.Nil(t, rx)
+		require.Nil(t, tx)
 	}
 }

@@ -11,6 +11,7 @@ import (
 // WarmAction is private to the native boundary. Check, claim and discard all
 // re-read ownership under the same lock as expiration and verified deletion.
 type WarmAction struct {
+	baseline                  sandbox.Counters
 	ProvisioningStarted       time.Time
 	SnapshotPolicy            sandbox.SnapshotPolicy
 	Name                      string
@@ -30,7 +31,7 @@ func (action WarmAction) Finish(repo *database.Repository, row *database.Sandbox
 	}
 	now := clock()
 	deadline := now.Add(action.TTL)
-	row.Publication = &sandbox.Publication{Started: action.ProvisioningStarted, Resources: action.Resources, TTL: action.TTL}
+	row.Publication = &sandbox.Publication{Started: action.ProvisioningStarted, Resources: action.Resources, TTL: action.TTL, Baseline: action.baseline}
 	if err := repo.ClaimWarm(*row, action.Ephemeral, now, deadline); err != nil {
 		return err
 	}

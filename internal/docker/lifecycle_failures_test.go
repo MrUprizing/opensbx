@@ -136,6 +136,19 @@ func TestOwnershipFailurePreservesIntentWithoutMutation(t *testing.T) {
 	}
 }
 
+func TestRestartRequiresDurableBootEvidence(t *testing.T) {
+	c, f := newOwnedFixture(t)
+	require.NoError(t, f.db.Exec(`CREATE TRIGGER reject BEFORE UPDATE OF previous_boot ON operations
+		BEGIN SELECT RAISE(ABORT,'disk full'); END`).Error)
+	_, err := c.Restart(t.Context(), f.containerID)
+	require.ErrorContains(t, err, "disk full")
+	require.Equal(t, []string{"GET /containers/container-1/json"}, f.requests)
+	op, err := c.repo.Pending("docker", f.containerID)
+	require.NoError(t, err)
+	require.NotNil(t, op)
+	require.Empty(t, op.PreviousBoot)
+}
+
 func TestStopAndRecoveryPreserveIntentUntilDatabaseCommit(t *testing.T) {
 	for _, state := range []string{"missing", "stopped", "running", "restart", "delete"} {
 		t.Run(state, func(t *testing.T) {

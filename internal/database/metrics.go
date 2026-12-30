@@ -1,6 +1,8 @@
 package database
 
 import (
+	"database/sql"
+	"math"
 	"time"
 
 	"opensbx/internal/sandbox"
@@ -44,14 +46,69 @@ func (r *Repository) ImageMetrics(runtime string) ([]sandbox.ImageMetrics, error
 	return result, rows.Err()
 }
 
-func (r *Repository) ObserveMemory(id string, bytes int64) error {
-	return r.db.Exec(`UPDATE sandbox_metadata SET peak_memory_bytes = ?
-		WHERE sandbox_id = ? AND (peak_memory_bytes IS NULL OR peak_memory_bytes < ?)`, bytes, id, bytes).Error
+type UsageSample struct {
+	SessionID int64
+	At        time.Time
+	Stats     sandbox.Stats
+}
+
+// Pin the session before native I/O. The lifecycle path already holds the
+// native lock; ordinary stats must also exclude in-flight transitions.
+func (r *Repository) ActiveSession(id string) (int64, error) {
+	var session int64
+	err := r.db.Raw(`SELECT session_id FROM sandbox_metadata
+		WHERE sandbox_id=? AND active_since_ms IS NOT NULL`, id).Row().Scan(&session)
+	if err == sql.ErrNoRows {
+		return 0, nil
+	}
+	return session, err
+}
+
+func (r *Repository) ObserveUsage(id string, s UsageSample) error {
+	return r.db.Transaction(func(tx *gorm.DB) error { return recordUsage(tx, id, s, false) })
+}
+
+func counter(n *uint64) *int64 {
+	if n == nil || *n > math.MaxInt64 {
+		return nil
+	}
+	return new(int64(*n))
+}
+
+// Keep a high-water mark per counter. Concurrent observations can complete
+// out of order, and a reset must never produce a negative delta.
+func recordUsage(tx *gorm.DB, id string, s UsageSample, locked bool) error {
+	if s.SessionID == 0 || s.Stats.Memory.Limit == 0 || s.Stats.Memory.Usage > s.Stats.Memory.Limit || s.Stats.Memory.Usage > math.MaxInt64 {
+		return nil
+	}
+	c := s.Stats.Counters
+	mem := int64(s.Stats.Memory.Usage)
+	q := `UPDATE sandbox_sessions SET
+		peak_memory_bytes=max(coalesce(peak_memory_bytes,0),?),
+		cpu_ns=nullif(max(coalesce(cpu_ns,-1),coalesce(?-base_cpu_ns,-1)),-1),
+		rx_bytes=nullif(max(coalesce(rx_bytes,-1),coalesce(?-base_rx_bytes,-1)),-1),
+		tx_bytes=nullif(max(coalesce(tx_bytes,-1),coalesce(?-base_tx_bytes,-1)),-1),
+		sampled_ms=max(coalesce(sampled_ms,0),?)
+		WHERE sandbox_id=? AND id=? AND reason=''`
+	if !locked {
+		q += ` AND NOT EXISTS(SELECT 1 FROM operations WHERE public_id=sandbox_sessions.sandbox_id)`
+	}
+	result := tx.Exec(q, mem, counter(c.CPUNS), counter(c.RXBytes), counter(c.TXBytes), s.At.UnixMilli(), id, s.SessionID)
+	if result.Error != nil || result.RowsAffected == 0 {
+		return result.Error
+	}
+	return tx.Exec(`UPDATE sandbox_metadata SET peak_memory_bytes = ?
+		WHERE sandbox_id = ? AND (peak_memory_bytes IS NULL OR peak_memory_bytes < ?)`, mem, id, mem).Error
 }
 
 // Count allocated wall time (including pauses) across managed lifecycles.
 // Never infer an interval from an unobserved exit or a missing guest.
 func recordTransition(tx *gorm.DB, op Operation, now time.Time, started, stopped bool) error {
+	if op.FinalSample != nil {
+		if err := recordUsage(tx, op.PublicID, *op.FinalSample, true); err != nil {
+			return err
+		}
+	}
 	if err := closeSession(tx, op, now, started, stopped); err != nil {
 		return err
 	}
@@ -68,7 +125,7 @@ func recordTransition(tx *gorm.DB, op Operation, now time.Time, started, stopped
 			active_since_ms = ? WHERE sandbox_id = ?`, now, end, warning, op.Kind, ms, ms, ms, op.PublicID).Error; err != nil {
 			return err
 		}
-		return openSession(tx, op.PublicID)
+		return openSession(tx, op.PublicID, nil)
 	default:
 		return tx.Exec(`UPDATE sandbox_metadata SET active_since_ms = NULL,deadline_ms=NULL,warning_ms=NULL WHERE sandbox_id = ? AND active_since_ms IS NOT NULL`, op.PublicID).Error
 	}

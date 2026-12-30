@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 	"opensbx/internal/sandbox"
 	"opensbx/internal/testsupport"
 )
@@ -41,6 +43,7 @@ func TestRestartEvidenceAndLateCommand(t *testing.T) {
 			require.Equal(t, now, *m.LastStartedAt)
 		}
 	}
+	require.NoError(t, r.RecordDirectExit(row.ID, now, time.Now(), 1))
 	require.NoError(t, r.db.Exec(`CREATE TRIGGER reject_result BEFORE INSERT ON event_feed BEGIN SELECT RAISE(ABORT,'reject result'); END`).Error)
 	require.ErrorContains(t, r.UpdateCommandFinished("cmd", 7, now.UnixMilli()+99), "reject result")
 	require.NoError(t, r.db.Exec(`DROP TRIGGER reject_result`).Error)
@@ -66,6 +69,126 @@ func TestRestartEvidenceAndLateCommand(t *testing.T) {
 	var types []string
 	require.NoError(t, r.db.Raw(`SELECT event_type FROM event_feed WHERE runtime_kind='docker' ORDER BY id`).Scan(&types).Error)
 	require.Equal(t, []string{"created", "created", "restarted", "command.completed", "deleted"}, types)
+}
+
+func TestHistoryRejectsUnreadableData(t *testing.T) {
+	for _, tc := range []struct{ table, column string }{
+		{"sandboxes", ""}, {"operations", ""}, {"operations", "retry_count"}, {"sandbox_events", ""}, {"sandbox_events", "session_id"},
+		{"sandbox_sessions", ""}, {"sandbox_sessions", "cpu_ns"}, {"event_feed", "occurred_at"},
+	} {
+		t.Run(tc.table+"/"+tc.column, func(t *testing.T) {
+			r := executionRepo(t, ":memory:")
+			row := publishTestOwner(t, r, "app", time.Now())
+			stmt := "DROP TABLE " + tc.table
+			if tc.column != "" {
+				if tc.table == "operations" {
+					_, err := r.BeginStop("docker", row.NativeID, "stop")
+					require.NoError(t, err)
+				}
+				stmt = "UPDATE " + tc.table + " SET " + tc.column + "='invalid'"
+			}
+			require.NoError(t, r.db.Exec(stmt).Error)
+			if tc.table == "event_feed" {
+				_, err := r.RuntimeEvents("docker", new(int64(0)))
+				require.Error(t, err)
+				require.NotErrorIs(t, err, sandbox.ErrEventCursor)
+				return
+			}
+			_, err := r.Events("docker", row.ID)
+			require.Error(t, err)
+			require.NotErrorIs(t, err, sandbox.ErrNotFound)
+		})
+	}
+}
+
+func TestCancelWhileCheckingReplayCursor(t *testing.T) {
+	r := executionRepo(t, ":memory:")
+	publishTestOwner(t, r, "app", time.Now())
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	require.NoError(t, r.db.Callback().Row().Before("gorm:row").Register("test:cancel-cursor-check", func(tx *gorm.DB) {
+		if strings.HasPrefix(tx.Statement.SQL.String(), "SELECT EXISTS") {
+			cancel()
+		}
+	}))
+	_, err := r.WithContext(ctx).RuntimeEvents("docker", new(int64(1)))
+	require.ErrorIs(t, err, context.Canceled)
+}
+
+func TestFailedHistoryWritesLeaveOwnershipAndCountersIntact(t *testing.T) {
+	r := executionRepo(t, ":memory:")
+	now := time.Now()
+	row := publishTestOwner(t, r, "app", now)
+	before, err := r.RuntimeEvents("docker", nil)
+	require.NoError(t, err)
+	for _, target := range []string{"UPDATE OF commands ON sandbox_sessions", "UPDATE OF expires_at ON sandboxes", "INSERT ON event_feed"} {
+		require.NoError(t, r.db.Exec(`CREATE TRIGGER reject BEFORE `+target+` BEGIN SELECT RAISE(ABORT,'read only'); END`).Error)
+		switch target {
+		case "UPDATE OF commands ON sandbox_sessions":
+			require.ErrorContains(t, r.RecordDirectExit(row.ID, now, now, 5), "read only")
+		case "UPDATE OF expires_at ON sandboxes":
+			require.ErrorContains(t, r.SetDeadline(row.NativeID, "docker", new(now.Add(time.Minute))), "read only")
+		default:
+			require.ErrorContains(t, r.DeleteSandbox(row.ID), "read only")
+		}
+		require.NoError(t, r.db.Exec("DROP TRIGGER reject").Error)
+	}
+	select {
+	case <-before.Changed:
+		t.Fatal("rolled back writes woke subscribers")
+	default:
+	}
+	m, err := r.Metadata(row.ID)
+	require.NoError(t, err)
+	require.Zero(t, m.Activity.Commands)
+	h, err := r.Events("docker", row.ID)
+	require.NoError(t, err)
+	require.Len(t, h.Events, 1)
+	require.Zero(t, h.Sessions[0].Commands)
+	require.Equal(t, row.ExpiresAt.UnixMilli(), h.Events[0].ExpiresAt.UnixMilli())
+}
+
+func TestRestartCanRecoverAfterHistoryWriteFailure(t *testing.T) {
+	r := executionRepo(t, ":memory:")
+	row := publishTestOwner(t, r, "app", time.Now())
+	op, err := r.BeginOperation("docker", row.NativeID, "restart", row.ExpiresAt)
+	require.NoError(t, err)
+	require.NoError(t, r.RecordRetry(*op, sandbox.ErrNotFound))
+	for _, column := range []string{"previous_boot", "deadline_ms", "sampled_ms", "ended_ms", "session_id"} {
+		table, boot := "sandbox_metadata", "after"
+		switch column {
+		case "previous_boot":
+			table = "operations"
+		case "deadline_ms":
+			boot = "before"
+		case "sampled_ms", "ended_ms":
+			table = "sandbox_sessions"
+		}
+		require.NoError(t, r.db.Exec(`CREATE TRIGGER reject BEFORE UPDATE OF `+column+` ON `+table+` BEGIN SELECT RAISE(ABORT,'disk full'); END`).Error)
+		if column == "previous_boot" {
+			require.ErrorContains(t, r.RememberBoot(op, "before"), "disk full")
+			require.Empty(t, op.PreviousBoot)
+			require.NoError(t, r.db.Exec("DROP TRIGGER reject").Error)
+			require.NoError(t, r.RememberBoot(op, "before"))
+			require.ErrorIs(t, r.RememberBoot(op, "different"), sandbox.ErrConflict)
+			op.FinalSample = &UsageSample{SessionID: 1, At: time.Now(), Stats: sandbox.Stats{Memory: sandbox.MemoryUsage{Limit: 512, Usage: 16}}}
+			continue
+		}
+		require.ErrorContains(t, r.RecoverLaunch(*op, nil, row.ExpiresAt, boot), "disk full")
+		require.NoError(t, r.db.Exec("DROP TRIGGER reject").Error)
+		h, err := r.Events("docker", row.ID)
+		require.NoError(t, err)
+		require.Equal(t, "not_found", h.Pending.LastErrorCode)
+		require.Len(t, h.Sessions, 1)
+		require.Nil(t, h.Sessions[0].EndedAt)
+		require.Nil(t, h.Sessions[0].SampledAt)
+	}
+	require.NoError(t, r.RecoverLaunch(*op, nil, row.ExpiresAt, "after"))
+	h, err := r.Events("docker", row.ID)
+	require.NoError(t, err)
+	require.Len(t, h.Sessions, 2)
+	require.Nil(t, h.Pending)
+	require.EqualValues(t, 16, *h.Sessions[0].PeakMemoryBytes)
 }
 
 func TestBoundedSessionAndReplayWindows(t *testing.T) {

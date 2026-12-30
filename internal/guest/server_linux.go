@@ -157,7 +157,13 @@ func (a *agent) handle(f *os.File, req gp.Frame) error {
 	a.mu.Unlock()
 	switch req.Kind {
 	case "stats":
-		s, err := a.system.stats()
+		var s gp.Stats
+		var err error
+		if req.SingleSample {
+			s, err = readProc(os.DirFS("/proc"), 0, time.Time{})
+		} else {
+			s, err = a.system.stats()
+		}
 		if err != nil {
 			return err
 		}

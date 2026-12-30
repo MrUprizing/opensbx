@@ -8,9 +8,12 @@ import (
 	"math"
 	"time"
 
+	"opensbx/internal/database"
 	"opensbx/internal/runtimeio"
 	"opensbx/internal/sandbox"
 )
+
+const sampleLead = 3 * time.Second
 
 func (c *Client) scheduleLocked(id string, timeout int) {
 	deadline := c.now().Add(runtimeio.CreateSandboxRequest{Timeout: timeout}.TTL())
@@ -21,9 +24,16 @@ func (c *Client) scheduleDeadline(id string, deadline time.Time, delay time.Dura
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if e := c.timers[id]; e != nil {
-		e.timer.Stop()
+		e.stop()
 	}
 	e := &expiration{at: deadline}
+	// The native CLI needs two seconds to sample. Start once before expiry
+	// without holding the lifecycle lock or delaying the actual stop.
+	if delay >= sampleLead && deadline.After(c.now()) {
+		ctx, cancel := context.WithCancel(context.Background())
+		t := time.AfterFunc(delay-sampleLead, func() { c.sampleBeforeExpiry(ctx, id, e) })
+		e.cancelSample = func() { t.Stop(); cancel() }
+	}
 	e.timer = time.AfterFunc(delay, func() {
 		key := fmt.Sprintf("ttl:%s:%p", id, e)
 		c.recovery.Schedule(key, func(ctx context.Context) error {
@@ -38,6 +48,60 @@ func (c *Client) scheduleDeadline(id string, deadline time.Time, delay time.Dura
 		_ = c.recovery.Run(context.Background(), key)
 	})
 	c.timers[id] = e
+}
+
+// The scheduled read owns the last few seconds. Never block expiration
+// behind a second two-second CLI call under the native lock.
+func (c *Client) sampleFinal(ctx context.Context, op *database.Operation) {
+	if c.lifecycle.Closing() {
+		return
+	}
+	if e := c.getTimerEntry(op.NativeID); e != nil && e.at.Sub(c.now()) <= sampleLead {
+		return
+	}
+	runtimeio.SampleFinal(ctx, c.repo, op, c.usage)
+}
+
+func (e *expiration) stop() {
+	e.timer.Stop()
+	if e.cancelSample != nil {
+		e.cancelSample()
+	}
+}
+
+func (c *Client) sampleBeforeExpiry(parent context.Context, id string, e *expiration) {
+	ctx, cancel := context.WithTimeout(parent, e.at.Sub(c.now()))
+	defer cancel()
+	unlock, err := c.lifecycle.Lock(ctx, id)
+	if err != nil {
+		return
+	}
+	row, err := c.owned(id)
+	if err != nil || row.Ephemeral || c.getTimerEntry(id) != e {
+		unlock()
+		return
+	}
+	repo := c.repo.WithContext(ctx)
+	session, err := repo.ActiveSession(row.ID)
+	unlock()
+	if err != nil || session == 0 {
+		return
+	}
+	stats, err := c.usage(ctx, id)
+	if err != nil {
+		return
+	}
+	s := database.UsageSample{SessionID: session, At: c.now(), Stats: stats}
+	unlock, err = c.lifecycle.Lock(ctx, id)
+	if err != nil {
+		return
+	}
+	defer unlock()
+	if c.getTimerEntry(id) == e {
+		if err := repo.ObserveUsage(row.ID, s); err != nil && ctx.Err() == nil {
+			log.Printf("record Apple usage before expiration: %v", err)
+		}
+	}
 }
 
 func (c *Client) expireLocked(ctx context.Context, id string, e *expiration) {
@@ -80,7 +144,7 @@ func (c *Client) clearTimer(id string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if e := c.timers[id]; e != nil {
-		e.timer.Stop()
+		e.stop()
 		delete(c.timers, id)
 	}
 }

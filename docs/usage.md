@@ -496,8 +496,8 @@ Host paths, source URLs and archive contents are excluded from this record.
 `failed_commands` (known nonzero exits), and `active_time_ms` (wall time
 across managed starts, restarts and stops, including pauses). This is an
 estimate: an unobserved exit can leave the last interval uncounted.
-`peak_memory_bytes` is the largest successful `sandbox stats` observation
-and is absent until sampled. There is no periodic sampling.
+`peak_memory_bytes` is the largest observed memory usage across sessions.
+It is absent until sampled. There is no periodic sampling.
 
 ### Events and session history
 
@@ -537,6 +537,29 @@ these per-sandbox records. Removal clears them. A separate runtime history
 retains up to 4,096 events including removals. `opensbx doctor` reports the number of
 pending and retrying operations and the age of the oldest intent via the
 authenticated capabilities response. A pending operation may still be in flight.
+
+Read the most recent session with `opensbx events frontend --json | jq '.sessions[-1]'`.
+`memory_mib` is the allocation. `peak_memory_bytes` is the largest observed
+usage and can miss short spikes. `cpu_ns` is cumulative CPU time across
+cores; `rx_bytes` and `tx_bytes` count received and transmitted bytes.
+`sampled_at` timestamps the latest observation. Unsupported counters are
+omitted. A measured zero is returned as `0`.
+
+`sandbox stats` refreshes the observation. OpenSBX also attempts a sample
+before a managed stop or restart. A fresh boot includes runtime startup
+costs. A prewarmed sandbox subtracts counters taken at handoff; if that
+baseline is unavailable, the affected counters stay absent. Firecracker
+uses guest-wide CPU time and `eth0` traffic; older guest kits can report
+memory only. These measurements can differ between runtimes.
+
+Apple Container 1.7.1 spends about two seconds collecting a native sample.
+Allow for this on persistent warm claims, manual stops and restarts. For TTL
+expiry, sampling starts three seconds early and never holds up the timer.
+Short TTLs, shutdown or an unavailable runtime can leave only an earlier
+observation or none at all.
+
+### Resource limits
+
 Memory requires explicit units: `MiB/GiB/KiB` are binary,
 `MB/GB/KB` decimal, `B` bytes. The result must be an exact whole MiB within 0–8192
 (for example, `1GiB` = 1024 MiB; `512MB` is not an exact whole MiB and is rejected).

@@ -100,12 +100,5 @@ type CommandLogsResponse struct {
 	Stdout, Stderr string
 	ExitCode       *int
 }
-type SandboxStats struct {
-	CPU    float64
-	Memory MemoryUsage
-	PIDs   uint64
-}
-type MemoryUsage struct {
-	Usage, Limit uint64
-	Percent      float64
-}
+type SandboxStats = sandbox.Stats
+type MemoryUsage = sandbox.MemoryUsage

@@ -60,6 +60,11 @@ func TestHandleStatsAndRejectsInvalidProcessRequests(t *testing.T) {
 	require.Equal(t, "stats", frame.Kind)
 	require.NotNil(t, frame.Stats)
 	require.Positive(t, frame.Stats.Limit)
+	require.NoError(t, a.handle(pair[0], gp.Frame{Kind: "stats", SingleSample: true}))
+	single, err := gp.Read(pair[1])
+	require.NoError(t, err)
+	require.Zero(t, single.Stats.CPU)
+	require.GreaterOrEqual(t, *single.Stats.Counters.CPUNS, *frame.Stats.Counters.CPUNS)
 
 	require.Error(t, a.handle(pair[0], gp.Frame{Kind: "exec", Process: &sandbox.ProcessRequest{}}))
 	require.Error(t, a.handle(pair[0], gp.Frame{Kind: "session", Process: &sandbox.ProcessRequest{}}))

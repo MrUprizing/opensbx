@@ -27,6 +27,7 @@ func TestDoctorClassifiesServerFailures(t *testing.T) {
 		{"unhealthy and old daemon", 503, 404, "", doctor.Fail, doctor.Warning, "does not expose"},
 		{"unavailable", 500, 500, "", doctor.Skipped, doctor.Warning, "capabilities unavailable"},
 		{"degraded without runtime", 200, 200, `{}`, doctor.Fail, doctor.Warning, "did not report its runtime"},
+		{"retrying stop", 200, 200, `{"runtime":"docker","recovery":{"pending":2,"retrying":1,"oldest_age_seconds":20}}`, doctor.Fail, doctor.Warning, "pending=2 retrying=1 oldest=20s"},
 		{"different runtime", 200, 200, `{"runtime":"container"}`, doctor.Fail, doctor.Fail, "daemon uses container"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -508,6 +508,13 @@ func TestReconcileRequiresCurrentIntentAndValidMetadata(t *testing.T) {
 	require.ErrorIs(t, c.reconcile(ctx, *op), syscall.EISDIR)
 	require.Empty(t, v.tokens)
 	require.NoError(t, os.Remove(tmp))
+	// The failed save follows durable running evidence. Retry from the
+	// current intent, as the recovery queue does, not its stale copy.
+	require.ErrorContains(t, c.reconcile(ctx, *op), "changed")
+	op, err = c.repo.FindOperation(op.ID)
+	require.NoError(t, err)
+	require.NotNil(t, op)
+	require.True(t, op.StopObserved)
 	require.NoError(t, c.reconcile(ctx, *op))
 	require.NoError(t, c.repo.RequireIdle(kind, id))
 }

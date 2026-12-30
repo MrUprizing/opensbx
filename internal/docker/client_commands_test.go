@@ -36,6 +36,19 @@ func TestDockerStatsCounterReset(t *testing.T) {
 	}
 }
 
+func TestDockerStatsSumsInterfaceCounters(t *testing.T) {
+	c, f := newOwnedFixture(t)
+	f.statsBody = `{"cpu_stats":{"cpu_usage":{"total_usage":12345}},"networks":{"eth0":{"rx_bytes":22,"tx_bytes":4},"eth1":{"rx_bytes":31,"tx_bytes":5}}}`
+	got, err := c.usage(t.Context(), f.containerID)
+	if err != nil || *got.Counters.CPUNS != 12345 || *got.Counters.RXBytes != 53 || *got.Counters.TXBytes != 9 {
+		t.Fatalf("unexpected cumulative counters: %+v, %v", got, err)
+	}
+	f.statsBody = `{"networks":{"eth0":{"rx_bytes":18446744073709551615},"eth1":{"rx_bytes":1}}}`
+	if _, err := c.usage(t.Context(), f.containerID); err == nil || !strings.Contains(err.Error(), "overflow") {
+		t.Fatalf("expected overflow to discard sample, got %v", err)
+	}
+}
+
 func TestDockerClientStatsAndCommandPersistence(t *testing.T) {
 	dc, _ := newOwnedFixture(t)
 	ctx := context.Background()

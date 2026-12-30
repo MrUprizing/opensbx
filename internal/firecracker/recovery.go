@@ -75,6 +75,9 @@ func (c *Client) reconcile(ctx context.Context, op database.Operation) error {
 				if err := repo.ObserveRunning(&op); err != nil {
 					return err
 				}
+				if state == "running" {
+					runtimeio.SampleFinal(ctx, repo, &op, c.usage)
+				}
 			}
 		}
 		if op.Kind == "start" || op.Kind == "restart" {

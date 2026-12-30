@@ -33,5 +33,6 @@ func (c *Client) HandleWarm(ctx context.Context, id string, action runtimeio.War
 		action.Claim && action.Resources != limits {
 		return sandbox.ErrNotRunning
 	}
+	action.SampleBaseline(ctx, row, c.usage)
 	return action.Finish(repo, row, c.now, c.scheduleDeadline)
 }

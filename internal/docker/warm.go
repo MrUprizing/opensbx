@@ -63,6 +63,7 @@ func (c *Client) HandleWarm(ctx context.Context, id string, action runtimeio.War
 			return sandbox.ErrNotRunning
 		}
 	}
+	action.SampleBaseline(ctx, row, c.usage)
 	return action.Finish(repo, row, time.Now, c.scheduleDeadline)
 }
 

@@ -49,6 +49,9 @@ func TestRejectChangedSchemaWithValidMarkers(t *testing.T) {
 		"ALTER TABLE operations DROP COLUMN native_name",
 		"DROP TRIGGER delete_sandbox_tags",
 		"DROP TRIGGER replace_last_snapshot",
+		"DROP TRIGGER trim_sessions",
+		"DROP TRIGGER retain_history",
+		"DROP INDEX idx_warning",
 		`DROP TRIGGER delete_sandbox_tags; CREATE TRIGGER delete_sandbox_tags AFTER DELETE ON sandboxes
 			BEGIN DELETE FROM sandbox_tags WHERE sandbox_id <> OLD.id; END`,
 		"DROP INDEX idx_sandboxes_runtime_name; CREATE INDEX idx_sandboxes_runtime_name ON sandboxes(runtime_kind, name)",
@@ -97,6 +100,17 @@ func TestDatabaseOpenPropagatesSchemaReadAndCreationFailures(t *testing.T) {
 		}
 	}))
 	require.ErrorIs(t, r.db.WithContext(ctx).Transaction(initialize), context.Canceled)
+}
+
+func TestHistoryDDLFailureLeavesNoPartiallyInitializedSchema(t *testing.T) {
+	db, pool, err := connect(":memory:")
+	require.NoError(t, err)
+	defer pool.Close()
+	require.NoError(t, db.Exec("CREATE TABLE sandbox_sessions (legacy TEXT)").Error)
+	require.ErrorContains(t, db.Transaction(createSchema), "already exists")
+	require.False(t, db.Migrator().HasTable("sandboxes"))
+	require.False(t, db.Migrator().HasTable("sandbox_metadata"))
+	require.ErrorContains(t, db.Transaction(initialize), "incompatible execution database")
 }
 
 func TestIntentReservationCannotBeNull(t *testing.T) {
@@ -173,6 +187,19 @@ func TestAdoptionRequiresSuccessfulIntentRetirement(t *testing.T) {
 	stale.Token = "other-token"
 	require.ErrorContains(t, r.DeleteOperation(stale), "ownership changed")
 	row.ImageManifest = "verified"
+	row.ImageRoot = "root"
+	row.Publication = &sandbox.Publication{Started: time.Now()}
+	for _, table := range []string{"sandbox_metadata", "sandbox_sessions", "image_metrics", "event_feed"} {
+		require.NoError(t, r.db.Exec("CREATE TRIGGER reject_publication BEFORE INSERT ON "+table+" BEGIN SELECT RAISE(ABORT,'disk full'); END").Error)
+		require.ErrorContains(t, r.UpdateProvenance(row, true), "disk full")
+		require.NoError(t, r.ValidateOperation(op))
+		_, err := r.PublishedOwner(row.ID)
+		require.ErrorIs(t, err, sandbox.ErrNotFound)
+		h, err := r.RuntimeEvents(row.RuntimeKind, nil)
+		require.NoError(t, err)
+		require.Empty(t, h.Events)
+		require.NoError(t, r.db.Exec("DROP TRIGGER reject_publication").Error)
+	}
 	for _, action := range []string{"IGNORE", "ABORT, 'retirement failed'"} {
 		require.NoError(t, r.db.Exec("CREATE TRIGGER prevent_retirement BEFORE DELETE ON operations BEGIN SELECT RAISE("+action+"); END").Error)
 		require.Error(t, r.UpdateProvenance(row, true))

@@ -81,6 +81,12 @@ func TestVMWarmReplaySkipsStaleImagesInRecencyOrder(t *testing.T) {
 				require.NoError(t, err)
 			}
 			stop()
+			history, err := s.repo.LoadWarmHistory(runtime)
+			require.NoError(t, err)
+			incompatible := history.Recent[0]
+			incompatible.Image.Isolation = "other"
+			history.Recent = append([]sandbox.WarmUsage{incompatible}, history.Recent...)
+			require.NoError(t, s.repo.SaveWarmHistory(history))
 			require.NoError(t, s.images.Remove(ctx, "removed:local", false))
 			replacement, _ := testsupport.OCIArchive(t)
 			require.NoError(t, s.images.Import(ctx, replacement, "retagged:local", platform))

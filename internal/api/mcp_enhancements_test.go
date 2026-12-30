@@ -22,12 +22,19 @@ import (
 
 type diagnosticsApp struct{ capabilitiesApp }
 
+type unavailableDiagnostics struct{ diagnosticsApp }
+
+func (unavailableDiagnostics) RecoverySummary(context.Context) (sandbox.RecoverySummary, error) {
+	return sandbox.RecoverySummary{}, errors.New("secret storage error")
+}
+
 func (diagnosticsApp) Events(_ context.Context, id sandbox.SandboxID) (sandbox.History, error) {
 	if id != "public" {
 		return sandbox.History{}, sandbox.ErrNotFound
 	}
 	return sandbox.History{Events: []sandbox.Event{{ID: 1, Type: "created", Reason: "image", OccurredAt: time.Now()}},
-		Pending: &sandbox.PendingOperation{Kind: "stop", CreatedAt: time.Now(), RetryCount: 2, LastErrorCode: "timeout"}}, nil
+		Sessions: []sandbox.SessionRecord{{ID: 1, StartedAt: time.Now(), MemoryMiB: 512, CPUNS: new(int64(82)), RXBytes: new(int64(0))}},
+		Pending:  &sandbox.PendingOperation{Kind: "stop", CreatedAt: time.Now(), RetryCount: 2, LastErrorCode: "timeout"}}, nil
 }
 
 func (diagnosticsApp) RecoverySummary(context.Context) (sandbox.RecoverySummary, error) {
@@ -47,7 +54,17 @@ func TestEventDiagnosticsTransports(t *testing.T) {
 	require.Contains(t, get("/v1/sandboxes/public/events").Body.String(), `"retry_count":2`)
 	session := newMCPTestSession(t, app)
 	result, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "sandbox_events", Arguments: map[string]any{"id": "public"}})
-	require.Contains(t, mcpSuccess(t, result, err), "timeout")
+	text := mcpSuccess(t, result, err)
+	require.Contains(t, text, "timeout")
+	require.Contains(t, text, `"cpu_ns":82`)
+	require.Contains(t, text, `"rx_bytes":0`)
+	require.NotContains(t, text, `"tx_bytes"`)
+	system := newMCPTestSession(t, eventApp{})
+	result, err = system.CallTool(t.Context(), &mcp.CallToolParams{Name: "system_events", Arguments: map[string]any{}})
+	require.Contains(t, mcpSuccess(t, result, err), `"snapshot_id":"capture"`)
+	w := testRoutes(unavailableDiagnostics{}).request("GET", "/capabilities", "")
+	require.Equal(t, 503, w.Code)
+	require.NotContains(t, w.Body.String(), "secret")
 }
 
 func mcpSuccess(t *testing.T, result *mcp.CallToolResult, err error) string {

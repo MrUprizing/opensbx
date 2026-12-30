@@ -67,3 +67,22 @@ func TestSnapshotCancellationIsNotAConflictOrMiss(t *testing.T) {
 	_, err := r.FindSnapshot(row.Name)
 	require.ErrorIs(t, err, context.Canceled)
 }
+
+func TestSnapshotEventCommitsOnlyWithPublication(t *testing.T) {
+	r := executionRepo(t, ":memory:")
+	owner := publishTestOwner(t, r, "app", time.Now())
+	row := Snapshot{ID: "snap", SandboxID: owner.ID, CreatedAt: time.Now()}
+	require.NoError(t, r.ReserveSnapshot(&row))
+	for _, target := range []string{"UPDATE ON snapshots", "INSERT ON event_feed"} {
+		require.NoError(t, r.db.Exec("CREATE TRIGGER reject BEFORE "+target+" BEGIN SELECT RAISE(ABORT,'disk full'); END").Error)
+		require.ErrorContains(t, r.PublishSnapshot(row), "disk full")
+		require.NoError(t, r.db.Exec("DROP TRIGGER reject").Error)
+		_, err := r.FindSnapshot(row.ID)
+		require.ErrorIs(t, err, sandbox.ErrSnapshotNotFound)
+	}
+	require.NoError(t, r.PublishSnapshot(row))
+	h, err := r.Events("docker", owner.ID)
+	require.NoError(t, err)
+	require.Len(t, h.Events, 2)
+	require.Equal(t, row.ID, h.Events[1].SnapshotID)
+}

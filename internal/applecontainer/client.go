@@ -17,8 +17,9 @@ import (
 const ownerLabel = "io.opensbx.managed"
 
 type expiration struct {
-	timer *time.Timer
-	at    time.Time
+	timer        *time.Timer
+	cancelSample context.CancelFunc
+	at           time.Time
 }
 
 type Client struct {

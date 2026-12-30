@@ -74,6 +74,19 @@ func TestStopCaptureTriggers(t *testing.T) {
 	}
 }
 
+func TestRestartRequiresDurableBootEvidence(t *testing.T) {
+	c, repo, db := lifecycleFixture(t, expectCLI(t, inventoryStep(listJSON(fixtureID, "running", "[]"))))
+	require.NoError(t, repo.CreateOwnership(fixtureOwner()))
+	require.NoError(t, db.Exec(`CREATE TRIGGER reject BEFORE UPDATE OF previous_boot ON operations
+		BEGIN SELECT RAISE(ABORT,'disk full'); END`).Error)
+	_, err := c.Restart(t.Context(), fixtureID)
+	require.ErrorContains(t, err, "disk full")
+	op, err := repo.Pending("container", fixtureID)
+	require.NoError(t, err)
+	require.NotNil(t, op)
+	require.Empty(t, op.PreviousBoot)
+}
+
 func TestStopCapturePersistsEvidenceBeforeMutation(t *testing.T) {
 	running := inventoryStep(listJSON(fixtureID, "running", "[]"))
 	c, repo, db := lifecycleFixture(t, expectCLI(t, running, running, cliStep{argv: "stop --time 0 " + fixtureID}))

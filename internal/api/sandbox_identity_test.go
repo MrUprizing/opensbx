@@ -60,6 +60,7 @@ func TestResolveSandboxOnlyReturnsPublicIdentity(t *testing.T) {
 	require.JSONEq(t, `{"sandboxes":[{"id":"sbx-123","name":"demo"}]}`, r.request("GET", path+"?target=demo", "").Body.String())
 	require.JSONEq(t, `{"sandboxes":[]}`, r.request("GET", path+"?target=absent", "").Body.String())
 	requireAPIError(t, testRoutes(&mcpDockerStub{}).request("GET", path+"?target=demo", ""), 400, "BAD_REQUEST")
+	require.Equal(t, 500, testRoutes(identityApp{err: fmt.Errorf("database unavailable")}).request("GET", path+"?target=demo", "").Code)
 }
 
 func (a identityApp) ListFiltered(_ context.Context, tags map[string]string) ([]sandbox.Summary, error) {

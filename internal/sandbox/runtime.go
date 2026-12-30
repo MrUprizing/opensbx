@@ -147,9 +147,15 @@ type MemoryUsage struct {
 	Percent      float64
 }
 type Stats struct {
-	CPU    float64
-	Memory MemoryUsage
-	PIDs   uint64
+	Counters Counters
+	CPU      float64
+	Memory   MemoryUsage
+	PIDs     uint64
+}
+
+// Counters are cumulative since boot. Missing values differ from measured zero.
+type Counters struct {
+	CPUNS, RXBytes, TXBytes *uint64
 }
 type ImageSummary struct {
 	ID   ImageID
@@ -170,6 +176,7 @@ type Provenance struct {
 
 // Publication describes the user's allocation, independent of any idle reserve.
 type Publication struct {
+	Baseline      Counters
 	WarmAttempted bool
 	Started       time.Time
 	Resources     ResourceLimits

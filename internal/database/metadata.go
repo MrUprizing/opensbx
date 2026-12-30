@@ -39,7 +39,11 @@ func publishMetadata(tx *gorm.DB, row Sandbox, warm bool, now time.Time) error {
 	if err != nil {
 		return err
 	}
-	if err := openSession(tx, row.ID); err != nil {
+	var baseline *sandbox.Counters
+	if warm {
+		baseline = &p.Baseline
+	}
+	if err := openSession(tx, row.ID, baseline); err != nil {
 		return err
 	}
 	reason := source

@@ -4430,6 +4430,9 @@ const docTemplate = `{
                 "commands": {
                     "type": "integer"
                 },
+                "cpu_ns": {
+                    "type": "integer"
+                },
                 "duration_ms": {
                     "type": "integer"
                 },
@@ -4442,11 +4445,26 @@ const docTemplate = `{
                 "id": {
                     "type": "integer"
                 },
+                "memory_mib": {
+                    "type": "integer"
+                },
+                "peak_memory_bytes": {
+                    "type": "integer"
+                },
                 "reason": {
+                    "type": "string"
+                },
+                "rx_bytes": {
+                    "type": "integer"
+                },
+                "sampled_at": {
                     "type": "string"
                 },
                 "started_at": {
                     "type": "string"
+                },
+                "tx_bytes": {
+                    "type": "integer"
                 }
             }
         },

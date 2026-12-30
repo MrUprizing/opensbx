@@ -50,7 +50,13 @@ func (metadataApp) List(context.Context) ([]sandbox.Summary, error) {
 
 func (metadataApp) Inspect(_ context.Context, id sandbox.SandboxID) (sandbox.Detail, error) {
 	return sandbox.Detail{
-		Summary:  sandbox.Summary{ID: id},
+		Summary: sandbox.Summary{ID: id},
+		Metadata: sandbox.Metadata{
+			CreatedAt: new(time.Unix(1700000000, 0).UTC()), SourceType: "workspace",
+			InitialResources: sandbox.ResourceLimits{MemoryMB: 512},
+			Workspace:        sandbox.WorkspaceMetadata{Destination: "/work"},
+			Activity:         sandbox.Activity{Commands: 12, FailedCommands: 1, PeakMemoryBytes: new(int64(8000))},
+		},
 		Security: &sandbox.SecurityPolicy{Profile: "restricted", Network: "none", ReadOnly: true, PIDs: 16},
 	}, nil
 }
@@ -70,6 +76,11 @@ func TestSandboxDisplayAndEnforcementMetadata(t *testing.T) {
 	require.Equal(t, &models.SecurityPolicy{Profile: "restricted", Network: "none", ReadOnly: true}, detail.Security)
 	require.Equal(t, new(int64(16)), detail.Resources.PIDs)
 	require.Nil(t, detail.Resources.StorageMiB)
+	require.EqualValues(t, 512, detail.InitialResources.Memory)
+	require.Equal(t, "/work", detail.Workspace.Destination)
+	require.EqualValues(t, 12, detail.Activity.Commands)
+	require.EqualValues(t, 1, detail.Activity.FailedCommands)
+	require.EqualValues(t, 8000, *detail.Activity.PeakMemoryBytes)
 }
 
 func TestInvalidMutationsRejectedBeforeDispatch(t *testing.T) {

@@ -466,11 +466,14 @@ func (s *Service) Inspect(ctx context.Context, id sandbox.SandboxID) (sandbox.De
 	return item, nil
 }
 func (s *Service) Stats(ctx context.Context, id sandbox.SandboxID) (sandbox.Stats, error) {
+	repo := s.repo.WithContext(ctx)
+	session, recordErr := repo.ActiveSession(string(id))
 	stats, err := s.Runtime.Stats(ctx, id)
-	if err == nil && stats.Memory.Usage <= math.MaxInt64 {
-		if recordErr := s.repo.WithContext(ctx).ObserveMemory(string(id), int64(stats.Memory.Usage)); recordErr != nil && ctx.Err() == nil {
-			log.Printf("record memory peak: %v", recordErr)
-		}
+	if err == nil && session != 0 {
+		recordErr = repo.ObserveUsage(string(id), database.UsageSample{SessionID: session, At: time.Now(), Stats: stats})
+	}
+	if recordErr != nil && ctx.Err() == nil {
+		log.Printf("record session usage: %v", recordErr)
 	}
 	return stats, err
 }

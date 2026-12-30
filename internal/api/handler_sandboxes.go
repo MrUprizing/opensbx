@@ -388,9 +388,9 @@ func (f *facade) Events(ctx context.Context, id string) (models.SandboxEvents, e
 	if err != nil {
 		return models.SandboxEvents{}, err
 	}
-	out := models.SandboxEvents{Events: eventDTOs(history.Events)}
-	for _, s := range history.Sessions {
-		out.Sessions = append(out.Sessions, models.SessionRecord(s))
+	out := models.SandboxEvents{Events: eventDTOs(history.Events), Sessions: make([]models.SessionRecord, len(history.Sessions))}
+	for i, s := range history.Sessions {
+		out.Sessions[i] = models.SessionRecord(s)
 	}
 	if p := history.Pending; p != nil {
 		out.Pending = &models.PendingOperation{Kind: p.Kind, CreatedAt: p.CreatedAt, LastAttemptAt: p.LastAttemptAt, LastErrorCode: p.LastErrorCode, RetryCount: p.RetryCount}

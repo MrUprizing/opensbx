@@ -127,6 +127,7 @@ func (c *Client) finishStop(ctx context.Context, repo *database.Repository, op d
 		if err := repo.ObserveRunning(&op); err != nil {
 			return false, err
 		}
+		runtimeio.SampleFinal(ctx, repo, &op, c.usage)
 		_, err := c.cli.ContainerStop(ctx, op.NativeID, moby.ContainerStopOptions{})
 		missing = errdefs.IsNotFound(err)
 		if err != nil && !missing {
@@ -162,6 +163,7 @@ func (c *Client) Restart(ctx context.Context, id string) (runtimeio.RestartRespo
 	if err := c.checkOwnership(ctx, op); err != nil {
 		return runtimeio.RestartResponse{}, err
 	}
+	runtimeio.SampleFinal(ctx, c.repo, op, c.usage)
 	if _, err := c.cli.ContainerRestart(ctx, id, moby.ContainerRestartOptions{}); err != nil {
 		return runtimeio.RestartResponse{}, wrapNotFound(err)
 	}

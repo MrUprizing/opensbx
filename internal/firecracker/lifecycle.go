@@ -189,6 +189,9 @@ func (c *Client) start(ctx context.Context, id, action string) (result runtimeio
 			c.retry(*op)
 		}
 	}()
+	if action == "restart" && state == "running" {
+		runtimeio.SampleFinal(ctx, c.repo, op, c.usage)
+	}
 	// Tear down a stale jail even if the VMM crashed without an API socket.
 	if err = c.removeNative(ctx, *op); err != nil {
 		return result, err

@@ -93,6 +93,8 @@ func runningClient(t *testing.T) (*Client, string) {
 func TestGuestFilesAndStats(t *testing.T) {
 	c, id := runningClient(t)
 	ctx := t.Context()
+	_, err := c.usage(ctx, id)
+	require.Error(t, err)
 	const path, data = "/work/a b", "\x00\xff\n"
 	file := func(kind, input, output string) exchange {
 		return exchange{kind, func(conn net.Conn, f gp.Frame) error {
@@ -107,6 +109,10 @@ func TestGuestFilesAndStats(t *testing.T) {
 		reply("stats", gp.Frame{Kind: "stats", Stats: &gp.Stats{CPU: 12.5, PIDs: 3, Limit: 400, Usage: 100}}),
 		reply("stats", gp.Frame{Kind: "stats", Stats: &gp.Stats{Limit: 1, Usage: 2}}),
 		reply("stats", gp.Failure(sandbox.ErrInvalidInput)),
+		exchange{"stats", func(conn net.Conn, f gp.Frame) error {
+			assert.True(t, f.SingleSample)
+			return gp.Write(conn, gp.Frame{Kind: "stats", Stats: &gp.Stats{Limit: 400, Usage: 120, Counters: sandbox.Counters{CPUNS: new(uint64(3000))}}})
+		}},
 	)
 	require.ErrorIs(t, c.DeleteFile(ctx, id, "a\x00b"), sandbox.ErrInvalidInput)
 	require.NoError(t, c.WriteFile(ctx, id, path, data))
@@ -128,6 +134,10 @@ func TestGuestFilesAndStats(t *testing.T) {
 	require.ErrorContains(t, err, "invalid guest stats")
 	_, err = c.Stats(ctx, id)
 	require.ErrorIs(t, err, sandbox.ErrInvalidInput)
+	stats, err = c.usage(ctx, id)
+	require.NoError(t, err)
+	require.EqualValues(t, 3000, *stats.Counters.CPUNS)
+	require.Nil(t, stats.Counters.RXBytes)
 	require.NoError(t, c.Pause(ctx, id))
 	_, err = c.Stats(ctx, id)
 	require.ErrorIs(t, err, sandbox.ErrNotRunning)

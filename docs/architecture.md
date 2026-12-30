@@ -310,9 +310,18 @@ finish cleanup with the previous binary before switching.
 Command registration binds the command to the current session and increments
 its counters. Only the first durable result records a completion event and
 counts a nonzero exit, even when observation finishes in a later session.
-Inspection reads the counters with one primary-key lookup. A successful stats request updates the observed
-memory peak only when it increases. Managed runtime accumulates at confirmed
+Inspection reads the counters with one primary-key lookup. Managed runtime accumulates at confirmed
 transitions; inspection adds the current live interval without writing.
+
+A stats request reads the active session ID before native I/O. It updates
+only that open session when no lifecycle intent is pending. The session
+stores the largest observed memory usage and cumulative CPU and network
+deltas. This keeps out-of-order samples from reducing the recorded totals.
+Warm claims record baselines under the native lock. Final samples commit
+with the lifecycle transition. Apple Container starts a separate, cancellable
+read before TTL expiry because its CLI takes two seconds to sample.
+Session reads join the immutable allocation by public ID and use primary-key
+order. `inspect` retains the lifetime memory peak after old sessions age out.
 
 `image_metrics` aggregates successful image allocations by runtime and OCI
 root digest in the publication transaction. One upsert maintains the count,

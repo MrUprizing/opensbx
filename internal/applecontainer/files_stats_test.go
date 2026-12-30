@@ -160,7 +160,7 @@ func TestStatsUsesNativeCPUUtilizationWhenAvailable(t *testing.T) {
 					_, _ = io.WriteString(out, listJSON(id, "running", "[]"))
 				case reflect.DeepEqual(args, []string{"stats", "--no-stream", "--format", "json", id}):
 					samples++
-					_, _ = fmt.Fprintf(out, `[{"id":%q,"cpuUsageUsec":%d,"cpuUtilization":%s,"memoryUsageBytes":10,"memoryLimitBytes":40,"numProcesses":3}]`, id, samples*250000, tc.utilization)
+					_, _ = fmt.Fprintf(out, `[{"id":%q,"cpuUsageUsec":%d,"cpuUtilization":%s,"memoryUsageBytes":10,"memoryLimitBytes":40,"numProcesses":3,"networkRxBytes":0,"networkTxBytes":81}]`, id, samples*250000, tc.utilization)
 				default:
 					t.Fatalf("unexpected stats argv: %v", args)
 				}
@@ -177,6 +177,11 @@ func TestStatsUsesNativeCPUUtilizationWhenAvailable(t *testing.T) {
 			}
 			if !tc.wantErr && (got.CPU != tc.cpu || got.Memory.Usage != 10 || got.Memory.Limit != 40 || got.Memory.Percent != 25 || got.PIDs != 3) {
 				t.Fatalf("Stats() = %+v, want CPU %g%% and matching memory/PID sample", got, tc.cpu)
+			}
+			if !tc.wantErr {
+				require.EqualValues(t, samples*250000000, *got.Counters.CPUNS)
+				require.Zero(t, *got.Counters.RXBytes)
+				require.EqualValues(t, 81, *got.Counters.TXBytes)
 			}
 		})
 	}
