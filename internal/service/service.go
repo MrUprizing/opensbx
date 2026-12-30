@@ -26,6 +26,7 @@ type Service struct {
 	cache   sandbox.Cache
 	images  *images.Store
 	snaps   *snapshots.Store
+	volumes sandbox.VolumeDriver
 	repo    *database.Repository
 	caps    sandbox.Capabilities
 	minimum string
@@ -68,6 +69,7 @@ func (s *Service) CreateWorkspace(ctx context.Context, opts sandbox.CreateOption
 }
 
 type provisionRequest struct {
+	mounts             []sandbox.ResolvedMount
 	workspace          *sandbox.Workspace
 	pinned             *sandbox.Image
 	base               string
@@ -93,6 +95,10 @@ func (s *Service) provision(ctx context.Context, opts sandbox.CreateOptions, req
 	}
 	if req.workspace != nil && policy.ReadOnly {
 		return sandbox.Created{}, fmt.Errorf("%w: persistent workspace requires a writable root filesystem", sandbox.ErrUnsupported)
+	}
+	req.mounts, err = s.resolveMounts(ctx, opts.Mounts, policy, req)
+	if err != nil {
+		return sandbox.Created{}, err
 	}
 	if math.IsNaN(opts.Resources.CPUs) || math.IsInf(opts.Resources.CPUs, 0) || opts.Resources.CPUs < 0 || opts.Resources.CPUs > 4 || opts.Resources.MemoryMB < 0 || opts.Resources.MemoryMB > 8192 || opts.Timeout < 0 {
 		return sandbox.Created{}, fmt.Errorf("%w: invalid sandbox limits", sandbox.ErrInvalidInput)
@@ -143,7 +149,7 @@ func (s *Service) provision(ctx context.Context, opts sandbox.CreateOptions, req
 			if !req.ensure {
 				return sandbox.Created{}, fmt.Errorf("%w: name already in use", sandbox.ErrConflict)
 			}
-			return s.reuse(ctx, owner, image, policy, req.start)
+			return s.reuse(ctx, owner, image, policy, req)
 		}
 	}
 	if !req.reserve && s.warm != nil {
@@ -163,8 +169,8 @@ func (s *Service) provision(ctx context.Context, opts sandbox.CreateOptions, req
 func (s *Service) launch(ctx context.Context, opts sandbox.CreateOptions, req provisionRequest, image sandbox.Image, policy sandbox.SecurityPolicy) (result sandbox.Created, err error) {
 	// Only ordinary creations participate. A fill uses the same verified
 	// provisioning path, but cannot recursively consume or train the reserve.
-	eligible := req.pinned == nil && req.workspace == nil && s.warm != nil && s.warm.eligible(opts, policy)
-	checkFilesystem := policy.ReadOnly || policy.StorageMiB > 0
+	eligible := len(req.mounts) == 0 && req.pinned == nil && req.workspace == nil && s.warm != nil && s.warm.eligible(opts, policy)
+	checkFilesystem := policy.ReadOnly || policy.StorageMiB > 0 || len(req.mounts) > 0
 	// Docker creates anonymous volumes at startup. Never allocate those for
 	// speculative work: removing the container alone can leave volumes behind.
 	if checkFilesystem || s.caps.Runtime == "docker" && (req.reserve || eligible && s.warm.auto) {
@@ -212,7 +218,8 @@ func (s *Service) launch(ctx context.Context, opts sandbox.CreateOptions, req pr
 		return sandbox.Created{}, err
 	}
 	created, err := s.Runtime.Create(ctx, sandbox.RunOptions{
-		Warm: req.reserve, Ephemeral: req.ephemeral, ImageRef: opts.Image,
+		Mounts: req.mounts,
+		Warm:   req.reserve, Ephemeral: req.ephemeral, ImageRef: opts.Image,
 		Name: opts.Name, Tags: opts.Tags,
 		Security: policy, ID: id, Image: prepared, Ports: opts.Ports,
 		Timeout: opts.Timeout, Resources: opts.Resources, Env: opts.Env,
@@ -408,6 +415,13 @@ func (s *Service) Inspect(ctx context.Context, id sandbox.SandboxID) (sandbox.De
 	}
 	item.URL = s.url(*row)
 	item.Security = row.Security
+	mounts, err := s.repo.WithContext(ctx).VolumeMounts(row.ID)
+	if err != nil {
+		return sandbox.Detail{}, err
+	}
+	for _, m := range mounts {
+		item.Mounts = append(item.Mounts, m.Mount)
+	}
 	item.Tags, err = s.repo.WithContext(ctx).Tags(row.ID)
 	if err != nil {
 		return sandbox.Detail{}, err

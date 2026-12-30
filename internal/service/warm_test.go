@@ -57,7 +57,7 @@ func (e *warmEngine) Create(ctx context.Context, req runtimeio.CreateSandboxRequ
 	native := "native-" + id
 	expires := time.Now().Add(req.TTL())
 	op := database.Operation{ID: "fake:" + native, PublicID: id, NativeID: native, Token: native, Kind: "create", RuntimeKind: "fake", PublicName: cmp.Or(req.Name, id), Deadline: &expires}
-	if err := e.repo.BeginCreate(op); err != nil {
+	if err := e.repo.BeginCreate(op, req.Mounts...); err != nil {
 		return runtimeio.CreateSandboxResponse{}, err
 	}
 	err := e.repo.CommitCreation(op, database.Sandbox{ID: id, NativeID: native, RuntimeKind: "fake", Name: op.PublicName, Tags: req.Tags,

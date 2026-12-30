@@ -27,6 +27,7 @@ import (
 	"opensbx/internal/proxy"
 	"opensbx/internal/runtimechoice"
 	"opensbx/internal/runtimeio"
+	"opensbx/internal/sandbox"
 	"opensbx/internal/service"
 	"opensbx/internal/terminaltext"
 
@@ -161,6 +162,10 @@ func runServer(cfg *config.Config) (result error) {
 	err = dc.Recover(ctx)
 	if err != nil {
 		return fmt.Errorf("sandbox recovery incomplete (durable intents retained; restore runtime/database access and restart): %w", err)
+	}
+	volumeDriver, _ := dc.(sandbox.VolumeDriver)
+	if err := app.RecoverVolumes(ctx, volumeDriver); err != nil {
+		return fmt.Errorf("volume recovery: %w", err)
 	}
 	if err := app.RequireProfile(ctx, cfg.MinimumProfile); err != nil {
 		return fmt.Errorf("minimum isolation profile: %w", err)

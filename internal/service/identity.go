@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"fmt"
+	"slices"
 	"time"
 
 	"opensbx/internal/database"
@@ -34,7 +35,7 @@ func (s *Service) SetTags(ctx context.Context, id sandbox.SandboxID, tags map[st
 
 // reuse runs under the name lock. Only an explicit start can change an
 // existing sandbox; creation settings never overwrite live metadata or TTL.
-func (s *Service) reuse(ctx context.Context, owner *database.Sandbox, image sandbox.Image, policy sandbox.SecurityPolicy, start bool) (sandbox.Created, error) {
+func (s *Service) reuse(ctx context.Context, owner *database.Sandbox, image sandbox.Image, policy sandbox.SecurityPolicy, req provisionRequest) (sandbox.Created, error) {
 	if owner.ImageRoot != image.RootDigest || owner.ImageManifest != image.ManifestDigest {
 		return sandbox.Created{}, fmt.Errorf("%w: image content differs", sandbox.ErrConflict)
 	}
@@ -42,6 +43,15 @@ func (s *Service) reuse(ctx context.Context, owner *database.Sandbox, image sand
 		return sandbox.Created{}, fmt.Errorf("%w: isolation policy differs", sandbox.ErrConflict)
 	}
 	id := sandbox.SandboxID(owner.ID)
+	mounts, err := s.repo.WithContext(ctx).VolumeMounts(owner.ID)
+	if err != nil {
+		return sandbox.Created{}, err
+	}
+	if !slices.EqualFunc(mounts, req.mounts, func(a, b sandbox.ResolvedMount) bool {
+		return a.Ref == b.Ref && a.Destination == b.Destination && a.ReadOnly == b.ReadOnly
+	}) {
+		return sandbox.Created{}, fmt.Errorf("%w: volume mounts differ", sandbox.ErrConflict)
+	}
 	detail, err := s.Runtime.Inspect(ctx, id)
 	if err != nil {
 		return sandbox.Created{}, err
@@ -51,7 +61,7 @@ func (s *Service) reuse(ctx context.Context, owner *database.Sandbox, image sand
 	switch state {
 	case "exited", "stopped":
 		state = "stopped"
-		if start {
+		if req.start {
 			started, err := s.Runtime.Start(ctx, id)
 			if err != nil {
 				return sandbox.Created{}, err
