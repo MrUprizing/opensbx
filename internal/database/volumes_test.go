@@ -94,3 +94,87 @@ func TestVolumeCopyPinsWriterAndSupportsConcurrentReaders(t *testing.T) {
 	require.ErrorIs(t, r.UnpublishVolume(v), sandbox.ErrConflict)
 	require.NoError(t, r.BeginCreate(namedAttempt("second", "second"), m))
 }
+
+func TestVolumeReservationAndPublicationRejectStaleOrPendingIdentities(t *testing.T) {
+	r := executionRepo(t, ":memory:")
+	parent, mount := volumeFixture(t, r)
+
+	missingParent := Volume{ID: "vol-missing-parent", Token: "token", Runtime: parent.Runtime, ParentID: "missing", Name: "copy"}
+	require.ErrorIs(t, r.ReserveVolume(&missingParent), sandbox.ErrVolumeNotFound)
+
+	stale := parent
+	stale.Token = "different-token"
+	require.ErrorIs(t, r.PublishVolume(stale), sandbox.ErrConflict)
+	require.ErrorIs(t, r.UnpublishVolume(stale), sandbox.ErrConflict)
+
+	writer := namedAttempt("writer", "writer")
+	require.NoError(t, r.BeginCreate(writer, mount))
+	copy := Volume{ID: "vol-copy-pending", Token: parent.Token, Runtime: parent.Runtime, ParentID: parent.ID, Name: "copy"}
+	require.ErrorIs(t, r.ReserveVolume(&copy), sandbox.ErrConflict, "a pending writer operation must prevent capturing a version")
+
+	require.NoError(t, r.DeleteOperation(writer))
+	require.NoError(t, r.ReserveVolume(&copy))
+	require.ErrorIs(t, r.PublishVolume(parent), sandbox.ErrConflict, "publishing an already published row is stale")
+	require.NoError(t, r.PublishVolume(copy))
+	require.ErrorIs(t, r.UnpublishVolume(parent), sandbox.ErrConflict, "a published child keeps its parent pinned")
+}
+
+func TestVolumeAttachmentRejectsMismatchedReferencesAndReportsCorruptRows(t *testing.T) {
+	r := executionRepo(t, ":memory:")
+	volume, mount := volumeFixture(t, r)
+
+	wrongRef := mount
+	wrongRef.Ref.Token = "different-token"
+	require.ErrorIs(t, r.BeginCreate(namedAttempt("wrong-ref", "wrong-ref"), wrongRef), sandbox.ErrConflict)
+
+	wrongMode := mount
+	wrongMode.ReadOnly = true
+	require.ErrorIs(t, r.BeginCreate(namedAttempt("wrong-mode", "wrong-mode"), wrongMode), sandbox.ErrConflict)
+
+	op := namedAttempt("writer", "writer")
+	require.NoError(t, r.BeginCreate(op, mount))
+	require.ErrorIs(t, r.BeginCreate(op, mount), sandbox.ErrConflict, "duplicate attachment identity must not be silently accepted")
+
+	// An unpublished row can only exist during an interrupted create/delete.
+	// Injecting an attachment to it simulates damaged durable state; readers
+	// must fail closed instead of presenting a usable mount.
+	pending := Volume{ID: "vol-pending-corrupt", Token: "0123456789abcdef0123456789abcdef", Runtime: volume.Runtime, Name: "pending"}
+	require.NoError(t, r.ReserveVolume(&pending))
+	require.NoError(t, r.db.Create(&volumeAttachment{SandboxID: "corrupt-owner", VolumeID: pending.ID, Destination: "/pending"}).Error)
+	_, err := r.VolumeMounts("corrupt-owner")
+	require.ErrorContains(t, err, "inconsistent volume attachment")
+}
+
+func TestVolumeSQLFailuresRollBackReservations(t *testing.T) {
+	r := executionRepo(t, ":memory:")
+	parent, m := volumeFixture(t, r)
+	op := namedAttempt("writer", "writer")
+	for _, table := range []string{"operations", "volume_attachments"} {
+		require.NoError(t, r.db.Exec(`CREATE TRIGGER fail_write BEFORE INSERT ON `+table+` BEGIN SELECT RAISE(ABORT,'write failed'); END`).Error)
+		require.ErrorContains(t, r.BeginCreate(op, m), "write failed")
+		require.NoError(t, r.db.Exec("DROP TRIGGER fail_write").Error)
+		ops, err := r.Operations("docker")
+		require.NoError(t, err)
+		require.Empty(t, ops)
+	}
+	copy := Volume{ID: "copy", ParentID: parent.ID, Runtime: parent.Runtime, Name: "copy"}
+	require.NoError(t, r.db.Exec("PRAGMA query_only=ON").Error)
+	require.ErrorContains(t, r.ReserveVolume(&copy), "readonly")
+	require.ErrorContains(t, r.PublishVolume(copy), "readonly")
+	require.ErrorContains(t, r.UnpublishVolume(parent), "readonly")
+	require.NoError(t, r.db.Exec("PRAGMA query_only=OFF").Error)
+	require.NoError(t, r.BeginCreate(op, m))
+}
+
+func TestVolumeCannotBypassMissingOwnershipTables(t *testing.T) {
+	r := executionRepo(t, ":memory:")
+	parent, m := volumeFixture(t, r)
+	require.NoError(t, r.db.Exec("DROP TABLE volume_attachments").Error)
+	require.ErrorContains(t, r.ReserveVolume(&Volume{ParentID: parent.ID, Runtime: parent.Runtime}), "volume_attachments")
+	require.ErrorContains(t, checkVolumeCopies(r.db, "writer"), "volume_attachments")
+	require.NoError(t, r.db.Exec("DROP TABLE volumes").Error)
+	require.ErrorContains(t, r.BeginCreate(namedAttempt("writer", "writer"), m), "volumes")
+	ops, err := r.Operations("docker")
+	require.NoError(t, err)
+	require.Empty(t, ops)
+}

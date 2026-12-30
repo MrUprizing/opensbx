@@ -394,7 +394,7 @@ func dockerFixture(t *testing.T, osType string) *httptest.Server {
 		case r.Method == http.MethodGet && path == "/version":
 			_, _ = io.WriteString(w, `{"ApiVersion":"1.54","MinAPIVersion":"1.24"}`)
 		case r.Method == http.MethodGet && path == "/info":
-			_, _ = fmt.Fprintf(w, `{"OSType":%q,"Architecture":"x86_64","ServerVersion":"27.1.0"}`, osType)
+			_, _ = fmt.Fprintf(w, `{"OSType":%q,"Architecture":"x86_64","ServerVersion":"27.1.0","DefaultRuntime":"runc"}`, osType)
 		default:
 			w.WriteHeader(http.StatusNotFound)
 			_, _ = io.WriteString(w, `{"message":"unsupported synthetic Docker API endpoint"}`)

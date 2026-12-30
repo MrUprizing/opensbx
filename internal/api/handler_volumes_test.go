@@ -85,6 +85,9 @@ func TestVolumeContracts(t *testing.T) {
 	for _, body := range []string{`null`, `{}`, `{"name":"a","size_mib":0}`, `{"name":"a","size_mib":null}`, `{"name":"a","name":"b"}`, `{"name":"a","source":"/host"}`} {
 		require.Equal(t, 400, r.request("POST", "/volumes", body).Code)
 	}
+	for _, body := range []string{`null`, `{}`, `{"name":""}`, `{"name":"a","name":"b"}`} {
+		require.Equal(t, 400, r.request("POST", "/volumes/cache/versions", body).Code)
+	}
 	for _, tool := range []string{"volume_version_delete", "volume_version_get", "volume_version_list", "volume_version_create"} {
 		args := map[string]string{"id": ""}
 		switch tool {
@@ -111,4 +114,15 @@ func TestMountConversionAndValidation(t *testing.T) {
 	detail, err := (&facade{app: volumeApp{}}).Inspect(t.Context(), "id")
 	require.NoError(t, err)
 	require.Equal(t, req.Mounts, detail.Mounts)
+}
+
+func TestVolumeFacadeRejectsUnsupportedApplications(t *testing.T) {
+	f := &facade{app: sandbox.Application(nil)}
+	_, err := f.createVolume(t.Context(), "", models.CreateVolumeRequest{Name: "cache"})
+	require.ErrorIs(t, err, sandbox.ErrUnsupported)
+	_, err = f.getVolume(t.Context(), "", "cache")
+	require.ErrorIs(t, err, sandbox.ErrUnsupported)
+	_, err = f.listVolumes(t.Context(), "")
+	require.ErrorIs(t, err, sandbox.ErrUnsupported)
+	require.ErrorIs(t, f.deleteVolume(t.Context(), "", "cache"), sandbox.ErrUnsupported)
 }

@@ -220,6 +220,44 @@ func TestDockerRefusesUnverifiedMountBeforeStart(t *testing.T) {
 	}
 }
 
+func TestDockerFailedMountRetainsReservationUntilRollback(t *testing.T) {
+	c, f, m := mountedFixture(t)
+	ctx := t.Context()
+	req := fixtureCreateRequest(t, "alpine")
+	req.Mounts = []sandbox.ResolvedMount{m}
+	f.fail["GET /volumes/"+volumeName(m.Ref)] = http.StatusNotFound
+	require.NoError(t, f.db.Exec(`CREATE TRIGGER fail_rollback BEFORE DELETE ON operations BEGIN SELECT RAISE(ABORT,'rollback failed'); END`).Error)
+	_, err := c.Create(ctx, req)
+	require.ErrorIs(t, err, sandbox.ErrVolumeNotFound)
+	require.ErrorContains(t, err, "rollback failed")
+	users, err := c.repo.VolumeUsers(m.Ref.ID, false)
+	require.NoError(t, err)
+	require.Equal(t, []string{req.PublicID}, users)
+	ops, err := c.repo.Operations("docker")
+	require.NoError(t, err)
+	require.Len(t, ops, 1)
+	require.NoError(t, f.db.Exec("DROP TRIGGER fail_rollback").Error)
+	require.NoError(t, c.recovery.Run(ctx, ops[0].ID))
+	users, err = c.repo.VolumeUsers(m.Ref.ID, false)
+	require.NoError(t, err)
+	require.Empty(t, users)
+	require.NotContains(t, f.requests, "POST /containers/create")
+}
+
+func TestDockerMountVerificationRequiresReadableAttachmentMetadata(t *testing.T) {
+	c, _ := newDockerFixture(t)
+	row := fixtureOwner("public", "native", "worker")
+	info := container.InspectResponse{
+		ID:     row.NativeID,
+		Config: &container.Config{Labels: map[string]string{ownerLabel: row.AttemptToken}},
+		Mounts: []container.MountPoint{{Name: "other", Type: mount.TypeVolume, Destination: "/cache"}},
+	}
+	require.ErrorIs(t, verifySecurity(info, *row.Security), sandbox.ErrUnsupported)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	require.ErrorIs(t, c.verifyOwnerSecurity(ctx, &row, info), context.Canceled)
+}
+
 func TestDockerVersionRequiresEffectiveReadOnlyAndNoCopy(t *testing.T) {
 	ref := fixtureVolume(1)
 	p := sandbox.SecurityPolicy{ReadOnly: true}

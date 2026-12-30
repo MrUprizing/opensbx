@@ -64,6 +64,30 @@ func TestVolumeCommands(t *testing.T) {
 	}
 }
 
+func TestVolumeCommandsReturnServerErrors(t *testing.T) {
+	for _, args := range []string{
+		"create cache",
+		"version create cache --name stable",
+		"ls",
+		"version ls cache",
+		"inspect cache",
+		"version inspect cache stable",
+		"rm cache",
+		"version rm cache stable",
+	} {
+		t.Run(args, func(t *testing.T) {
+			useCLI(t, func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(http.StatusConflict)
+				_, _ = io.WriteString(w, `{"code":"conflict","message":"volume is attached"}`)
+			})
+
+			err := Run(t.Context(), strings.Fields("volume "+args), nil, io.Discard, io.Discard)
+			require.Error(t, err)
+			require.Contains(t, err.Error(), "409")
+		})
+	}
+}
+
 func TestVolumeAndMountValidationIsOffline(t *testing.T) {
 	useCLI(t, func(_ http.ResponseWriter, r *http.Request) {
 		t.Errorf("unexpected request: %s %s", r.Method, r.RequestURI)

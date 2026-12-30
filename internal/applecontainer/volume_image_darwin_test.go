@@ -95,6 +95,12 @@ func TestAppleVolumeImageRejectsUnsafeOrDirtyDisks(t *testing.T) {
 	require.ErrorIs(t, checkVolumeImage(dst), errVolumeImage)
 	require.NoError(t, os.Remove(dst.Source))
 	sparseTestImage(t, dst, 0)
+	// A valid disk under a different name cannot replace the expected target.
+	other := dst
+	other.Source = filepath.Join(filepath.Dir(dst.Source), "other.img")
+	sparseTestImage(t, other, 0)
+	require.ErrorIs(t, cloneVolumeImage(src, other), errVolumeImage)
+	require.NoFileExists(t, filepath.Join(filepath.Dir(dst.Source), ".opensbx-version"))
 	// The formatter can report a smaller capacity than the actual file.
 	require.NoError(t, os.Truncate(dst.Source, dst.SizeInBytes*2))
 	require.ErrorIs(t, checkVolumeImage(dst), errVolumeImage)

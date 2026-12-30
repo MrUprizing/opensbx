@@ -74,6 +74,7 @@ func TestServerStartupFailures(t *testing.T) {
 		{"foreign platform", "", "application setup:", nil},
 		{"snapshots", "", "snapshot recovery:", nil},
 		{"pending intent", "", "sandbox recovery incomplete", nil},
+		{"invalid volume", "", "volume recovery:", nil},
 		{"minimum profile", "", "minimum isolation profile:", []string{"--minimum-profile", "restricted"}},
 		{"busy address", "", "api listen: address", nil},
 		{"endpoint lock", "", "management endpoint:", nil},
@@ -98,12 +99,14 @@ func TestServerStartupFailures(t *testing.T) {
 				}
 			case "foreign platform":
 				daemon = dockerFixture(t, "windows")
-			case "pending intent", "corrupt history", "snapshots":
+			case "pending intent", "corrupt history", "snapshots", "invalid volume":
 				state := database.New(dbPath)
 				pool, err := state.DB()
 				require.NoError(t, err)
 				defer pool.Close()
 				switch tc.name {
+				case "invalid volume":
+					require.NoError(t, state.Create(&database.Volume{ID: "invalid", Runtime: "docker", Name: "pending"}).Error)
 				case "pending intent":
 					require.NoError(t, state.Create(&database.Operation{ID: "pending", RuntimeKind: "docker", Kind: "delete", PublicID: "public", Token: "attempt"}).Error)
 				case "snapshots":

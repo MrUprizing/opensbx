@@ -171,6 +171,7 @@ func TestAppleCreateChecksReservedDiskBeforeNativeCreation(t *testing.T) {
 
 func TestAppleMountVerificationRequiresTrustedHomeAndReadableState(t *testing.T) {
 	t.Setenv("HOME", "relative")
+	t.Setenv("USERPROFILE", "relative")
 	require.Empty(t, volumePath(fixtureVolume("a").Ref()))
 	c, _ := testClient(t, expectCLI(t))
 	ctx, cancel := context.WithCancel(t.Context())
