@@ -90,6 +90,62 @@ func runningClient(t *testing.T) (*Client, string) {
 	return c, createTestSandbox(t, c, testRequest()).ID
 }
 
+func TestReserveChannelIsSingleUseAndBootBound(t *testing.T) {
+	for _, mode := range []string{"prepared", "old kit", "stale", "lost", "discard"} {
+		t.Run(mode, func(t *testing.T) {
+			c, id := runningClient(t)
+			row, err := c.owned(id)
+			require.NoError(t, err)
+			m, err := c.load(row)
+			require.NoError(t, err)
+			sample := gp.Frame{Kind: "stats", Stats: &gp.Stats{Limit: 64, Usage: 12, Counters: sandbox.Counters{CPUNS: new(uint64(42))}}}
+			steps := []exchange{{"prepareStats", func(conn net.Conn, _ gp.Frame) error {
+				if mode == "old kit" {
+					return gp.Write(conn, gp.Failure(sandbox.ErrCommandNotFound))
+				}
+				if err := gp.Write(conn, gp.Frame{Kind: "ready"}); err != nil {
+					return err
+				}
+				if mode == "lost" {
+					return nil
+				}
+				f, err := gp.Read(conn)
+				if mode == "stale" || mode == "discard" {
+					if !errors.Is(err, io.EOF) {
+						return fmt.Errorf("expected closed telemetry, got %q: %v", f.Kind, err)
+					}
+					return nil
+				}
+				if err != nil || f.Kind != "stats" || !f.SingleSample {
+					return fmt.Errorf("unexpected sample request: %+v %v", f, err)
+				}
+				return gp.Write(conn, sample)
+			}}}
+			if mode != "prepared" && mode != "discard" {
+				steps = append(steps, reply("stats", sample))
+			}
+			serveGuest(t, c.backend.jail(id), steps...)
+			ctx, cancel := context.WithCancel(t.Context())
+			c.prepareReserveChannel(ctx, m)
+			cancel()
+			_, ok := c.telemetry.Load(id)
+			require.Equal(t, mode != "old kit", ok)
+			if mode == "stale" {
+				m.BootOperation = "next"
+			}
+			if mode == "discard" {
+				c.clearTimer(id)
+			} else {
+				stats, err := c.reserveUsage(m)(t.Context(), id)
+				require.NoError(t, err)
+				require.EqualValues(t, 42, *stats.Counters.CPUNS)
+			}
+			_, ok = c.telemetry.Load(id)
+			require.False(t, ok)
+		})
+	}
+}
+
 func TestGuestFilesAndStats(t *testing.T) {
 	c, id := runningClient(t)
 	ctx := t.Context()

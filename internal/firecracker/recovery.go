@@ -134,6 +134,7 @@ func (c *Client) reconcile(ctx context.Context, op database.Operation) error {
 }
 
 func (c *Client) removeNative(ctx context.Context, op database.Operation) error {
+	c.closeReserveChannel(op.NativeID)
 	// The VMM already has its disk open. Revoke the ACL before the helper
 	// releases the UID, including on recovery of a partially launched jail.
 	// A failed clone or an interrupted delete may have no disk at all.
@@ -191,6 +192,7 @@ func revokeFileAccess(f *os.File) error {
 }
 
 func (c *Client) clearTimer(id string) {
+	c.closeReserveChannel(id)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if t := c.timers[id]; t != nil {

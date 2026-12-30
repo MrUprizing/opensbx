@@ -36,6 +36,7 @@ type Client struct {
 	lifecycle          runtimeio.Lifecycle
 	recovery           runtimeio.RecoveryQueue
 	attempts, commands sync.Map
+	telemetry          sync.Map // native ID -> *reserveChannel, under its lifecycle lock
 	mu                 sync.Mutex
 	timers             map[string]*time.Timer
 	backend            machine

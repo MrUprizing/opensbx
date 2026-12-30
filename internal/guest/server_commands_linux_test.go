@@ -71,6 +71,35 @@ func TestHandleStatsAndRejectsInvalidProcessRequests(t *testing.T) {
 	require.ErrorIs(t, a.handle(pair[0], gp.Frame{Kind: "unrecognized"}), sandbox.ErrCommandNotFound)
 }
 
+func TestPreparedStatsOnlyAcceptsOneFreshRead(t *testing.T) {
+	for _, next := range []gp.Frame{{Kind: "stats", SingleSample: true}, {Kind: "stats"}, {Kind: "shutdown"}, {Kind: "disconnect"}} {
+		pair := testSocketPair(t)
+		a := newAgent()
+		a.ready = true
+		done := make(chan error, 1)
+		go func() { done <- a.handle(pair[0], gp.Frame{Kind: "prepareStats"}) }()
+		ack, err := gp.Read(pair[1])
+		require.NoError(t, err)
+		require.Equal(t, gp.Frame{Kind: "ready"}, ack)
+		if next.Kind == "disconnect" {
+			require.NoError(t, pair[1].Close())
+			require.Error(t, <-done)
+			continue
+		}
+		require.NoError(t, gp.Write(pair[1], next))
+		if !next.SingleSample {
+			require.ErrorIs(t, <-done, sandbox.ErrInvalidInput)
+			require.False(t, a.closing)
+			continue
+		}
+		s, err := gp.Read(pair[1])
+		require.NoError(t, err)
+		require.NoError(t, <-done)
+		require.Equal(t, "stats", s.Kind)
+		require.NotNil(t, s.Stats.Counters.CPUNS)
+	}
+}
+
 func testSocketPair(t *testing.T) [2]*os.File {
 	t.Helper()
 	fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM|unix.SOCK_CLOEXEC|unix.SOCK_NONBLOCK, 0)

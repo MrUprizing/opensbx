@@ -252,6 +252,12 @@ PID, start time and restart count. Warnings and ambiguous outcomes reject
 the guest. Apple Container and Firecracker require an exact size match and learn a new
 size only after successful creation.
 
+Firecracker may open one vsock stream per verified reserve. `prepareStats`
+admits a single read-only request and does not read counters. Only a persistent
+claim requests a fresh baseline, after checking the owner, boot and running
+state under the lifecycle lock. Older kits and disconnected streams use a
+fresh stats connection. Discard, expiration and shutdown close idle streams.
+
 For each compatible image, the daemon tracks overlapping creations, including
 reserve hits. When the last caller finishes, the peak concurrency, capped by
 successful creations and the runtime limit (four on Docker, two on Apple or Firecracker),

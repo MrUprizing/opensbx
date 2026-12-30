@@ -135,6 +135,9 @@ func (c *Client) HandleWarm(ctx context.Context, id string, action runtimeio.War
 		return err
 	}
 	defer unlock()
+	if action.Claim || action.Discard {
+		defer c.closeReserveChannel(id)
+	}
 	repo := c.repo.WithContext(ctx)
 	row, err := action.Owner(repo, kind, id, time.Now())
 	if err != nil {
@@ -156,7 +159,11 @@ func (c *Client) HandleWarm(ctx context.Context, id string, action runtimeio.War
 		limits.MemoryMB != m.Request.Memory || action.Claim && action.Resources != limits {
 		return sandbox.ErrNotRunning
 	}
-	action.SampleBaseline(ctx, row, c.usage)
+	if !action.Claim {
+		c.prepareReserveChannel(ctx, m)
+		return ctx.Err()
+	}
+	action.SampleBaseline(ctx, row, c.reserveUsage(m))
 	return action.Finish(repo, row, time.Now, c.schedule)
 }
 

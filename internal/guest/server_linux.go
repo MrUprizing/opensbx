@@ -156,6 +156,26 @@ func (a *agent) handle(f *os.File, req gp.Frame) error {
 	}
 	a.mu.Unlock()
 	switch req.Kind {
+	case "prepareStats":
+		// Hold one slot per private reserve. Do not dispatch arbitrary
+		// operations, or include idle time in a user's session counters.
+		if err := gp.Write(f, gp.Frame{Kind: "ready"}); err != nil {
+			return err
+		}
+		if err := f.SetDeadline(time.Now().Add(24 * time.Hour)); err != nil {
+			return err
+		}
+		next, err := gp.Read(f)
+		if err != nil {
+			return err
+		}
+		if next.Kind != "stats" || !next.SingleSample {
+			return sandbox.ErrInvalidInput
+		}
+		if err := f.SetDeadline(time.Now().Add(15 * time.Second)); err != nil {
+			return err
+		}
+		return a.handle(f, next)
 	case "stats":
 		var s gp.Stats
 		var err error
