@@ -29,7 +29,7 @@ func (c *Client) AdoptCreation(ctx context.Context, row database.Sandbox) error 
 	return err
 }
 
-func (c *Client) checkOwnership(ctx context.Context, op database.Operation) error {
+func (c *Client) checkOwnership(ctx context.Context, op *database.Operation) error {
 	info, err := c.cli.ContainerInspect(ctx, op.NativeID, moby.ContainerInspectOptions{})
 	if errdefs.IsNotFound(err) {
 		return sandbox.ErrNotFound
@@ -41,6 +41,11 @@ func (c *Client) checkOwnership(ctx context.Context, op database.Operation) erro
 		return fmt.Errorf("native ownership mismatch for %s", op.NativeID)
 	}
 	if op.Kind == "start" || op.Kind == "restart" {
+		if op.Kind == "restart" && info.Container.State != nil {
+			if err := c.repo.RememberBoot(op, info.Container.State.StartedAt); err != nil {
+				return err
+			}
+		}
 		return c.verifyStoredSecurity(ctx, op.NativeID, info.Container)
 	}
 	return nil
@@ -244,7 +249,11 @@ func (c *Client) reconcile(ctx context.Context, op database.Operation) error {
 				return runtimeio.DeferRecovery(errors.New("native network settings are missing"))
 			}
 		}
-		if err := repo.CompleteOperation(op, ports, deadline); err != nil {
+		var boot string
+		if deadline != nil {
+			boot = info.Container.State.StartedAt
+		}
+		if err := repo.RecoverLaunch(op, ports, deadline, boot); err != nil {
 			return err
 		}
 		if deadline != nil {

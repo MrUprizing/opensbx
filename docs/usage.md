@@ -499,12 +499,17 @@ estimate: an unobserved exit can leave the last interval uncounted.
 `peak_memory_bytes` is the largest successful `sandbox stats` observation
 and is absent until sampled. There is no periodic sampling.
 
-`opensbx sandbox events TARGET [--json]` shows the most recent 128 confirmed
-creations, starts, restarts, stops, renewals and snapshot publications, in
-commit order. A pending operation appears separately with its creation time,
+`opensbx sandbox events TARGET [--json]` shows the most recent 128 creations,
+starts, restarts, stops, renewals, command results and snapshot publications
+in commit order. JSON includes the last 128 sessions, starting at public
+assignment or a confirmed start or restart. Each includes command and failure
+counts. A confirmed end includes its reason, time and duration in milliseconds.
+An unobserved end has no invented timestamp or duration. Event durations
+measure individual operations. A pending operation appears separately with its creation time,
 failed recovery count, last failed attempt time and sanitized error category.
 Durations for lifecycle operations include time spent awaiting recovery.
-Removal clears history. This also works through `GET /v1/sandboxes/{id}/events`
+Removal clears these per-sandbox records. A separate runtime history retains
+up to 4,096 events including removals. This also works through `GET /v1/sandboxes/{id}/events`
 and the `sandbox_events` MCP tool. `opensbx doctor` reports the number of
 pending and retrying operations and the age of the oldest intent via the
 authenticated capabilities response. A pending operation may still be in flight.

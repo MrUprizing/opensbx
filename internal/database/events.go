@@ -10,21 +10,52 @@ import (
 	"gorm.io/gorm"
 )
 
-// A contiguous, owner-local sequence makes insert, eviction and ordered reads
-// use the same primary key. Only confirmed publications have metadata.
+// Only published owners have metadata. The maximum ID is a single reverse
+// primary-key seek; the newest row is never trimmed, even after removal.
 func appendEvent(tx *gorm.DB, id, kind, reason string, at time.Time, duration *int64, snapshotID string) error {
-	return tx.Exec(`INSERT INTO sandbox_events (sandbox_id, id, event_type, reason, occurred_at, duration_ms, snapshot_id)
-		SELECT ?, coalesce((SELECT id FROM sandbox_events WHERE sandbox_id = ? ORDER BY id DESC LIMIT 1), 0) + 1,
-			?, ?, ?, ?, nullif(?, '')
-		WHERE EXISTS (SELECT 1 FROM sandbox_metadata WHERE sandbox_id = ?)`,
-		id, id, kind, reason, at.UnixMilli(), duration, snapshotID, id).Error
+	return insertEvent(tx, sandbox.Event{SandboxID: id, Type: kind, Reason: reason, OccurredAt: at, DurationMS: duration, SnapshotID: snapshotID})
+}
+
+func insertEvent(tx *gorm.DB, e sandbox.Event) error {
+	return tx.Exec(`INSERT INTO event_feed (runtime_kind,id,sandbox_id,name,session_id,event_type,occurred_at,reason,
+		duration_ms,snapshot_id,command_id,exit_code,deadline_ms)
+		SELECT m.runtime_kind, coalesce((SELECT id FROM event_feed WHERE runtime_kind=m.runtime_kind ORDER BY id DESC LIMIT 1),0)+1,
+			m.sandbox_id,m.name,coalesce(nullif(?,0),m.session_id),?,?,?, ?,nullif(?,''),nullif(?,''),?,m.deadline_ms
+		FROM sandbox_metadata m WHERE m.sandbox_id=?`,
+		e.SessionID, e.Type, e.OccurredAt.UnixMilli(), e.Reason, e.DurationMS, e.SnapshotID, e.CommandID, e.ExitCode, e.SandboxID).Error
+}
+
+const eventColumns = `id,sandbox_id,session_id,event_type,reason,occurred_at,duration_ms,coalesce(snapshot_id,''),coalesce(command_id,''),exit_code,deadline_ms`
+
+func readEvents(query *gorm.DB) ([]sandbox.Event, error) {
+	rows, err := query.Rows()
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var result []sandbox.Event
+	for rows.Next() {
+		var e sandbox.Event
+		var at int64
+		var deadline *int64
+		if err := rows.Scan(&e.ID, &e.SandboxID, &e.SessionID, &e.Type, &e.Reason, &at, &e.DurationMS, &e.SnapshotID, &e.CommandID, &e.ExitCode, &deadline, &e.Name); err != nil {
+			return nil, err
+		}
+		e.OccurredAt = time.UnixMilli(at).UTC()
+		if deadline != nil {
+			t := time.UnixMilli(*deadline).UTC()
+			e.ExpiresAt = &t
+		}
+		result = append(result, e)
+	}
+	return result, rows.Err()
 }
 
 func (r *Repository) Events(runtime, id string) (sandbox.History, error) {
 	var history sandbox.History
 	err := r.db.Transaction(func(tx *gorm.DB) error {
 		var owner Sandbox
-		err := published(runtimeOwners(tx, runtime)).Select("id").Where("id = ?", id).Take(&owner).Error
+		err := published(runtimeOwners(tx, runtime)).Select("id", "name").Where("id = ?", id).Take(&owner).Error
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return sandbox.ErrNotFound
 		}
@@ -44,22 +75,12 @@ func (r *Repository) Events(runtime, id string) (sandbox.History, error) {
 				history.Pending.LastAttemptAt = &at
 			}
 		}
-		rows, err := tx.Raw(`SELECT id, event_type, reason, occurred_at, duration_ms, coalesce(snapshot_id,'')
-			FROM sandbox_events WHERE sandbox_id = ? ORDER BY id`, id).Rows()
+		history.Events, err = readEvents(tx.Raw(`SELECT `+eventColumns+`,? FROM sandbox_events WHERE sandbox_id=? ORDER BY seq`, owner.Name, id))
 		if err != nil {
 			return err
 		}
-		defer rows.Close()
-		for rows.Next() {
-			var e sandbox.Event
-			var at int64
-			if err := rows.Scan(&e.ID, &e.Type, &e.Reason, &at, &e.DurationMS, &e.SnapshotID); err != nil {
-				return err
-			}
-			e.OccurredAt = time.UnixMilli(at).UTC()
-			history.Events = append(history.Events, e)
-		}
-		return rows.Err()
+		history.Sessions, err = readSessions(tx, id)
+		return err
 	})
 	return history, err
 }

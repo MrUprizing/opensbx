@@ -1188,7 +1188,7 @@ const docTemplate = `{
                 "tags": [
                     "sandboxes"
                 ],
-                "summary": "List the latest 128 confirmed sandbox events and pending work",
+                "summary": "List the latest 128 sandbox events, sessions and pending work",
                 "parameters": [
                     {
                         "type": "string",
@@ -4091,17 +4091,35 @@ const docTemplate = `{
         "models.SandboxEvent": {
             "type": "object",
             "properties": {
+                "command_id": {
+                    "type": "string"
+                },
                 "duration_ms": {
                     "type": "integer"
                 },
+                "exit_code": {
+                    "type": "integer"
+                },
+                "expires_at": {
+                    "type": "string"
+                },
                 "id": {
                     "type": "integer"
+                },
+                "name": {
+                    "type": "string"
                 },
                 "occurred_at": {
                     "type": "string"
                 },
                 "reason": {
                     "type": "string"
+                },
+                "sandbox_id": {
+                    "type": "string"
+                },
+                "session_id": {
+                    "type": "integer"
                 },
                 "snapshot_id": {
                     "type": "string"
@@ -4122,6 +4140,12 @@ const docTemplate = `{
                 },
                 "pending": {
                     "$ref": "#/definitions/models.PendingOperation"
+                },
+                "sessions": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/models.SessionRecord"
+                    }
                 }
             }
         },
@@ -4345,6 +4369,32 @@ const docTemplate = `{
                 },
                 "version": {
                     "type": "integer"
+                }
+            }
+        },
+        "models.SessionRecord": {
+            "type": "object",
+            "properties": {
+                "commands": {
+                    "type": "integer"
+                },
+                "duration_ms": {
+                    "type": "integer"
+                },
+                "ended_at": {
+                    "type": "string"
+                },
+                "failed_commands": {
+                    "type": "integer"
+                },
+                "id": {
+                    "type": "integer"
+                },
+                "reason": {
+                    "type": "string"
+                },
+                "started_at": {
+                    "type": "string"
                 }
             }
         },

@@ -151,7 +151,7 @@ func (c *Client) reconcile(ctx context.Context, op database.Operation) error {
 			}
 			ports = database.JSONMap(mapped)
 		}
-		if err := repo.CompleteOperation(op, ports, deadline); err != nil {
+		if err := repo.RecoverLaunch(op, ports, deadline, dateString(info.Status.StartedDate)); err != nil {
 			return err
 		}
 		if deadline != nil {

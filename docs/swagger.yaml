@@ -700,14 +700,26 @@ definitions:
     type: object
   models.SandboxEvent:
     properties:
+      command_id:
+        type: string
       duration_ms:
         type: integer
+      exit_code:
+        type: integer
+      expires_at:
+        type: string
       id:
         type: integer
+      name:
+        type: string
       occurred_at:
         type: string
       reason:
         type: string
+      sandbox_id:
+        type: string
+      session_id:
+        type: integer
       snapshot_id:
         type: string
       type:
@@ -721,6 +733,10 @@ definitions:
         type: array
       pending:
         $ref: '#/definitions/models.PendingOperation'
+      sessions:
+        items:
+          $ref: '#/definitions/models.SessionRecord'
+        type: array
     type: object
   models.SandboxIdentity:
     properties:
@@ -869,6 +885,23 @@ definitions:
         type: integer
       version:
         type: integer
+    type: object
+  models.SessionRecord:
+    properties:
+      commands:
+        type: integer
+      duration_ms:
+        type: integer
+      ended_at:
+        type: string
+      failed_commands:
+        type: integer
+      id:
+        type: integer
+      reason:
+        type: string
+      started_at:
+        type: string
     type: object
   models.Snapshot:
     properties:
@@ -1655,7 +1688,7 @@ paths:
             $ref: '#/definitions/internal_api.ErrorResponse'
       security:
       - ApiKeyAuth: []
-      summary: List the latest 128 confirmed sandbox events and pending work
+      summary: List the latest 128 sandbox events, sessions and pending work
       tags:
       - sandboxes
   /sandboxes/{id}/files:

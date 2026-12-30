@@ -57,7 +57,7 @@ func connect(path string) (*gorm.DB, *sql.DB, error) {
 
 // Only an empty database may acquire the current schema. Publish the marker
 // atomically with all tables, indexes and triggers.
-const schemaVersion = 4
+const schemaVersion = 5
 const applicationID = 0x4f534258 // OSBX
 
 func initialize(tx *gorm.DB) error {
@@ -102,6 +102,9 @@ func createSchema(tx *gorm.DB) error {
 	if err := tx.Migrator().CreateTable(&Sandbox{}, &sandboxTag{}, &Command{}, &Operation{}, &Snapshot{}, &WarmHistory{}, &Volume{}, &volumeAttachment{}); err != nil {
 		return err
 	}
+	if err := tx.Exec(historyDDL).Error; err != nil {
+		return err
+	}
 	return tx.Exec(fmt.Sprintf(`CREATE TABLE image_metrics (
 				runtime_kind TEXT NOT NULL, image_root TEXT NOT NULL,
 				creations INTEGER NOT NULL CHECK(creations > 0), provisioning_ms INTEGER NOT NULL CHECK(provisioning_ms >= 0),
@@ -115,31 +118,6 @@ func createSchema(tx *gorm.DB) error {
 					SELECT image_root FROM image_metrics WHERE runtime_kind = NEW.runtime_kind
 					ORDER BY last_used DESC, image_root LIMIT 1 OFFSET 64
 				); END;
-			CREATE TABLE sandbox_events (
-				sandbox_id TEXT NOT NULL, id INTEGER NOT NULL, event_type TEXT NOT NULL,
-				occurred_at INTEGER NOT NULL, reason TEXT NOT NULL,
-				duration_ms INTEGER CHECK(duration_ms >= 0), snapshot_id TEXT,
-				PRIMARY KEY (sandbox_id, id)
-			) WITHOUT ROWID;
-			CREATE TRIGGER trim_sandbox_events AFTER INSERT ON sandbox_events WHEN NEW.id > 128
-				BEGIN DELETE FROM sandbox_events WHERE sandbox_id = NEW.sandbox_id AND id = NEW.id - 128; END;
-			CREATE TRIGGER delete_sandbox_events AFTER DELETE ON sandboxes
-				BEGIN DELETE FROM sandbox_events WHERE sandbox_id = OLD.id; END;
-			CREATE TABLE sandbox_metadata (
-				sandbox_id TEXT PRIMARY KEY,
-				created_at DATETIME NOT NULL, last_started_at DATETIME NOT NULL, last_stopped_at DATETIME,
-				active_since_ms INTEGER, active_time_ms INTEGER NOT NULL DEFAULT 0 CHECK(active_time_ms >= 0),
-				peak_memory_bytes INTEGER CHECK(peak_memory_bytes >= 0),
-				stop_reason TEXT NOT NULL DEFAULT '',
-				cpu_limit REAL NOT NULL, memory_mib INTEGER NOT NULL, initial_ttl_seconds INTEGER NOT NULL,
-				provisioning_duration_ms INTEGER NOT NULL CHECK(provisioning_duration_ms >= 0),
-				prewarmed INTEGER NOT NULL CHECK(prewarmed IN (0,1)),
-				source_type TEXT NOT NULL CHECK(source_type IN ('image','workspace','snapshot','clone')),
-				workspace_commit TEXT, workspace_destination TEXT, workspace_size_bytes INTEGER, workspace_digest TEXT
-			) WITHOUT ROWID;
-			CREATE TRIGGER delete_sandbox_metadata AFTER DELETE ON sandboxes
-				BEGIN DELETE FROM sandbox_metadata WHERE sandbox_id = OLD.id; END;
-			CREATE INDEX idx_commands_failed ON commands(sandbox_id) WHERE exit_code <> 0;
 			CREATE UNIQUE INDEX idx_sandboxes_runtime_name
 				ON sandboxes(runtime_kind, name) WHERE name <> '';
 			CREATE UNIQUE INDEX idx_operations_runtime_name

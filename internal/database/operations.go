@@ -103,7 +103,7 @@ func (r *Repository) validateOperation(op Operation, preparing bool) error {
 	if err := r.db.First(&stored, "id = ?", op.ID).Error; err != nil {
 		return err
 	}
-	if stored.Kind != op.Kind || stored.RuntimeKind != op.RuntimeKind || stored.Token != op.Token ||
+	if stored.Kind != op.Kind || stored.RuntimeKind != op.RuntimeKind || stored.Token != op.Token || stored.PreviousBoot != op.PreviousBoot ||
 		stored.SnapshotTrigger != op.SnapshotTrigger || stored.StopObserved != op.StopObserved || stored.StopReason != op.StopReason ||
 		stored.PublicID != op.PublicID || stored.NativeID != op.NativeID || stored.PublicName != op.PublicName || stored.NativeName != op.NativeName {
 		return fmt.Errorf("operation %s changed", op.ID)
@@ -307,17 +307,39 @@ func (r *Repository) CommitCreation(op Operation, row Sandbox) error {
 
 // CompleteOperation atomically persists the observed state and retires its intent.
 func (r *Repository) CompleteOperation(op Operation, ports JSONMap, deadline *time.Time) error {
-	return r.completeOperation(op, ports, deadline, false)
+	return r.completeOperation(op, ports, deadline, false, false)
+}
+
+// RememberBoot must precede the native restart. A crash before this write
+// leaves no evidence of a new boot, even if the old guest is still running.
+func (r *Repository) RememberBoot(op *Operation, boot string) error {
+	if boot == "" {
+		return nil
+	}
+	q := r.db.Model(&Operation{}).Where("id=? AND kind='restart' AND token=? AND public_id=? AND previous_boot=''", op.ID, op.Token, op.PublicID).Update("previous_boot", boot)
+	if q.Error != nil {
+		return q.Error
+	}
+	if q.RowsAffected != 1 {
+		return sandbox.ErrConflict
+	}
+	op.PreviousBoot = boot
+	return nil
+}
+
+func (r *Repository) RecoverLaunch(op Operation, ports JSONMap, deadline *time.Time, boot string) error {
+	uncertain := op.Kind == "restart" && deadline != nil && (boot == "" || op.PreviousBoot == "" || op.PreviousBoot == boot)
+	return r.completeOperation(op, ports, deadline, false, uncertain)
 }
 
 func (r *Repository) CompleteMissingStop(op Operation) error {
 	if op.Kind != "stop" {
 		return sandbox.ErrInvalidInput
 	}
-	return r.completeOperation(op, nil, nil, true)
+	return r.completeOperation(op, nil, nil, true, false)
 }
 
-func (r *Repository) completeOperation(op Operation, ports JSONMap, deadline *time.Time, missing bool) error {
+func (r *Repository) completeOperation(op Operation, ports JSONMap, deadline *time.Time, missing, uncertain bool) error {
 	return r.db.Transaction(func(tx *gorm.DB) error {
 		repo := &Repository{db: tx}
 		if err := repo.ValidateOperation(op); err != nil {
@@ -331,12 +353,17 @@ func (r *Repository) completeOperation(op Operation, ports JSONMap, deadline *ti
 		var event string
 		stopped := !missing && op.Kind == "stop" && op.StopObserved
 		started := (op.Kind == "start" || op.Kind == "restart") && deadline != nil
-		if err := recordTransition(tx, op, now, started, stopped); err != nil {
+		op.Deadline = deadline
+		if uncertain {
+			if err := updateDeadline(tx, op.PublicID, deadline); err != nil {
+				return err
+			}
+		} else if err := recordTransition(tx, op, now, started, stopped); err != nil {
 			return err
 		}
 		if stopped {
 			event = "stopped"
-		} else if started {
+		} else if started && !uncertain {
 			event = op.Kind + "ed"
 		}
 		if stopped && op.SnapshotTrigger != "" {
@@ -419,7 +446,10 @@ func (r *Repository) SetDeadline(id, runtime string, deadline *time.Time) error 
 		if op != nil {
 			return fmt.Errorf("sandbox %s has pending %s; run startup recovery", row.ID, op.Kind)
 		}
-		if err := tx.Model(&Sandbox{}).Where("id = ?", row.ID).Update("expires_at", deadline).Error; err != nil || deadline == nil {
+		if err := tx.Model(&Sandbox{}).Where("id = ?", row.ID).Update("expires_at", deadline).Error; err != nil {
+			return err
+		}
+		if err := updateDeadline(tx, row.ID, deadline); err != nil || deadline == nil {
 			return err
 		}
 		return appendEvent(tx, row.ID, "renewed", "manual", time.Now(), nil, "")

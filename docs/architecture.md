@@ -300,15 +300,17 @@ on the next one. Mutations and routing always use live ownership checks.
 
 ## Startup recovery and expiration
 
-Execution schema version 4 stores publication and transition metadata in
+Execution schema version 5 stores publication and transition metadata in
 `sandbox_metadata`, keyed by public ID. This keeps inspection data out of
 ownership lookups. Publication, warm assignment and confirmed lifecycle
 changes update metadata in the same transaction as ownership. Deleting
 ownership removes the metadata. Use a fresh data directory for this version;
 finish cleanup with the previous binary before switching.
 
-Inspection reads command totals from the command history index and nonzero
-exits from a partial index. A successful stats request updates the observed
+Command registration binds the command to the current session and increments
+its counters. Only the first durable result records a completion event and
+counts a nonzero exit, even when observation finishes in a later session.
+Inspection reads the counters with one primary-key lookup. A successful stats request updates the observed
 memory peak only when it increases. Managed runtime accumulates at confirmed
 transitions; inspection adds the current live interval without writing.
 
@@ -318,9 +320,15 @@ duration sum and hit/miss counters. An ordered index bounds retention to
 64 digests per runtime. The warm history preference gates writes and clearing
 history removes both records and counters in one transaction.
 
-`sandbox_events` uses a clustered (sandbox ID, sequence) primary key. Each
-insert evicts at most one older entry by exact key. Events and lifecycle
-changes commit together; pending intents are separate. Only failed recovery
+`event_feed` orders the most recent 4,096 events per runtime by a contiguous
+ID. It survives removal. `sandbox_events` and `sandbox_sessions` each retain
+128 entries per existing sandbox, independently of other sandboxes' traffic.
+All three use clustered primary keys and evict one entry by exact key.
+Events and lifecycle changes commit together; pending intents are separate.
+Docker and Apple recovery compare the native start marker with the one saved
+before restart. An ambiguous result can restore ports and the absolute deadline
+without inventing a new session. Firecracker checks the boot operation ID.
+Only failed recovery
 attempts increment diagnostics, guarded by the original token, operation ID,
 kind and public ID. Diagnostic writes cannot reset the absolute deadline.
 Execution intents require non-null names and native IDs.

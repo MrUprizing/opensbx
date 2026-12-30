@@ -6,10 +6,23 @@ import (
 )
 
 type Event struct {
+	ID                         int64
+	SandboxID, Name, CommandID string
+	SessionID                  int64
+	ExitCode                   *int
+	ExpiresAt                  *time.Time
+	Type, Reason, SnapshotID   string
+	OccurredAt                 time.Time
+	DurationMS                 *int64
+}
+
+type SessionRecord struct {
 	ID                       int64
-	Type, Reason, SnapshotID string
-	OccurredAt               time.Time
+	StartedAt                time.Time
+	EndedAt                  *time.Time
+	Reason                   string
 	DurationMS               *int64
+	Commands, FailedCommands int64
 }
 
 type PendingOperation struct {
@@ -20,8 +33,9 @@ type PendingOperation struct {
 }
 
 type History struct {
-	Events  []Event
-	Pending *PendingOperation
+	Events   []Event
+	Sessions []SessionRecord
+	Pending  *PendingOperation
 }
 
 type RecoverySummary struct {

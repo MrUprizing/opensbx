@@ -183,6 +183,11 @@ func (c *Client) start(ctx context.Context, id string, restart bool) (runtimeio.
 		return runtimeio.RestartResponse{}, err
 	}
 	defer c.retryOperation(*op)
+	if restart {
+		if err := c.repo.RememberBoot(op, dateString(info.Status.StartedDate)); err != nil {
+			return runtimeio.RestartResponse{}, err
+		}
+	}
 	if restart && info.Status.State != "stopped" {
 		if _, err := c.run(ctx, nil, "stop", id); err != nil {
 			return runtimeio.RestartResponse{}, err

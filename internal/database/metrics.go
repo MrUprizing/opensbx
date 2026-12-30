@@ -52,17 +52,24 @@ func (r *Repository) ObserveMemory(id string, bytes int64) error {
 // Count allocated wall time (including pauses) across managed lifecycles.
 // Never infer an interval from an unobserved exit or a missing guest.
 func recordTransition(tx *gorm.DB, op Operation, now time.Time, started, stopped bool) error {
+	if err := closeSession(tx, op, now, started, stopped); err != nil {
+		return err
+	}
 	ms := now.UnixMilli()
 	switch {
 	case stopped:
-		return tx.Exec(`UPDATE sandbox_metadata SET last_stopped_at = ?, stop_reason = ?,
+		return tx.Exec(`UPDATE sandbox_metadata SET last_stopped_at = ?, stop_reason = ?,deadline_ms=NULL,warning_ms=NULL,
 			active_time_ms = active_time_ms + max(0, ? - coalesce(active_since_ms, ?)), active_since_ms = NULL
 			WHERE sandbox_id = ?`, now, op.StopReason, ms, ms, op.PublicID).Error
 	case started:
-		return tx.Exec(`UPDATE sandbox_metadata SET last_started_at = ?,
+		end, warning := sessionDeadline(op.Deadline)
+		if err := tx.Exec(`UPDATE sandbox_metadata SET last_started_at = ?,session_id=session_id+1,deadline_ms=?,warning_ms=?,
 			active_time_ms = active_time_ms + CASE WHEN ? = 'restart' THEN max(0, ? - coalesce(active_since_ms, ?)) ELSE 0 END,
-			active_since_ms = ? WHERE sandbox_id = ?`, now, op.Kind, ms, ms, ms, op.PublicID).Error
+			active_since_ms = ? WHERE sandbox_id = ?`, now, end, warning, op.Kind, ms, ms, ms, op.PublicID).Error; err != nil {
+			return err
+		}
+		return openSession(tx, op.PublicID)
 	default:
-		return tx.Exec(`UPDATE sandbox_metadata SET active_since_ms = NULL WHERE sandbox_id = ? AND active_since_ms IS NOT NULL`, op.PublicID).Error
+		return tx.Exec(`UPDATE sandbox_metadata SET active_since_ms = NULL,deadline_ms=NULL,warning_ms=NULL WHERE sandbox_id = ? AND active_since_ms IS NOT NULL`, op.PublicID).Error
 	}
 }

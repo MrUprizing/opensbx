@@ -226,11 +226,15 @@ func BenchmarkSQLiteRepositoryLookup(b *testing.B) {
 }
 
 func BenchmarkSQLiteInspection(b *testing.B) {
-	repo := newPerformanceRepository(b, "file", 1000)
+	repo := openBenchmarkRepository(b, filepath.Join(b.TempDir(), "inspection.db"))
 	const id = "public-000000"
 	now := time.Now()
 	row := Sandbox{ID: id, Publication: &sandbox.Publication{Started: now}}
 	if err := publishMetadata(repo.db, row, false, now); err != nil {
+		b.Fatal(err)
+	}
+	if err := repo.db.Exec(`WITH RECURSIVE nums(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM nums WHERE n<1000)
+		INSERT INTO commands(id,sandbox_id,started_at) SELECT 'cmd-'||n,?,n FROM nums`, id).Error; err != nil {
 		b.Fatal(err)
 	}
 	if err := repo.db.Exec("UPDATE commands SET exit_code = (started_at % 10 = 0)").Error; err != nil {

@@ -4,7 +4,9 @@ import (
 	"context"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 	"opensbx/internal/sandbox"
+	"time"
 )
 
 // Repository provides CRUD operations for persisted sandboxes.
@@ -169,6 +171,9 @@ func (r *Repository) DeleteSandbox(id string) error {
 			return err
 		}
 		repo := NewRepository(tx)
+		if err := appendEvent(tx, stored, "deleted", "removed", time.Now(), nil, ""); err != nil {
+			return err
+		}
 		if err := repo.DeleteCommandsBySandbox(stored); err != nil {
 			return err
 		}
@@ -241,10 +246,16 @@ func (r *Repository) FindCommandPage(sandboxID string, page sandbox.CommandPage)
 
 // UpdateCommandFinished marks a command as finished with its exit code.
 func (r *Repository) UpdateCommandFinished(id string, exitCode int, finishedAt int64) error {
-	return r.db.Model(&Command{}).Where("id = ?", id).Updates(map[string]any{
-		"exit_code":   exitCode,
-		"finished_at": finishedAt,
-	}).Error
+	return r.db.Transaction(func(tx *gorm.DB) error {
+		var row Command
+		q := tx.Model(&row).Clauses(clause.Returning{Columns: []clause.Column{{Name: "sandbox_id"}, {Name: "session_id"}, {Name: "started_at"}}}).
+			Where("id = ? AND exit_code IS NULL", id).Updates(map[string]any{"exit_code": exitCode, "finished_at": finishedAt})
+		if q.Error != nil || q.RowsAffected == 0 || row.SessionID == 0 {
+			return q.Error
+		}
+		duration := max(0, finishedAt-row.StartedAt)
+		return insertEvent(tx, sandbox.Event{SandboxID: row.SandboxID, SessionID: row.SessionID, Type: "command.completed", CommandID: id, ExitCode: &exitCode, OccurredAt: time.UnixMilli(finishedAt), DurationMS: &duration})
+	})
 }
 
 // DeleteCommandsBySandbox removes all command records for a sandbox.

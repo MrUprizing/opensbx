@@ -3,6 +3,7 @@ package database
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -10,6 +11,83 @@ import (
 	"opensbx/internal/sandbox"
 	"opensbx/internal/testsupport"
 )
+
+func publishTestOwner(t *testing.T, r *Repository, id string, now time.Time) Sandbox {
+	t.Helper()
+	deadline := now.Add(time.Hour)
+	row := Sandbox{ID: id, Name: id, NativeID: "native-" + id, AttemptToken: "token-" + id, RuntimeKind: "docker", Isolation: "default",
+		Security: testsupport.CompatiblePolicy(), ExpiresAt: &deadline, Publication: &sandbox.Publication{Started: now, TTL: time.Hour}}
+	require.NoError(t, r.CreateOwnership(row))
+	require.NoError(t, publishMetadata(r.db, row, false, now))
+	return row
+}
+
+func TestRestartEvidenceAndLateCommand(t *testing.T) {
+	r := executionRepo(t, ":memory:")
+	now := time.Now().UTC().Add(-time.Minute)
+	row := publishTestOwner(t, r, "app", now)
+	publishTestOwner(t, r, "other", now)
+	require.NoError(t, r.SaveCommand(Command{ID: "cmd", SandboxID: row.ID, StartedAt: now.UnixMilli()}))
+	for _, boot := range []string{"", "old", "new"} {
+		op, err := r.BeginOperation("docker", row.NativeID, "restart", row.ExpiresAt)
+		require.NoError(t, err)
+		if boot != "" {
+			require.NoError(t, r.RememberBoot(op, "old"))
+		}
+		require.NoError(t, r.RecoverLaunch(*op, nil, row.ExpiresAt, boot))
+		if boot != "new" {
+			m, err := r.Metadata(row.ID)
+			require.NoError(t, err)
+			require.Equal(t, now, *m.LastStartedAt)
+		}
+	}
+	require.NoError(t, r.db.Exec(`CREATE TRIGGER reject_result BEFORE INSERT ON event_feed BEGIN SELECT RAISE(ABORT,'reject result'); END`).Error)
+	require.ErrorContains(t, r.UpdateCommandFinished("cmd", 7, now.UnixMilli()+99), "reject result")
+	require.NoError(t, r.db.Exec(`DROP TRIGGER reject_result`).Error)
+	for range 2 {
+		require.NoError(t, r.UpdateCommandFinished("cmd", 7, now.UnixMilli()+99))
+	}
+	h, err := r.Events("docker", row.ID)
+	require.NoError(t, err)
+	require.Len(t, h.Sessions, 2)
+	require.Equal(t, "restart", h.Sessions[0].Reason)
+	require.Equal(t, h.Sessions[1].StartedAt, *h.Sessions[0].EndedAt)
+	require.GreaterOrEqual(t, *h.Sessions[0].DurationMS, int64(60000))
+	require.EqualValues(t, 1, h.Sessions[0].FailedCommands)
+	require.Zero(t, h.Sessions[1].Commands)
+	require.Len(t, h.Events, 3)
+	require.EqualValues(t, 3, h.Events[1].ID)
+	require.Equal(t, "restarted", h.Events[1].Type)
+	require.Equal(t, "command.completed", h.Events[2].Type)
+	require.EqualValues(t, 1, h.Events[2].SessionID)
+	require.Equal(t, 7, *h.Events[2].ExitCode)
+	require.EqualValues(t, 99, *h.Events[2].DurationMS)
+	require.NoError(t, r.DeleteSandbox(row.ID))
+	var types []string
+	require.NoError(t, r.db.Raw(`SELECT event_type FROM event_feed WHERE runtime_kind='docker' ORDER BY id`).Scan(&types).Error)
+	require.Equal(t, []string{"created", "created", "restarted", "command.completed", "deleted"}, types)
+}
+
+func TestBoundedSessionAndReplayWindows(t *testing.T) {
+	r := executionRepo(t, ":memory:")
+	now := time.Now()
+	row := publishTestOwner(t, r, "app", now)
+	for i := range 130 {
+		require.NoError(t, recordTransition(r.db, Operation{PublicID: row.ID, Kind: "restart"}, now.Add(time.Duration(i)*time.Second), true, false))
+	}
+	other := publishTestOwner(t, r, "busy", now)
+	for i := range 4097 {
+		require.NoError(t, appendEvent(r.db, other.ID, "renewed", fmt.Sprint(i), now, nil, ""))
+	}
+	var count, first, last int
+	require.NoError(t, r.db.Raw(`SELECT count(*),min(id),max(id) FROM event_feed`).Row().Scan(&count, &first, &last))
+	require.Equal(t, []int{4096, 4, 4099}, []int{count, first, last})
+	h, err := r.Events("docker", row.ID)
+	require.NoError(t, err)
+	require.Len(t, h.Sessions, 128)
+	require.EqualValues(t, 4, h.Sessions[0].ID)
+	require.Len(t, h.Events, 1)
+}
 
 func TestBoundedEventHistoryAndRetryDiagnostics(t *testing.T) {
 	r := executionRepo(t, ":memory:")

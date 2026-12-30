@@ -62,6 +62,7 @@ func (r *Repository) ClaimWarm(row Sandbox, ephemeral bool, now, deadline time.T
 		if err := replaceTags(tx, row.ID, row.Tags); err != nil {
 			return err
 		}
+		row.ExpiresAt = &deadline
 		return publishMetadata(tx, row, true, now)
 	})
 }

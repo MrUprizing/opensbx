@@ -75,6 +75,7 @@ type Sandbox struct {
 // Operation is a write-ahead intent, not evidence that a native call completed.
 // NativeName and Token identify even a create whose response was lost.
 type Operation struct {
+	PreviousBoot    string
 	CreatedAt       int64  `gorm:"autoCreateTime:milli;not null"`
 	RetryCount      int    `gorm:"not null"`
 	LastAttemptAt   int64  `gorm:"not null"`
@@ -95,6 +96,7 @@ type Operation struct {
 
 // Command persists an executed command's metadata and result.
 type Command struct {
+	SessionID  int64  `gorm:"->"`
 	ID         string `gorm:"primaryKey;index:idx_commands_history,priority:3"` // cmd_<hex>
 	SandboxID  string `gorm:"index:idx_commands_history,priority:1"`            // Public sandbox ID
 	Name       string // executable name

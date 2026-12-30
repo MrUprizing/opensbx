@@ -362,7 +362,7 @@ func (h *Handler) renewExpiration(c *gin.Context) {
 	c.JSON(http.StatusOK, models.RenewExpirationResponse{Status: "renewed", Timeout: req.Timeout})
 }
 
-// @Summary List the latest 128 confirmed sandbox events and pending work
+// @Summary List the latest 128 sandbox events, sessions and pending work
 // @Tags sandboxes
 // @Produce json
 // @Param id path string true "Sandbox ID"
@@ -388,14 +388,23 @@ func (f *facade) Events(ctx context.Context, id string) (models.SandboxEvents, e
 	if err != nil {
 		return models.SandboxEvents{}, err
 	}
-	out := models.SandboxEvents{Events: make([]models.SandboxEvent, 0, len(history.Events))}
-	for _, e := range history.Events {
-		out.Events = append(out.Events, models.SandboxEvent{ID: e.ID, Type: e.Type, Reason: e.Reason, OccurredAt: e.OccurredAt, DurationMS: e.DurationMS, SnapshotID: e.SnapshotID})
+	out := models.SandboxEvents{Events: eventDTOs(history.Events)}
+	for _, s := range history.Sessions {
+		out.Sessions = append(out.Sessions, models.SessionRecord(s))
 	}
 	if p := history.Pending; p != nil {
 		out.Pending = &models.PendingOperation{Kind: p.Kind, CreatedAt: p.CreatedAt, LastAttemptAt: p.LastAttemptAt, LastErrorCode: p.LastErrorCode, RetryCount: p.RetryCount}
 	}
 	return out, nil
+}
+
+func eventDTOs(events []sandbox.Event) []models.SandboxEvent {
+	out := make([]models.SandboxEvent, len(events))
+	for i, e := range events {
+		out[i] = models.SandboxEvent{ID: e.ID, SandboxID: e.SandboxID, Name: e.Name, SessionID: e.SessionID, CommandID: e.CommandID,
+			ExitCode: e.ExitCode, ExpiresAt: e.ExpiresAt, Type: e.Type, Reason: e.Reason, OccurredAt: e.OccurredAt, DurationMS: e.DurationMS, SnapshotID: e.SnapshotID}
+	}
+	return out
 }
 
 // getSandboxNetwork handles GET /v1/sandboxes/:id/network.

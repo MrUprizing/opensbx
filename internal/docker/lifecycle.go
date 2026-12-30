@@ -41,7 +41,7 @@ func (c *Client) Start(ctx context.Context, id string) (runtimeio.RestartRespons
 		return runtimeio.RestartResponse{}, err
 	}
 	defer c.retryOperation(*op)
-	if err := c.checkOwnership(ctx, *op); err != nil {
+	if err := c.checkOwnership(ctx, op); err != nil {
 		return runtimeio.RestartResponse{}, err
 	}
 	if _, err := c.cli.ContainerStart(ctx, id, moby.ContainerStartOptions{}); err != nil {
@@ -159,7 +159,7 @@ func (c *Client) Restart(ctx context.Context, id string) (runtimeio.RestartRespo
 		return runtimeio.RestartResponse{}, err
 	}
 	defer c.retryOperation(*op)
-	if err := c.checkOwnership(ctx, *op); err != nil {
+	if err := c.checkOwnership(ctx, op); err != nil {
 		return runtimeio.RestartResponse{}, err
 	}
 	if _, err := c.cli.ContainerRestart(ctx, id, moby.ContainerRestartOptions{}); err != nil {
@@ -248,7 +248,7 @@ func (c *Client) removeLocked(ctx context.Context, id string) error {
 		return err
 	}
 	defer c.retryOperation(*op)
-	if err := c.checkOwnership(ctx, *op); err == nil {
+	if err := c.checkOwnership(ctx, op); err == nil {
 		_, err = c.cli.ContainerRemove(ctx, id, moby.ContainerRemoveOptions{Force: true})
 		if err != nil && !errdefs.IsNotFound(err) {
 			return err
