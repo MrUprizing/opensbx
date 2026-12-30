@@ -9,16 +9,17 @@ import (
 type CommandID string
 type ImageID string
 type CreateOptions struct {
-	SnapshotPolicy SnapshotPolicy
-	Mounts         []Mount
-	Name           string
-	Tags           map[string]string
-	Security       SecurityOptions
-	Image          string
-	Ports          []Port
-	Timeout        time.Duration
-	Resources      ResourceLimits
-	Env            []string
+	ProvisioningStarted time.Time // Set by the service, including on warm claims.
+	SnapshotPolicy      SnapshotPolicy
+	Mounts              []Mount
+	Name                string
+	Tags                map[string]string
+	Security            SecurityOptions
+	Image               string
+	Ports               []Port
+	Timeout             time.Duration
+	Resources           ResourceLimits
+	Env                 []string
 }
 type RunOptions struct {
 	Mounts    []ResolvedMount
@@ -71,6 +72,7 @@ type IdentityService interface {
 }
 type Detail struct {
 	Summary
+	Metadata              Metadata
 	SnapshotStatus        string
 	SnapshotTrigger       string
 	SnapshotError         string
@@ -159,10 +161,34 @@ type ImageDetail struct {
 	Created, Architecture, OS string
 }
 type Provenance struct {
+	Publication                                Publication
 	Root, Manifest, CacheVersion, BaseManifest string
 	SnapshotPolicy                             SnapshotPolicy
 	ParentSnapshotID                           SnapshotID
 	ClonedFrom                                 SandboxID
+}
+
+// Publication describes the user's allocation, independent of any idle reserve.
+type Publication struct {
+	Started   time.Time
+	Resources ResourceLimits
+	TTL       time.Duration
+	Workspace WorkspaceMetadata
+}
+
+type WorkspaceMetadata struct {
+	Commit, Destination, Digest string
+	SizeBytes                   int64
+}
+
+// Metadata records confirmed management transitions, not live native state.
+type Metadata struct {
+	CreatedAt, LastStartedAt, LastStoppedAt   *time.Time
+	StopReason, SourceType                    string
+	InitialTTLSeconds, ProvisioningDurationMS int64
+	Prewarmed                                 bool
+	InitialResources                          ResourceLimits
+	Workspace                                 WorkspaceMetadata
 }
 
 // Provisioned is a bounded creation transaction. Its native reference remains

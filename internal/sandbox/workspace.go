@@ -8,9 +8,10 @@ import (
 // Workspace is a staged, normalized directory archive. The transport owns
 // its lifetime and supplies bytes, never a path on the daemon's host.
 type Workspace struct {
-	Destination string
-	Archive     io.ReadCloser
-	Size        int64
+	Commit, Digest string
+	Destination    string
+	Archive        io.ReadCloser
+	Size           int64
 }
 
 type WorkspaceService interface {

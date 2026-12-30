@@ -80,6 +80,7 @@ type provisionRequest struct {
 }
 
 func (s *Service) provision(ctx context.Context, opts sandbox.CreateOptions, req provisionRequest) (result sandbox.Created, err error) {
+	opts.ProvisioningStarted = time.Now()
 	if err := s.resolveSnapshotPolicy(&opts.SnapshotPolicy, req); err != nil {
 		return result, err
 	}
@@ -219,6 +220,13 @@ func (s *Service) launch(ctx context.Context, opts sandbox.CreateOptions, req pr
 	}
 	identity := sandbox.Provenance{Root: image.RootDigest, Manifest: image.ManifestDigest, BaseManifest: req.base, CacheVersion: s.caps.Runtime + ":" + s.caps.Version,
 		SnapshotPolicy: opts.SnapshotPolicy, ParentSnapshotID: req.parent, ClonedFrom: req.clonedFrom}
+	identity.Publication = sandbox.Publication{Started: opts.ProvisioningStarted, Resources: opts.Resources.WithDefaults(), TTL: opts.Timeout}
+	if opts.Timeout == 0 {
+		identity.Publication.TTL = runtimeio.DefaultTTL
+	}
+	if w := req.workspace; w != nil {
+		identity.Publication.Workspace = sandbox.WorkspaceMetadata{Commit: w.Commit, Digest: w.Digest, Destination: w.Destination, SizeBytes: w.Size}
+	}
 	if prepared.Identity().Root != identity.Root || prepared.Identity().Manifest != identity.Manifest {
 		return sandbox.Created{}, errors.New("prepared image identity mismatch")
 	}
@@ -429,6 +437,15 @@ func (s *Service) Inspect(ctx context.Context, id sandbox.SandboxID) (sandbox.De
 	item.SnapshotError, item.LastSnapshotID = row.SnapshotError, row.LastSnapshotID
 	item.ParentSnapshotID = row.ParentSnapshotID
 	item.ClonedFrom = row.ClonedFrom
+	item.Metadata, err = s.repo.WithContext(ctx).Metadata(row.ID)
+	if err != nil {
+		return sandbox.Detail{}, err
+	}
+	m := item.Metadata
+	if row.RuntimeKind == "container" && item.Status == "stopped" && m.LastStoppedAt != nil &&
+		m.LastStartedAt != nil && !m.LastStoppedAt.Before(*m.LastStartedAt) {
+		item.FinishedAt = m.LastStoppedAt.Format(time.RFC3339Nano)
+	}
 	mounts, err := s.repo.WithContext(ctx).VolumeMounts(row.ID)
 	if err != nil {
 		return sandbox.Detail{}, err

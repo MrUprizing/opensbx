@@ -3,6 +3,7 @@ package api
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -124,7 +125,8 @@ func (f *facade) createWorkspace(ctx context.Context, req models.CreateWorkspace
 		}
 	}
 	excluded := func(name string) bool { return !utf8.ValidString(name) || workspace.Protected(name) }
-	err = stageUpload(ctx, "tar", body, excluded, func(stage *os.File, size int64) error {
+	digest := sha256.New()
+	err = stageUpload(ctx, "tar", body, excluded, digest, func(stage *os.File, size int64) error {
 		if finish != nil {
 			if err := finish(); err != nil {
 				return err
@@ -132,6 +134,7 @@ func (f *facade) createWorkspace(ctx context.Context, req models.CreateWorkspace
 		}
 		var err error
 		result, err = createdDTO(app.CreateWorkspace(ctx, opts, sandbox.Workspace{
+			Commit: req.Commit, Digest: "sha256:" + hex.EncodeToString(digest.Sum(nil)),
 			Destination: req.Destination, Archive: stage, Size: size,
 		}))
 		result.Commit = req.Commit

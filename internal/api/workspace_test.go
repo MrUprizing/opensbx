@@ -4,8 +4,10 @@ import (
 	"archive/tar"
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"io"
 	"mime/multipart"
 	"net/http"
@@ -29,7 +31,7 @@ type workspaceApp struct {
 
 func (a workspaceApp) CreateWorkspace(_ context.Context, opts sandbox.CreateOptions, w sandbox.Workspace) (sandbox.Created, error) {
 	data, err := io.ReadAll(w.Archive)
-	if int64(len(data)) != w.Size || opts.Image != "local" {
+	if int64(len(data)) != w.Size || opts.Image != "local" || w.Digest != fmt.Sprintf("sha256:%x", sha256.Sum256(data)) {
 		return sandbox.Created{}, sandbox.ErrInvalidInput
 	}
 	a.uploads <- upload{req: sandbox.ProcessRequest{Cwd: w.Destination}, data: data}

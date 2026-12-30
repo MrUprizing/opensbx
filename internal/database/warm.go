@@ -49,6 +49,9 @@ func (r *Repository) ClaimWarm(row Sandbox, ephemeral bool, now, deadline time.T
 		if result.RowsAffected != 1 {
 			return sandbox.ErrNotFound
 		}
-		return replaceTags(tx, row.ID, row.Tags)
+		if err := replaceTags(tx, row.ID, row.Tags); err != nil {
+			return err
+		}
+		return publishMetadata(tx, row, true, now)
 	})
 }

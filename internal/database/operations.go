@@ -104,7 +104,7 @@ func (r *Repository) validateOperation(op Operation, preparing bool) error {
 		return err
 	}
 	if stored.Kind != op.Kind || stored.RuntimeKind != op.RuntimeKind || stored.Token != op.Token ||
-		stored.SnapshotTrigger != op.SnapshotTrigger || stored.StopObserved != op.StopObserved ||
+		stored.SnapshotTrigger != op.SnapshotTrigger || stored.StopObserved != op.StopObserved || stored.StopReason != op.StopReason ||
 		stored.PublicID != op.PublicID || stored.NativeID != op.NativeID || stored.PublicName != op.PublicName || stored.NativeName != op.NativeName {
 		return fmt.Errorf("operation %s changed", op.ID)
 	}
@@ -234,6 +234,16 @@ func (r *Repository) beginOperation(runtime, native, kind string, deadline *time
 			return fmt.Errorf("sandbox %s has pending %s; run startup recovery before another mutation", row.ID, pending.Kind)
 		}
 		op = Operation{ID: runtime + ":" + rand.Text(), RuntimeKind: runtime, PublicID: row.ID, PublicName: row.Name, NativeID: native, Token: row.AttemptToken, Kind: kind, Deadline: deadline}
+		if kind == "stop" {
+			switch trigger {
+			case "stop":
+				op.StopReason = "manual"
+			case "ttl":
+				op.StopReason = "ttl_expired"
+			default:
+				op.StopReason = "shutdown"
+			}
+		}
 		if row.SnapshotPolicy.OnStop {
 			op.SnapshotTrigger = trigger
 		}
@@ -313,18 +323,26 @@ func (r *Repository) completeOperation(op Operation, ports JSONMap, deadline *ti
 		if err := repo.ValidateOperation(op); err != nil {
 			return err
 		}
+		fields := map[string]any{"expires_at": deadline, "generation": gorm.Expr("generation + 1")}
 		if ports != nil {
-			if err := repo.UpdatePorts(op.PublicID, ports); err != nil {
+			fields["ports"] = ports
+		}
+		now := time.Now().UTC()
+		if !missing && op.Kind == "stop" && op.StopObserved {
+			if err := tx.Exec("UPDATE sandbox_metadata SET last_stopped_at = ?, stop_reason = ? WHERE sandbox_id = ?", now, op.StopReason, op.PublicID).Error; err != nil {
+				return err
+			}
+		} else if (op.Kind == "start" || op.Kind == "restart") && deadline != nil {
+			if err := tx.Exec("UPDATE sandbox_metadata SET last_started_at = ? WHERE sandbox_id = ?", now, op.PublicID).Error; err != nil {
 				return err
 			}
 		}
-		fields := map[string]any{"expires_at": deadline, "generation": gorm.Expr("generation + 1")}
 		if !missing && op.Kind == "stop" && op.StopObserved && op.SnapshotTrigger != "" {
 			fields["snapshot_status"] = "pending"
 			fields["snapshot_trigger"] = op.SnapshotTrigger
 			fields["snapshot_attempts"] = 0
 			fields["snapshot_error"] = ""
-			fields["snapshot_retry_at"] = time.Now().UTC()
+			fields["snapshot_retry_at"] = now
 		}
 		result := tx.Model(&Sandbox{}).Where("id = ? AND native_id = ? AND runtime_kind = ?", op.PublicID, op.NativeID, op.RuntimeKind).
 			Updates(fields)
@@ -429,6 +447,9 @@ func (r *Repository) UpdateProvenance(row Sandbox, adopt bool) error {
 			}
 			if retired.RowsAffected != 1 {
 				return fmt.Errorf("sandbox %s requires exactly one matching creation intent", row.ID)
+			}
+			if !row.Warm {
+				return publishMetadata(tx, row, false, time.Now())
 			}
 		}
 		return nil

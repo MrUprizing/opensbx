@@ -73,12 +73,12 @@ func (f *facade) transfer(ctx context.Context, id, guest, script string, in io.R
 }
 
 func (f *facade) transferPush(ctx context.Context, id, guest, mode string, body io.Reader) error {
-	return stageUpload(ctx, mode, body, nil, func(stage *os.File, size int64) error {
+	return stageUpload(ctx, mode, body, nil, nil, func(stage *os.File, size int64) error {
 		return f.transfer(ctx, id, guest, putScript, stage, io.Discard, strconv.FormatInt(size, 10), mode)
 	})
 }
 
-func stageUpload(ctx context.Context, mode string, body io.Reader, excluded func(string) bool, use func(*os.File, int64) error) error {
+func stageUpload(ctx context.Context, mode string, body io.Reader, excluded func(string) bool, digest io.Writer, use func(*os.File, int64) error) error {
 	select {
 	case uploadSlots <- struct{}{}:
 		defer func() { <-uploadSlots }()
@@ -93,7 +93,11 @@ func stageUpload(ctx context.Context, mode string, body io.Reader, excluded func
 	defer func() { stageBytes.Release(dst.reserved) }()
 	defer cleanup()
 	if mode == "tar" {
-		err = transfer.NormalizeUpload(body, dst, excluded)
+		var archive io.Writer = dst
+		if digest != nil {
+			archive = io.MultiWriter(dst, digest)
+		}
+		err = transfer.NormalizeUpload(body, archive, excluded)
 	} else {
 		_, err = io.Copy(dst, body)
 	}

@@ -57,7 +57,7 @@ func connect(path string) (*gorm.DB, *sql.DB, error) {
 
 // Only an empty database may acquire the current schema. Publish the marker
 // atomically with all tables, indexes and triggers.
-const schemaVersion = 1
+const schemaVersion = 2
 const applicationID = 0x4f534258 // OSBX
 
 func initialize(tx *gorm.DB) error {
@@ -102,7 +102,19 @@ func createSchema(tx *gorm.DB) error {
 	if err := tx.Migrator().CreateTable(&Sandbox{}, &sandboxTag{}, &Command{}, &Operation{}, &Snapshot{}, &WarmHistory{}, &Volume{}, &volumeAttachment{}); err != nil {
 		return err
 	}
-	return tx.Exec(fmt.Sprintf(`CREATE UNIQUE INDEX idx_sandboxes_runtime_name
+	return tx.Exec(fmt.Sprintf(`CREATE TABLE sandbox_metadata (
+				sandbox_id TEXT PRIMARY KEY,
+				created_at DATETIME NOT NULL, last_started_at DATETIME NOT NULL, last_stopped_at DATETIME,
+				stop_reason TEXT NOT NULL DEFAULT '',
+				cpu_limit REAL NOT NULL, memory_mib INTEGER NOT NULL, initial_ttl_seconds INTEGER NOT NULL,
+				provisioning_duration_ms INTEGER NOT NULL CHECK(provisioning_duration_ms >= 0),
+				prewarmed INTEGER NOT NULL CHECK(prewarmed IN (0,1)),
+				source_type TEXT NOT NULL CHECK(source_type IN ('image','workspace','snapshot','clone')),
+				workspace_commit TEXT, workspace_destination TEXT, workspace_size_bytes INTEGER, workspace_digest TEXT
+			) WITHOUT ROWID;
+			CREATE TRIGGER delete_sandbox_metadata AFTER DELETE ON sandboxes
+				BEGIN DELETE FROM sandbox_metadata WHERE sandbox_id = OLD.id; END;
+			CREATE UNIQUE INDEX idx_sandboxes_runtime_name
 				ON sandboxes(runtime_kind, name) WHERE name <> '';
 			CREATE UNIQUE INDEX idx_operations_runtime_name
 				ON operations(runtime_kind, public_name) WHERE public_name <> '';

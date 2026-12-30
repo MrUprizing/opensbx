@@ -41,6 +41,7 @@ func (p *provisioned) Adopt(ctx context.Context, identity sandbox.Provenance) (a
 	row.ImageManifest = identity.Manifest
 	row.BaseManifest = identity.BaseManifest
 	row.SnapshotPolicy = identity.SnapshotPolicy
+	row.Publication = &identity.Publication
 	row.ParentSnapshotID = identity.ParentSnapshotID
 	row.ClonedFrom = identity.ClonedFrom
 	row.NativeImage = p.image.ref

@@ -460,8 +460,21 @@ own limits. Apple Container supports guest ports 2–65535.
 `--ttl` uses Go durations such as `30s`, `15m` or `2h`, must resolve to whole seconds
 and fit the duration/integer range. Create `0s` uses the backend default; renew
 requires a positive TTL and returns HTTP 409 for a stopped sandbox.
-Apple Container does not report a stop timestamp. Its sandbox `finished_at`
-is available only when the current daemon observed the stop.
+`opensbx inspect TARGET` includes `created_at` (public assignment), `prewarmed`,
+`initial_resources` (CPU and MiB), `initial_ttl_seconds`, and
+`provisioning_duration_ms` (service entry to publication, excluding upload
+staging and idle reserve time). `last_started_at`, `last_stopped_at` and
+`stop_reason` (`manual`, `ttl_expired` or `shutdown`) describe the last
+confirmed management transitions. Recovery records confirmation time.
+Apple Container does not supply a native stop time; `finished_at` can use
+the persisted stop observation for a stopped sandbox across daemon restarts.
+
+`source_type` is `image`, `workspace`, `snapshot` or `clone`. Inspect a
+restored sandbox's `parent_snapshot_id` or a clone's `cloned_from` for
+lineage. Workspace metadata includes the guest destination, normalized tar
+size in bytes, its SHA-256 digest and the optional client-reported commit.
+The digest identifies the uploaded archive, not the live guest filesystem.
+Host paths, source URLs and archive contents are excluded from this record.
 Memory requires explicit units: `MiB/GiB/KiB` are binary,
 `MB/GB/KB` decimal, `B` bytes. The result must be an exact whole MiB within 0–8192
 (for example, `1GiB` = 1024 MiB; `512MB` is not an exact whole MiB and is rejected).

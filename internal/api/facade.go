@@ -207,6 +207,15 @@ func (f *facade) Inspect(ctx context.Context, id string) (models.SandboxDetail, 
 	x, err := f.app.Inspect(ctx, sandbox.SandboxID(id))
 	detail := models.SandboxDetail{ID: string(x.ID), Name: x.Name, Image: string(x.Image), Status: x.Status, Running: x.Running, Ports: sandbox.PortStrings(x.Ports), Resources: models.ResourceLimits{Memory: x.Resources.MemoryMB, CPUs: x.Resources.CPUs}, StartedAt: x.StartedAt, FinishedAt: x.FinishedAt, ExpiresAt: x.ExpiresAt, URL: x.URL, Tags: tagsDTO(x.Tags)}
 	detail.ParentSnapshotID, detail.ClonedFrom = string(x.ParentSnapshotID), string(x.ClonedFrom)
+	if m := x.Metadata; m.CreatedAt != nil {
+		detail.CreatedAt, detail.LastStartedAt, detail.LastStoppedAt = m.CreatedAt, m.LastStartedAt, m.LastStoppedAt
+		detail.StopReason, detail.SourceType = m.StopReason, m.SourceType
+		detail.InitialResources = &models.ResourceLimits{CPUs: m.InitialResources.CPUs, Memory: m.InitialResources.MemoryMB}
+		detail.InitialTTLSeconds, detail.ProvisioningDurationMS, detail.Prewarmed = m.InitialTTLSeconds, m.ProvisioningDurationMS, m.Prewarmed
+		if w := m.Workspace; w.Destination != "" {
+			detail.Workspace = &models.WorkspaceMetadata{Commit: w.Commit, Destination: w.Destination, SizeBytes: w.SizeBytes, Digest: w.Digest}
+		}
+	}
 	if p := x.SnapshotPolicy; p.OnStop {
 		detail.SnapshotPolicy = &models.SnapshotPolicy{OnStop: true, KeepLast: p.KeepLast, ExpirationSeconds: int64(p.Expiration / time.Second)}
 		detail.SnapshotStatus, detail.SnapshotTrigger = x.SnapshotStatus, x.SnapshotTrigger

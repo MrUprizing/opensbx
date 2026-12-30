@@ -114,29 +114,46 @@ type SandboxSummary struct {
 	URL       string            `json:"url,omitempty"`
 }
 
+type WorkspaceMetadata struct {
+	Commit      string `json:"commit,omitempty"` // Client-reported, not verified by the daemon.
+	Destination string `json:"destination"`
+	SizeBytes   int64  `json:"size_bytes"`
+	Digest      string `json:"digest"` // SHA-256 of the normalized upload.
+}
+
 // SandboxDetail is the full inspect response with only relevant fields.
 type SandboxDetail struct {
-	SnapshotPolicy   *SnapshotPolicy   `json:"snapshot_policy,omitempty"`
-	SnapshotStatus   string            `json:"snapshot_status,omitempty" enums:"pending,failed,ready"`
-	SnapshotError    string            `json:"snapshot_error,omitempty"`
-	SnapshotTrigger  string            `json:"snapshot_trigger,omitempty" enums:"stop,ttl"`
-	LastSnapshotID   string            `json:"last_snapshot_id,omitempty"`
-	ParentSnapshotID string            `json:"parent_snapshot_id,omitempty"`
-	ClonedFrom       string            `json:"cloned_from,omitempty"`
-	Mounts           []Mount           `json:"mounts,omitempty"`
-	Tags             map[string]string `json:"tags"`
-	Security         *SecurityPolicy   `json:"security,omitempty"`
-	ID               string            `json:"id"`
-	Name             string            `json:"name"`
-	Image            string            `json:"image"`
-	Status           string            `json:"status"`
-	Running          bool              `json:"running"`
-	Ports            []string          `json:"ports"`
-	Resources        ResourceLimits    `json:"resources"`
-	StartedAt        string            `json:"started_at"`
-	FinishedAt       string            `json:"finished_at"`
-	ExpiresAt        *time.Time        `json:"expires_at,omitempty"`
-	URL              string            `json:"url,omitempty"`
+	CreatedAt              *time.Time         `json:"created_at,omitempty"`
+	LastStartedAt          *time.Time         `json:"last_started_at,omitempty"`
+	LastStoppedAt          *time.Time         `json:"last_stopped_at,omitempty"`
+	StopReason             string             `json:"stop_reason,omitempty" enums:"manual,ttl_expired,shutdown"`
+	SourceType             string             `json:"source_type,omitempty" enums:"image,workspace,snapshot,clone"`
+	InitialResources       *ResourceLimits    `json:"initial_resources,omitempty"`
+	InitialTTLSeconds      int64              `json:"initial_ttl_seconds,omitempty"`
+	ProvisioningDurationMS int64              `json:"provisioning_duration_ms"`
+	Prewarmed              bool               `json:"prewarmed"`
+	Workspace              *WorkspaceMetadata `json:"workspace,omitempty"`
+	SnapshotPolicy         *SnapshotPolicy    `json:"snapshot_policy,omitempty"`
+	SnapshotStatus         string             `json:"snapshot_status,omitempty" enums:"pending,failed,ready"`
+	SnapshotError          string             `json:"snapshot_error,omitempty"`
+	SnapshotTrigger        string             `json:"snapshot_trigger,omitempty" enums:"stop,ttl"`
+	LastSnapshotID         string             `json:"last_snapshot_id,omitempty"`
+	ParentSnapshotID       string             `json:"parent_snapshot_id,omitempty"`
+	ClonedFrom             string             `json:"cloned_from,omitempty"`
+	Mounts                 []Mount            `json:"mounts,omitempty"`
+	Tags                   map[string]string  `json:"tags"`
+	Security               *SecurityPolicy    `json:"security,omitempty"`
+	ID                     string             `json:"id"`
+	Name                   string             `json:"name"`
+	Image                  string             `json:"image"`
+	Status                 string             `json:"status"`
+	Running                bool               `json:"running"`
+	Ports                  []string           `json:"ports"`
+	Resources              ResourceLimits     `json:"resources"`
+	StartedAt              string             `json:"started_at"`
+	FinishedAt             string             `json:"finished_at"`
+	ExpiresAt              *time.Time         `json:"expires_at,omitempty"`
+	URL                    string             `json:"url,omitempty"`
 }
 
 // RestartResponse is the response for POST /v1/sandboxes/:id/restart

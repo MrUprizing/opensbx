@@ -11,7 +11,7 @@ import (
 // ObserveRunning records evidence before the native stop. A lost response can
 // then be reconciled without mistaking a repeated stop for a transition.
 func (r *Repository) ObserveRunning(op *Operation) error {
-	if op.SnapshotTrigger == "" || op.StopObserved {
+	if op.StopObserved {
 		return nil
 	}
 	result := r.db.Model(&Operation{}).

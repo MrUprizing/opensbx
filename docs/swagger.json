@@ -3800,6 +3800,9 @@
                 "cloned_from": {
                     "type": "string"
                 },
+                "created_at": {
+                    "type": "string"
+                },
                 "expires_at": {
                     "type": "string"
                 },
@@ -3812,7 +3815,19 @@
                 "image": {
                     "type": "string"
                 },
+                "initial_resources": {
+                    "$ref": "#/definitions/models.ResourceLimits"
+                },
+                "initial_ttl_seconds": {
+                    "type": "integer"
+                },
                 "last_snapshot_id": {
+                    "type": "string"
+                },
+                "last_started_at": {
+                    "type": "string"
+                },
+                "last_stopped_at": {
                     "type": "string"
                 },
                 "mounts": {
@@ -3832,6 +3847,12 @@
                     "items": {
                         "type": "string"
                     }
+                },
+                "prewarmed": {
+                    "type": "boolean"
+                },
+                "provisioning_duration_ms": {
+                    "type": "integer"
                 },
                 "resources": {
                     "$ref": "#/definitions/models.ResourceLimits"
@@ -3863,11 +3884,28 @@
                         "ttl"
                     ]
                 },
+                "source_type": {
+                    "type": "string",
+                    "enum": [
+                        "image",
+                        "workspace",
+                        "snapshot",
+                        "clone"
+                    ]
+                },
                 "started_at": {
                     "type": "string"
                 },
                 "status": {
                     "type": "string"
+                },
+                "stop_reason": {
+                    "type": "string",
+                    "enum": [
+                        "manual",
+                        "ttl_expired",
+                        "shutdown"
+                    ]
                 },
                 "tags": {
                     "type": "object",
@@ -3877,6 +3915,9 @@
                 },
                 "url": {
                     "type": "string"
+                },
+                "workspace": {
+                    "$ref": "#/definitions/models.WorkspaceMetadata"
                 }
             }
         },
@@ -4275,6 +4316,25 @@
                     "type": "integer"
                 },
                 "target": {
+                    "type": "integer"
+                }
+            }
+        },
+        "models.WorkspaceMetadata": {
+            "type": "object",
+            "properties": {
+                "commit": {
+                    "description": "Client-reported, not verified by the daemon.",
+                    "type": "string"
+                },
+                "destination": {
+                    "type": "string"
+                },
+                "digest": {
+                    "description": "SHA-256 of the normalized upload.",
+                    "type": "string"
+                },
+                "size_bytes": {
                     "type": "integer"
                 }
             }

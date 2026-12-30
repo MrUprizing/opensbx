@@ -65,7 +65,7 @@ func (c *Client) reconcile(ctx context.Context, op database.Operation) error {
 		if err != nil {
 			return err
 		}
-		if op.Kind == "stop" && op.SnapshotTrigger != "" && !op.StopObserved {
+		if op.Kind == "stop" && !op.StopObserved {
 			state, err := c.backend.state(ctx, id, op.Token)
 			if err != nil {
 				return runtimeio.DeferRecovery(err)

@@ -257,7 +257,7 @@ func TestSandboxDeadlineAndOperationSurviveSQLiteReopen(t *testing.T) {
 	}
 	var version int
 	require.NoError(t, firstSQL.QueryRow("PRAGMA user_version").Scan(&version))
-	require.Equal(t, 1, version)
+	require.Equal(t, schemaVersion, version)
 	repo := NewRepository(db)
 	if err := repo.CreateOwnership(Sandbox{Isolation: "default", Security: testsupport.CompatiblePolicy(),
 		ID: "public-id", NativeID: "native-id", RuntimeKind: "docker", AttemptToken: "owner-token",

@@ -39,6 +39,7 @@ func (j *JSONMap) Scan(src any) error {
 
 // Sandbox persists the container ID, metadata, and its assigned host ports.
 type Sandbox struct {
+	Publication      *sandbox.Publication `gorm:"-"`
 	SnapshotStatus   string
 	SnapshotTrigger  string
 	SnapshotAttempts int
@@ -74,6 +75,7 @@ type Sandbox struct {
 // Operation is a write-ahead intent, not evidence that a native call completed.
 // NativeName and Token identify even a create whose response was lost.
 type Operation struct {
+	StopReason      string
 	SnapshotTrigger string
 	StopObserved    bool
 	ID              string `gorm:"primaryKey;not null;check:id <> ''"`

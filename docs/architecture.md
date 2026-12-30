@@ -300,7 +300,13 @@ on the next one. Mutations and routing always use live ownership checks.
 
 ## Startup recovery and expiration
 
-Execution schema version 1 requires non-null intent names and native IDs.
+Execution schema version 2 stores publication and transition metadata in
+`sandbox_metadata`, keyed by public ID. This keeps inspection data out of
+ownership lookups. Publication, warm assignment and confirmed lifecycle
+changes update metadata in the same transaction as ownership. Deleting
+ownership removes the metadata. Use a fresh data directory for this version;
+finish cleanup with the previous binary before switching.
+Execution intents require non-null names and native IDs.
 An empty native ID is valid while a Docker create response is unknown.
 On reopen, the daemon compares table, index and trigger definitions with a
 fresh in-memory schema. It rejects incompatible stores without migrating them.

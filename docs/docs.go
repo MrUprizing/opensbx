@@ -3806,6 +3806,9 @@ const docTemplate = `{
                 "cloned_from": {
                     "type": "string"
                 },
+                "created_at": {
+                    "type": "string"
+                },
                 "expires_at": {
                     "type": "string"
                 },
@@ -3818,7 +3821,19 @@ const docTemplate = `{
                 "image": {
                     "type": "string"
                 },
+                "initial_resources": {
+                    "$ref": "#/definitions/models.ResourceLimits"
+                },
+                "initial_ttl_seconds": {
+                    "type": "integer"
+                },
                 "last_snapshot_id": {
+                    "type": "string"
+                },
+                "last_started_at": {
+                    "type": "string"
+                },
+                "last_stopped_at": {
                     "type": "string"
                 },
                 "mounts": {
@@ -3838,6 +3853,12 @@ const docTemplate = `{
                     "items": {
                         "type": "string"
                     }
+                },
+                "prewarmed": {
+                    "type": "boolean"
+                },
+                "provisioning_duration_ms": {
+                    "type": "integer"
                 },
                 "resources": {
                     "$ref": "#/definitions/models.ResourceLimits"
@@ -3869,11 +3890,28 @@ const docTemplate = `{
                         "ttl"
                     ]
                 },
+                "source_type": {
+                    "type": "string",
+                    "enum": [
+                        "image",
+                        "workspace",
+                        "snapshot",
+                        "clone"
+                    ]
+                },
                 "started_at": {
                     "type": "string"
                 },
                 "status": {
                     "type": "string"
+                },
+                "stop_reason": {
+                    "type": "string",
+                    "enum": [
+                        "manual",
+                        "ttl_expired",
+                        "shutdown"
+                    ]
                 },
                 "tags": {
                     "type": "object",
@@ -3883,6 +3921,9 @@ const docTemplate = `{
                 },
                 "url": {
                     "type": "string"
+                },
+                "workspace": {
+                    "$ref": "#/definitions/models.WorkspaceMetadata"
                 }
             }
         },
@@ -4281,6 +4322,25 @@ const docTemplate = `{
                     "type": "integer"
                 },
                 "target": {
+                    "type": "integer"
+                }
+            }
+        },
+        "models.WorkspaceMetadata": {
+            "type": "object",
+            "properties": {
+                "commit": {
+                    "description": "Client-reported, not verified by the daemon.",
+                    "type": "string"
+                },
+                "destination": {
+                    "type": "string"
+                },
+                "digest": {
+                    "description": "SHA-256 of the normalized upload.",
+                    "type": "string"
+                },
+                "size_bytes": {
                     "type": "integer"
                 }
             }

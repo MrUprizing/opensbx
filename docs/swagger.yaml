@@ -561,6 +561,8 @@ definitions:
     properties:
       cloned_from:
         type: string
+      created_at:
+        type: string
       expires_at:
         type: string
       finished_at:
@@ -569,7 +571,15 @@ definitions:
         type: string
       image:
         type: string
+      initial_resources:
+        $ref: '#/definitions/models.ResourceLimits'
+      initial_ttl_seconds:
+        type: integer
       last_snapshot_id:
+        type: string
+      last_started_at:
+        type: string
+      last_stopped_at:
         type: string
       mounts:
         items:
@@ -583,6 +593,10 @@ definitions:
         items:
           type: string
         type: array
+      prewarmed:
+        type: boolean
+      provisioning_duration_ms:
+        type: integer
       resources:
         $ref: '#/definitions/models.ResourceLimits'
       running:
@@ -604,9 +618,22 @@ definitions:
         - stop
         - ttl
         type: string
+      source_type:
+        enum:
+        - image
+        - workspace
+        - snapshot
+        - clone
+        type: string
       started_at:
         type: string
       status:
+        type: string
+      stop_reason:
+        enum:
+        - manual
+        - ttl_expired
+        - shutdown
         type: string
       tags:
         additionalProperties:
@@ -614,6 +641,8 @@ definitions:
         type: object
       url:
         type: string
+      workspace:
+        $ref: '#/definitions/models.WorkspaceMetadata'
     type: object
   models.SandboxIdentity:
     properties:
@@ -879,6 +908,19 @@ definitions:
       ready:
         type: integer
       target:
+        type: integer
+    type: object
+  models.WorkspaceMetadata:
+    properties:
+      commit:
+        description: Client-reported, not verified by the daemon.
+        type: string
+      destination:
+        type: string
+      digest:
+        description: SHA-256 of the normalized upload.
+        type: string
+      size_bytes:
         type: integer
     type: object
 host: localhost:18089
