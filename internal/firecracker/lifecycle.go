@@ -218,19 +218,26 @@ func (c *Client) Stop(ctx context.Context, id string) error {
 		return err
 	}
 	defer unlock()
-	return c.stopLocked(ctx, id)
+	return c.stopLocked(ctx, id, "stop")
 }
 
-func (c *Client) stopLocked(ctx context.Context, id string) error {
+func (c *Client) stopLocked(ctx context.Context, id, trigger string) error {
 	row, err := c.owned(id)
 	if err != nil {
 		return err
 	}
-	state, err := c.backend.state(ctx, id, row.AttemptToken)
+	var state string
+	if trigger == "stop" {
+		state, err = c.backend.state(ctx, id, row.AttemptToken)
+		if err != nil {
+			return err
+		}
+	}
+	op, err := c.repo.BeginStop(kind, id, trigger)
 	if err != nil {
 		return err
 	}
-	if err = c.finish(ctx, id, "stop"); err != nil {
+	if err = c.reconcileOrRetry(ctx, *op); err != nil {
 		return err
 	}
 	if state == "stopped" {
@@ -256,8 +263,13 @@ func (c *Client) finish(ctx context.Context, id, action string) error {
 	if err != nil {
 		return err
 	}
-	if err = c.reconcile(ctx, *op); err != nil {
-		c.retry(*op)
+	return c.reconcileOrRetry(ctx, *op)
+}
+
+func (c *Client) reconcileOrRetry(ctx context.Context, op database.Operation) error {
+	err := c.reconcile(ctx, op)
+	if err != nil {
+		c.retry(op)
 	}
 	return err
 }

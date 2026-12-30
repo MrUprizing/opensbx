@@ -28,7 +28,7 @@ func (c *Client) AdoptCreation(ctx context.Context, row database.Sandbox) error 
 func (c *Client) Recover(ctx context.Context) error {
 	startup := runtimeio.StartupRecovery{
 		Runtime: "container", Now: c.now, Validate: validateIntent, Retry: c.retryOperation,
-		Schedule: c.scheduleDeadline, Reconcile: c.reconcile, Stop: c.stopLocked,
+		Schedule: c.scheduleDeadline, Reconcile: c.reconcile, Stop: c.stopExpired,
 	}
 	return startup.Run(ctx, &c.lifecycle, c.repo)
 }
@@ -114,16 +114,8 @@ func (c *Client) reconcile(ctx context.Context, op database.Operation) error {
 		c.clearFinished(op.NativeID)
 		return nil
 	case "stop":
-		if found && info.Status.State != "stopped" {
-			if err := c.stopNative(ctx, op.NativeID); err != nil {
-				return err
-			}
-		}
-		if err := repo.CompleteOperation(op, nil, nil); err != nil {
-			return err
-		}
-		c.clearTimer(op.NativeID)
-		return nil
+		_, err := c.finishStop(ctx, repo, op, info.Status.State, !found)
+		return err
 	case "start", "restart":
 		if found && info.Status.State != "running" && info.Status.State != "stopped" {
 			return runtimeio.DeferRecovery(fmt.Errorf("native state for %s is not settled; intent retained", op.NativeID))

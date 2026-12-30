@@ -85,48 +85,64 @@ func (c *Client) Stop(ctx context.Context, id string) error {
 		return lockErr
 	}
 	defer unlock()
-	return c.stopLocked(ctx, id)
+	return c.stopLocked(ctx, id, "stop")
 }
 
-func (c *Client) stopLocked(ctx context.Context, id string) error {
-	op, err := c.repo.BeginOperation("docker", id, "stop", nil)
+func (c *Client) stopExpired(ctx context.Context, id string) error {
+	return c.stopLocked(ctx, id, "ttl")
+}
+
+func (c *Client) stopLocked(ctx context.Context, id, trigger string) error {
+	op, err := c.repo.BeginStop("docker", id, trigger)
 	if err != nil {
 		return err
 	}
 	defer c.retryOperation(*op)
 	info, err := c.cli.ContainerInspect(ctx, id, moby.ContainerInspectOptions{})
-	if err != nil {
-		if errdefs.IsNotFound(err) {
-			if err := c.repo.CompleteOperation(*op, nil, nil); err != nil {
-				return err
-			}
-			c.cancelTimer(id)
-			return sandbox.ErrNotFound
-		}
-		return runtimeio.DeferRecovery(wrapNotFound(err))
+	if err != nil && !errdefs.IsNotFound(err) {
+		return runtimeio.DeferRecovery(err)
 	}
-	if !matchesOwner(info.Container, id, op.Token) {
+	if err == nil && !matchesOwner(info.Container, id, op.Token) {
 		return fmt.Errorf("native ownership mismatch for %s", id)
 	}
-	if info.Container.State == nil {
+	if err == nil && info.Container.State == nil {
 		return runtimeio.DeferRecovery(errors.New("missing Docker state before stop"))
 	}
+	missing, err := c.finishStop(ctx, c.repo, *op, info.Container.State, err != nil)
+	if err != nil {
+		return err
+	}
+	if missing {
+		return sandbox.ErrNotFound
+	}
 	if !info.Container.State.Running {
-		if err := c.repo.CompleteOperation(*op, nil, nil); err != nil {
-			return err
-		}
-		c.cancelTimer(id)
 		return sandbox.ErrAlreadyStopped
 	}
+	return nil
+}
 
-	_, err = c.cli.ContainerStop(ctx, id, moby.ContainerStopOptions{})
-	if err == nil || errdefs.IsNotFound(err) {
-		if err := c.repo.CompleteOperation(*op, nil, nil); err != nil {
-			return err
+// Both live stops and recovery must record running evidence before native I/O.
+func (c *Client) finishStop(ctx context.Context, repo *database.Repository, op database.Operation, state *container.State, missing bool) (bool, error) {
+	if !missing && state.Running {
+		if err := repo.ObserveRunning(&op); err != nil {
+			return false, err
 		}
-		c.cancelTimer(id)
+		_, err := c.cli.ContainerStop(ctx, op.NativeID, moby.ContainerStopOptions{})
+		missing = errdefs.IsNotFound(err)
+		if err != nil && !missing {
+			return false, runtimeio.DeferRecovery(err)
+		}
 	}
-	return runtimeio.DeferRecovery(wrapNotFound(err))
+	var err error
+	if missing {
+		err = repo.CompleteMissingStop(op)
+	} else {
+		err = repo.CompleteOperation(op, nil, nil)
+	}
+	if err == nil {
+		c.cancelTimer(op.NativeID)
+	}
+	return missing, err
 }
 
 // Restart restarts a sandbox and returns the new port mappings.

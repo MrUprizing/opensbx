@@ -104,6 +104,7 @@ func (r *Repository) validateOperation(op Operation, preparing bool) error {
 		return err
 	}
 	if stored.Kind != op.Kind || stored.RuntimeKind != op.RuntimeKind || stored.Token != op.Token ||
+		stored.SnapshotTrigger != op.SnapshotTrigger || stored.StopObserved != op.StopObserved ||
 		stored.PublicID != op.PublicID || stored.NativeID != op.NativeID || stored.PublicName != op.PublicName || stored.NativeName != op.NativeName {
 		return fmt.Errorf("operation %s changed", op.ID)
 	}
@@ -158,6 +159,17 @@ func (r *Repository) BeginCreate(op Operation, mounts ...sandbox.ResolvedMount) 
 // BeginOperation requires durable ownership and refuses to overwrite pending work.
 // Repeating delete/stop may safely finish the same idempotent operation.
 func (r *Repository) BeginOperation(runtime, native, kind string, deadline *time.Time) (*Operation, error) {
+	return r.beginOperation(runtime, native, kind, deadline, "")
+}
+
+func (r *Repository) BeginStop(runtime, native, trigger string) (*Operation, error) {
+	if trigger != "" && trigger != "stop" && trigger != "ttl" {
+		return nil, sandbox.ErrInvalidInput
+	}
+	return r.beginOperation(runtime, native, "stop", nil, trigger)
+}
+
+func (r *Repository) beginOperation(runtime, native, kind string, deadline *time.Time, trigger string) (*Operation, error) {
 	var op Operation
 	err := r.db.Transaction(func(tx *gorm.DB) error {
 		repo := &Repository{db: tx, native: true}
@@ -173,6 +185,9 @@ func (r *Repository) BeginOperation(runtime, native, kind string, deadline *time
 		}
 		if row.Ephemeral && kind != "delete" {
 			return fmt.Errorf("%w: cannot change the lifecycle of an ephemeral run", sandbox.ErrInvalidInput)
+		}
+		if row.SnapshotStatus == "pending" {
+			return fmt.Errorf("%w: automatic capture pending", sandbox.ErrSnapshotConflict)
 		}
 		if kind == "start" || kind == "restart" {
 			if err := checkVolumeCopies(tx, row.ID); err != nil {
@@ -219,6 +234,9 @@ func (r *Repository) BeginOperation(runtime, native, kind string, deadline *time
 			return fmt.Errorf("sandbox %s has pending %s; run startup recovery before another mutation", row.ID, pending.Kind)
 		}
 		op = Operation{ID: runtime + ":" + rand.Text(), RuntimeKind: runtime, PublicID: row.ID, PublicName: row.Name, NativeID: native, Token: row.AttemptToken, Kind: kind, Deadline: deadline}
+		if row.SnapshotPolicy.OnStop {
+			op.SnapshotTrigger = trigger
+		}
 		return tx.Create(&op).Error
 	})
 	return &op, err
@@ -279,6 +297,17 @@ func (r *Repository) CommitCreation(op Operation, row Sandbox) error {
 
 // CompleteOperation atomically persists the observed state and retires its intent.
 func (r *Repository) CompleteOperation(op Operation, ports JSONMap, deadline *time.Time) error {
+	return r.completeOperation(op, ports, deadline, false)
+}
+
+func (r *Repository) CompleteMissingStop(op Operation) error {
+	if op.Kind != "stop" {
+		return sandbox.ErrInvalidInput
+	}
+	return r.completeOperation(op, nil, nil, true)
+}
+
+func (r *Repository) completeOperation(op Operation, ports JSONMap, deadline *time.Time, missing bool) error {
 	return r.db.Transaction(func(tx *gorm.DB) error {
 		repo := &Repository{db: tx}
 		if err := repo.ValidateOperation(op); err != nil {
@@ -289,8 +318,16 @@ func (r *Repository) CompleteOperation(op Operation, ports JSONMap, deadline *ti
 				return err
 			}
 		}
+		fields := map[string]any{"expires_at": deadline, "generation": gorm.Expr("generation + 1")}
+		if !missing && op.Kind == "stop" && op.StopObserved && op.SnapshotTrigger != "" {
+			fields["snapshot_status"] = "pending"
+			fields["snapshot_trigger"] = op.SnapshotTrigger
+			fields["snapshot_attempts"] = 0
+			fields["snapshot_error"] = ""
+			fields["snapshot_retry_at"] = time.Now().UTC()
+		}
 		result := tx.Model(&Sandbox{}).Where("id = ? AND native_id = ? AND runtime_kind = ?", op.PublicID, op.NativeID, op.RuntimeKind).
-			Updates(map[string]any{"expires_at": deadline, "generation": gorm.Expr("generation + 1")})
+			Updates(fields)
 		if result.Error != nil {
 			return result.Error
 		}
@@ -341,6 +378,9 @@ func (r *Repository) SetDeadline(id, runtime string, deadline *time.Time) error 
 		}
 		if row.Ephemeral {
 			return fmt.Errorf("%w: cannot renew an ephemeral run", sandbox.ErrInvalidInput)
+		}
+		if row.SnapshotStatus == "pending" {
+			return sandbox.ErrSnapshotConflict
 		}
 		op, err := repo.pendingForOwner(runtime, id, row)
 		if err != nil {

@@ -26,53 +26,73 @@ func (c *Client) stopNative(ctx context.Context, id string) error {
 	return err
 }
 
-func (c *Client) stopLocked(ctx context.Context, id string) error {
+func (c *Client) stopExpired(ctx context.Context, id string) error {
+	return c.stopLocked(ctx, id, "ttl")
+}
+
+func (c *Client) stopLocked(ctx context.Context, id, trigger string) error {
 	if _, err := c.owned(id); err != nil {
 		return err
 	}
-	op, err := c.repo.BeginOperation("container", id, "stop", nil)
+	op, err := c.repo.BeginStop("container", id, trigger)
 	if err != nil {
 		return err
 	}
 	defer c.retryOperation(*op)
 	// Cleanup must remain possible even if the native policy has drifted.
 	info, err := c.lookupOwned(ctx, id, false)
-	if err != nil {
-		if errors.Is(err, sandbox.ErrNotFound) {
-			if err := c.repo.CompleteOperation(*op, nil, nil); err != nil {
-				return err
-			}
-			c.clearTimer(id)
-			return sandbox.ErrNotFound
-		}
+	if err != nil && !errors.Is(err, sandbox.ErrNotFound) {
 		return err
+	}
+	missing, err := c.finishStop(ctx, c.repo, *op, info.Status.State, err != nil)
+	if err != nil {
+		return err
+	}
+	if missing {
+		return sandbox.ErrNotFound
 	}
 	if info.Status.State == "stopped" {
-		if err := c.repo.CompleteOperation(*op, nil, nil); err != nil {
-			return err
-		}
-		c.clearTimer(id)
 		return sandbox.ErrAlreadyStopped
 	}
-	if err := c.stopNative(ctx, id); err != nil {
-		return err
-	}
-	if err := c.repo.CompleteOperation(*op, nil, nil); err != nil {
-		return err
-	}
-	c.clearTimer(id)
 	c.mu.Lock()
 	c.finished[id] = c.now().UTC().Format(time.RFC3339Nano)
 	c.mu.Unlock()
 	return nil
 }
+
+func (c *Client) finishStop(ctx context.Context, repo *database.Repository, op database.Operation, state string, missing bool) (bool, error) {
+	if !missing && state != "stopped" {
+		// Cleanup can stop an unsettled guest, but only running proves a transition.
+		if state == "running" {
+			if err := repo.ObserveRunning(&op); err != nil {
+				return false, err
+			}
+		}
+		err := c.stopNative(ctx, op.NativeID)
+		missing = errors.Is(err, sandbox.ErrNotFound)
+		if err != nil && !missing {
+			return false, err
+		}
+	}
+	var err error
+	if missing {
+		err = repo.CompleteMissingStop(op)
+	} else {
+		err = repo.CompleteOperation(op, nil, nil)
+	}
+	if err == nil {
+		c.clearTimer(op.NativeID)
+	}
+	return missing, err
+}
+
 func (c *Client) Stop(ctx context.Context, id string) error {
 	unlock, lockErr := c.lifecycle.Lock(ctx, id)
 	if lockErr != nil {
 		return lockErr
 	}
 	defer unlock()
-	return c.stopLocked(ctx, id)
+	return c.stopLocked(ctx, id, "stop")
 }
 
 type launchConfig struct {

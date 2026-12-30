@@ -196,7 +196,9 @@ func runServer(cfg *config.Config) (result error) {
 	}
 	// History replay can start native resources before readiness is published.
 	// Drain them on startup errors as well as on a normal shutdown.
+	stopSnapshots := app.StartSnapshots(ctx)
 	defer func() {
+		stopSnapshots()
 		stopWarming()
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 		defer cancel()

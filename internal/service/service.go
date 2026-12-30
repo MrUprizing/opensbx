@@ -425,6 +425,8 @@ func (s *Service) Inspect(ctx context.Context, id sandbox.SandboxID) (sandbox.De
 	item.URL = s.url(*row)
 	item.Security = row.Security
 	item.SnapshotPolicy = row.SnapshotPolicy
+	item.SnapshotStatus, item.SnapshotTrigger = row.SnapshotStatus, row.SnapshotTrigger
+	item.SnapshotError, item.LastSnapshotID = row.SnapshotError, row.LastSnapshotID
 	item.ParentSnapshotID = row.ParentSnapshotID
 	item.ClonedFrom = row.ClonedFrom
 	mounts, err := s.repo.WithContext(ctx).VolumeMounts(row.ID)

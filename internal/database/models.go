@@ -39,6 +39,12 @@ func (j *JSONMap) Scan(src any) error {
 
 // Sandbox persists the container ID, metadata, and its assigned host ports.
 type Sandbox struct {
+	SnapshotStatus   string
+	SnapshotTrigger  string
+	SnapshotAttempts int
+	SnapshotRetryAt  *time.Time
+	SnapshotError    string
+	LastSnapshotID   sandbox.SnapshotID
 	SnapshotPolicy   sandbox.SnapshotPolicy `gorm:"embedded;embeddedPrefix:snapshot_"`
 	ParentSnapshotID sandbox.SnapshotID
 	ClonedFrom       sandbox.SandboxID
@@ -68,15 +74,17 @@ type Sandbox struct {
 // Operation is a write-ahead intent, not evidence that a native call completed.
 // NativeName and Token identify even a create whose response was lost.
 type Operation struct {
-	ID          string `gorm:"primaryKey;not null;check:id <> ''"`
-	RuntimeKind string `gorm:"index;not null;check:runtime_kind <> ''"`
-	PublicID    string `gorm:"index;not null;check:public_id <> ''"`
-	PublicName  string `gorm:"not null"`       // Reserved public name, independent of the native recovery reference.
-	NativeID    string `gorm:"index;not null"` // Empty while a create response is unknown.
-	NativeName  string `gorm:"not null"`
-	Token       string `gorm:"not null;check:token <> ''"`
-	Kind        string `gorm:"not null;check:kind <> ''"`
-	Deadline    *time.Time
+	SnapshotTrigger string
+	StopObserved    bool
+	ID              string `gorm:"primaryKey;not null;check:id <> ''"`
+	RuntimeKind     string `gorm:"index;not null;check:runtime_kind <> ''"`
+	PublicID        string `gorm:"index;not null;check:public_id <> ''"`
+	PublicName      string `gorm:"not null"`       // Reserved public name, independent of the native recovery reference.
+	NativeID        string `gorm:"index;not null"` // Empty while a create response is unknown.
+	NativeName      string `gorm:"not null"`
+	Token           string `gorm:"not null;check:token <> ''"`
+	Kind            string `gorm:"not null;check:kind <> ''"`
+	Deadline        *time.Time
 }
 
 // Command persists an executed command's metadata and result.

@@ -44,6 +44,23 @@ func (s *Service) OpenSnapshots(ctx context.Context, dir string) error {
 	return nil
 }
 
+// StartSnapshots runs after runtime recovery and minimum-profile validation.
+func (s *Service) StartSnapshots(parent context.Context) func() {
+	if !s.caps.Snapshots {
+		return func() {}
+	}
+	ctx, cancel := context.WithCancel(parent)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		s.snaps.Run(ctx)
+	}()
+	return func() {
+		cancel()
+		<-done
+	}
+}
+
 func (s *Service) ListSnapshots(ctx context.Context) ([]sandbox.Snapshot, error) {
 	if s.snaps == nil {
 		return nil, sandbox.ErrUnsupported

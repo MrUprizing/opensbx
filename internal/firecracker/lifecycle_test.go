@@ -141,6 +141,16 @@ func testRequest() runtimeio.CreateSandboxRequest {
 
 func createTestSandbox(t *testing.T, c *Client, req runtimeio.CreateSandboxRequest) runtimeio.CreateSandboxResponse {
 	t.Helper()
+	return createWithPolicy(t, c, req, sandbox.SnapshotPolicy{})
+}
+
+func createCaptureSandbox(t *testing.T, c *Client) string {
+	t.Helper()
+	return createWithPolicy(t, c, testRequest(), sandbox.SnapshotPolicy{OnStop: true, KeepLast: 3, Expiration: time.Hour}).ID
+}
+
+func createWithPolicy(t *testing.T, c *Client, req runtimeio.CreateSandboxRequest, policy sandbox.SnapshotPolicy) runtimeio.CreateSandboxResponse {
+	t.Helper()
 	ctx := t.Context()
 	created, err := c.Create(ctx, req)
 	require.NoError(t, err)
@@ -149,6 +159,7 @@ func createTestSandbox(t *testing.T, c *Client, req runtimeio.CreateSandboxReque
 	require.Equal(t, req.PublicID, row.ID)
 	require.Equal(t, req.ImageRoot, row.ImageRoot)
 	row.ImageManifest = "manifest"
+	row.SnapshotPolicy = policy
 	require.NoError(t, c.AdoptCreation(ctx, *row))
 	return created
 }
@@ -233,6 +244,100 @@ func TestPersistentLifecycleAndRouting(t *testing.T) {
 	require.Empty(t, ops)
 }
 
+func requireCapture(t *testing.T, c *Client, id, trigger string) {
+	t.Helper()
+	row, err := c.owned(id)
+	require.NoError(t, err)
+	require.Equal(t, trigger, row.SnapshotTrigger)
+	if trigger == "" {
+		require.Empty(t, row.SnapshotStatus)
+		return
+	}
+	require.Equal(t, "pending", row.SnapshotStatus)
+	require.Nil(t, row.ExpiresAt)
+}
+
+func TestCaptureRequiresEffectiveStop(t *testing.T) {
+	c, v := testClient(t)
+	ctx := t.Context()
+	id := createCaptureSandbox(t, c)
+	_, err := c.Restart(ctx, id)
+	require.NoError(t, err)
+	requireCapture(t, c, id, "")
+	require.NoError(t, c.Stop(ctx, id))
+	requireCapture(t, c, id, "stop")
+	require.ErrorIs(t, c.Stop(ctx, id), sandbox.ErrSnapshotConflict)
+
+	paused := createCaptureSandbox(t, c)
+	require.NoError(t, c.Pause(ctx, paused))
+	require.NoError(t, c.Stop(ctx, paused))
+	requireCapture(t, c, paused, "stop")
+
+	stopped := createCaptureSandbox(t, c)
+	delete(v.tokens, stopped)
+	require.ErrorIs(t, c.Stop(ctx, stopped), sandbox.ErrAlreadyStopped)
+	requireCapture(t, c, stopped, "")
+
+	missing := createCaptureSandbox(t, c)
+	require.NoError(t, os.Remove(c.disk(missing)))
+	require.NoError(t, c.Stop(ctx, missing))
+	requireCapture(t, c, missing, "")
+}
+
+func TestCaptureStopEvidenceSurvivesCommitFailure(t *testing.T) {
+	c, v := testClient(t)
+	ctx := t.Context()
+	id := createCaptureSandbox(t, c)
+	allow := blockWrites(t, v, "DELETE ON operations")
+	require.ErrorContains(t, c.Stop(ctx, id), "write blocked")
+	allow()
+	require.NotContains(t, v.tokens, id)
+	requireCapture(t, c, id, "")
+	op, err := c.repo.Pending(kind, id)
+	require.NoError(t, err)
+	require.NotNil(t, op)
+	require.True(t, op.StopObserved)
+	require.NoError(t, c.recovery.Run(ctx, op.ID))
+	requireCapture(t, c, id, "stop")
+}
+
+func TestCaptureRecoveryChecksOwnerAndPersistsEvidenceBeforeRemoval(t *testing.T) {
+	c, v := testClient(t)
+	ctx := t.Context()
+	id := createCaptureSandbox(t, c)
+	op, err := c.repo.BeginStop(kind, id, "ttl")
+	require.NoError(t, err)
+	v.tokens[id] = randomID()
+	require.True(t, runtimeio.IsDeferredRecovery(c.reconcile(ctx, *op)))
+	v.tokens[id] = op.Token
+	allow := blockWrites(t, v, "UPDATE OF stop_observed ON operations")
+	require.ErrorContains(t, c.reconcile(ctx, *op), "write blocked")
+	allow()
+	require.Equal(t, op.Token, v.tokens[id])
+	requireCapture(t, c, id, "")
+	require.NoError(t, c.Recover(ctx))
+	requireCapture(t, c, id, "ttl")
+}
+
+func TestShutdownPreservesExistingCaptureTriggersOnly(t *testing.T) {
+	c, v := testClient(t)
+	ctx := t.Context()
+	fresh := createCaptureSandbox(t, c)
+	interrupted := createCaptureSandbox(t, c)
+	_, err := c.repo.BeginStop(kind, interrupted, "stop")
+	require.NoError(t, err)
+	expired := createCaptureSandbox(t, c)
+	deadline := time.Now().Add(-time.Minute)
+	require.NoError(t, c.repo.SetDeadline(expired, kind, &deadline))
+	require.NoError(t, c.expire(ctx, expired, deadline))
+	requireCapture(t, c, expired, "ttl")
+	c.Shutdown(ctx)
+	require.Empty(t, v.tokens)
+	requireCapture(t, c, fresh, "")
+	requireCapture(t, c, interrupted, "stop")
+	requireCapture(t, c, expired, "ttl")
+}
+
 func TestFailedBootRetainsExactCompensation(t *testing.T) {
 	c, v := testClient(t)
 	v.bootError = errors.New("agent unavailable")
@@ -258,7 +363,7 @@ func TestFailedBootRetainsExactCompensation(t *testing.T) {
 func TestRecoveryDoesNotReplayInterruptedRestart(t *testing.T) {
 	c, v := testClient(t)
 	ctx := t.Context()
-	id := createTestSandbox(t, c, testRequest()).ID
+	id := createCaptureSandbox(t, c)
 	until := time.Now().Add(time.Hour)
 	op, err := c.repo.BeginOperation(kind, id, "restart", &until)
 	require.NoError(t, err)
@@ -280,6 +385,14 @@ func TestRecoveryDoesNotReplayInterruptedRestart(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, d.Running)
 	require.Equal(t, 1, v.starts)
+	requireCapture(t, c, id, "")
+
+	v.bootError = errors.New("guest setup failed")
+	_, err = c.Start(ctx, id)
+	require.ErrorIs(t, err, v.bootError)
+	require.NoError(t, c.Recover(ctx))
+	require.NotContains(t, v.tokens, id)
+	requireCapture(t, c, id, "")
 }
 
 func TestRecoveryRevokesDiskAccessBeforeReleasingJail(t *testing.T) {
@@ -366,18 +479,18 @@ func TestRecoveryRetainsOperationWhenSandboxMetadataIsUnreadable(t *testing.T) {
 func TestRecoveryExpiresPersistentAndDeletesEphemeral(t *testing.T) {
 	c, _ := testClient(t)
 	ctx := t.Context()
-	persistent := createTestSandbox(t, c, testRequest())
+	persistent := createCaptureSandbox(t, c)
 	expired := time.Now().Add(-time.Minute)
-	require.NoError(t, c.repo.SetDeadline(persistent.ID, kind, &expired))
+	require.NoError(t, c.repo.SetDeadline(persistent, kind, &expired))
 	req := testRequest()
 	req.Ephemeral = true
 	run := createTestSandbox(t, c, req)
 	require.NoError(t, c.Recover(ctx))
 	require.NoDirExists(t, c.path(run.ID))
-	d, err := c.Inspect(ctx, persistent.ID)
+	d, err := c.Inspect(ctx, persistent)
 	require.NoError(t, err)
 	require.False(t, d.Running)
-	require.Nil(t, d.ExpiresAt)
+	requireCapture(t, c, persistent, "ttl")
 }
 
 func TestWarmClaimIsPrivateExactSizeAndSingleUse(t *testing.T) {

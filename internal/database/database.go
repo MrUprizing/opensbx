@@ -106,6 +106,7 @@ func createSchema(tx *gorm.DB) error {
 				ON sandboxes(runtime_kind, name) WHERE name <> '';
 			CREATE UNIQUE INDEX idx_operations_runtime_name
 				ON operations(runtime_kind, public_name) WHERE public_name <> '';
+			CREATE INDEX idx_pending_capture ON sandboxes(runtime_kind, snapshot_retry_at, id) WHERE snapshot_status = 'pending';
 			CREATE TRIGGER delete_sandbox_tags AFTER DELETE ON sandboxes
 				BEGIN DELETE FROM sandbox_tags WHERE sandbox_id = OLD.id; END;
 			CREATE UNIQUE INDEX idx_volume_writer ON volume_attachments(volume_id) WHERE read_only = 0;

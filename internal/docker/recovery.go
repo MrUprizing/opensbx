@@ -60,7 +60,7 @@ func (c *Client) Recover(ctx context.Context) error {
 	}
 	startup := runtimeio.StartupRecovery{
 		Runtime: "docker", Now: time.Now, Validate: validateIntent, Retry: c.retryOperation,
-		Schedule: c.scheduleDeadline, Reconcile: c.reconcile, Stop: c.stopLocked,
+		Schedule: c.scheduleDeadline, Reconcile: c.reconcile, Stop: c.stopExpired,
 	}
 	if err := startup.Run(ctx, &c.lifecycle, c.repo); err != nil || c.isolation() != "gvisor" {
 		return err
@@ -217,16 +217,8 @@ func (c *Client) reconcile(ctx context.Context, op database.Operation) error {
 		c.cancelTimer(op.NativeID)
 		return nil
 	case "stop":
-		if !missing && info.Container.State.Running {
-			if _, err := c.cli.ContainerStop(ctx, op.NativeID, moby.ContainerStopOptions{}); err != nil && !errdefs.IsNotFound(err) {
-				return runtimeio.DeferRecovery(err)
-			}
-		}
-		if err := repo.CompleteOperation(op, nil, nil); err != nil {
-			return err
-		}
-		c.cancelTimer(op.NativeID)
-		return nil
+		_, err := c.finishStop(ctx, repo, op, info.Container.State, missing)
+		return err
 	case "start", "restart":
 		// A lost response cannot prove whether restart happened. Observe, do not
 		// repeat it: stopped/missing resources remain stopped/missing.
@@ -278,8 +270,8 @@ func (c *Client) stopForShutdown(ctx context.Context, id string) error {
 	if row.Ephemeral {
 		return c.removeLocked(ctx, id)
 	}
-	err = c.stopLocked(ctx, id)
-	if errors.Is(err, sandbox.ErrAlreadyStopped) || errors.Is(err, sandbox.ErrNotFound) {
+	err = c.stopLocked(ctx, id, "")
+	if errors.Is(err, sandbox.ErrAlreadyStopped) || errors.Is(err, sandbox.ErrNotFound) || errors.Is(err, sandbox.ErrSnapshotConflict) {
 		return nil
 	}
 	return err

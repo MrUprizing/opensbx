@@ -67,7 +67,7 @@ func (c *Client) expireLocked(ctx context.Context, id string, e *expiration) {
 		c.scheduleDeadline(id, *row.ExpiresAt, row.ExpiresAt.Sub(c.now()))
 		return
 	}
-	expire := c.stopLocked
+	expire := c.stopExpired
 	if row.Ephemeral {
 		expire = c.removeLocked
 	}

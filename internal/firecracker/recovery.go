@@ -14,6 +14,7 @@ import (
 	"opensbx/internal/database"
 	"opensbx/internal/firecracker/host"
 	"opensbx/internal/runtimeio"
+	"opensbx/internal/sandbox"
 )
 
 func validateIntent(op database.Operation) error {
@@ -34,7 +35,9 @@ func validateIntent(op database.Operation) error {
 
 func (c *Client) Recover(ctx context.Context) error {
 	s := runtimeio.StartupRecovery{Runtime: kind, Now: time.Now, Validate: validateIntent, Retry: c.retry,
-		Schedule: c.schedule, Reconcile: c.reconcile, Stop: c.stopLocked}
+		Schedule: c.schedule, Reconcile: c.reconcile, Stop: func(ctx context.Context, id string) error {
+			return c.stopLocked(ctx, id, "ttl")
+		}}
 	return s.Run(ctx, &c.lifecycle, c.repo)
 }
 
@@ -61,6 +64,18 @@ func (c *Client) reconcile(ctx context.Context, op database.Operation) error {
 		m, err = c.load(row)
 		if err != nil {
 			return err
+		}
+		if op.Kind == "stop" && op.SnapshotTrigger != "" && !op.StopObserved {
+			state, err := c.backend.state(ctx, id, op.Token)
+			if err != nil {
+				return runtimeio.DeferRecovery(err)
+			}
+			// Both running and paused VMMs still own a live guest disk.
+			if state == "running" || state == "paused" {
+				if err := repo.ObserveRunning(&op); err != nil {
+					return err
+				}
+			}
 		}
 		if op.Kind == "start" || op.Kind == "restart" {
 			// A response lost after guest readiness can be completed without
@@ -96,7 +111,18 @@ func (c *Client) reconcile(ctx context.Context, op database.Operation) error {
 		if err := c.save(m); err != nil {
 			return err
 		}
-		if err := repo.CompleteOperation(op, nil, nil); err != nil {
+		// A stopped VMM has no jail. Its private disk is the resource that
+		// must still exist for an observed stop to produce a capture.
+		var err error
+		if op.StopObserved {
+			_, err = os.Lstat(c.disk(id))
+		}
+		if errors.Is(err, os.ErrNotExist) {
+			err = repo.CompleteMissingStop(op)
+		} else if err == nil {
+			err = repo.CompleteOperation(op, nil, nil)
+		}
+		if err != nil {
 			return err
 		}
 	}
@@ -206,11 +232,10 @@ func (c *Client) expire(ctx context.Context, id string, deadline time.Time) erro
 	if err := c.repo.RequireIdle(kind, id); err != nil {
 		return err
 	}
-	action := "stop"
 	if row.Ephemeral {
-		action = "delete"
+		return c.finish(ctx, id, "delete")
 	}
-	return c.finish(ctx, id, action)
+	return c.stopLocked(ctx, id, "ttl")
 }
 
 func (c *Client) Shutdown(ctx context.Context) {
@@ -245,11 +270,14 @@ func (c *Client) Shutdown(ctx context.Context) {
 			}
 		}
 		if err == nil {
-			action := "stop"
 			if row.Ephemeral {
-				action = "delete"
+				err = c.finish(ctx, id, "delete")
+			} else {
+				err = c.stopLocked(ctx, id, "")
+				if errors.Is(err, sandbox.ErrSnapshotConflict) {
+					continue
+				}
 			}
-			err = c.finish(ctx, id, action)
 		}
 		if err != nil {
 			log.Printf("Firecracker shutdown %s: %v", id, err)

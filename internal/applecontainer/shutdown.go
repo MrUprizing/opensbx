@@ -36,11 +36,12 @@ func (c *Client) Shutdown(ctx context.Context) {
 			log.Printf("Apple shutdown recovery %s: %v", row.ID, err)
 			continue
 		}
-		finish := c.stopLocked
 		if row.Ephemeral {
-			finish = c.removeLocked
+			err = c.removeLocked(ctx, row.ID)
+		} else {
+			err = c.stopLocked(ctx, row.ID, "")
 		}
-		if err := finish(ctx, row.ID); err != nil && !errors.Is(err, sandbox.ErrAlreadyStopped) && !errors.Is(err, sandbox.ErrNotFound) {
+		if err != nil && !errors.Is(err, sandbox.ErrAlreadyStopped) && !errors.Is(err, sandbox.ErrNotFound) && !errors.Is(err, sandbox.ErrSnapshotConflict) {
 			log.Printf("Apple shutdown %s: %v", row.ID, err)
 		}
 	}

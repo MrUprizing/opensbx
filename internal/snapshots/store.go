@@ -134,6 +134,10 @@ func (s *Store) Restore(ctx context.Context, ref string, create Restore) (sandbo
 // Capture publishes a persistent snapshot or, for a clone, keeps the staging
 // image private for just the duration of create. Both paths are crash recoverable.
 func (s *Store) Capture(ctx context.Context, source sandbox.SandboxID, name string, clone Restore) (snap sandbox.Snapshot, created sandbox.Created, err error) {
+	return s.capture(ctx, source, name, clone, nil)
+}
+
+func (s *Store) capture(ctx context.Context, source sandbox.SandboxID, name string, clone Restore, job *database.Sandbox) (snap sandbox.Snapshot, created sandbox.Created, err error) {
 	if name != "" && (!namePattern.MatchString(name) || idPattern.MatchString(name)) {
 		return snap, created, fmt.Errorf("%w: invalid or reserved snapshot name", sandbox.ErrInvalidInput)
 	}
@@ -154,6 +158,11 @@ func (s *Store) Capture(ctx context.Context, source sandbox.SandboxID, name stri
 	if owner.RuntimeKind != s.caps.Runtime || owner.Ephemeral || owner.Security == nil || owner.ImageManifest == "" {
 		return snap, created, fmt.Errorf("%w: snapshot requires a managed, persistent sandbox", sandbox.ErrSnapshotConflict)
 	}
+	if job != nil && (owner.SnapshotStatus != "pending" || owner.Generation != job.Generation || owner.AttemptToken != job.AttemptToken ||
+		owner.NativeID != job.NativeID || !owner.SnapshotPolicy.OnStop || owner.ExpiresAt != nil ||
+		(owner.SnapshotTrigger != "stop" && owner.SnapshotTrigger != "ttl")) {
+		return snap, created, sandbox.ErrSnapshotConflict
+	}
 	var token [16]byte
 	rand.Read(token[:])
 	id := "snap-" + hex.EncodeToString(token[:])
@@ -171,6 +180,10 @@ func (s *Store) Capture(ctx context.Context, source sandbox.SandboxID, name stri
 	row := database.Snapshot{ID: id, Name: name, Version: 1, SandboxID: owner.ID, BaseManifest: base,
 		Trigger: "manual", ParentSnapshotID: owner.ParentSnapshotID, ClonedFrom: owner.ClonedFrom, SourceGeneration: owner.Generation,
 		Runtime: s.caps.Runtime, Platform: s.caps.Platform, Security: *owner.Security, CreatedAt: time.Now().UTC()}
+	if job != nil {
+		expires := row.CreatedAt.Add(owner.SnapshotPolicy.Expiration)
+		row.Trigger, row.KeepLast, row.ExpiresAt = owner.SnapshotTrigger, owner.SnapshotPolicy.KeepLast, &expires
+	}
 	if err := repo.ReserveSnapshot(&row); err != nil {
 		return snap, created, err
 	}
@@ -220,7 +233,12 @@ func (s *Store) Capture(ctx context.Context, source sandbox.SandboxID, name stri
 		created, err = clone(snap, img, base)
 		return snap, created, err
 	}
-	if err := repo.PublishSnapshot(row); err != nil {
+	if job == nil {
+		err = repo.PublishSnapshot(row)
+	} else {
+		err = repo.PublishCapture(*job, row)
+	}
+	if err != nil {
 		return snap, created, err
 	}
 	row.Ready = true

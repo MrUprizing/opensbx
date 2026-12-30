@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"opensbx/internal/runtimeio"
+	"opensbx/internal/sandbox"
 )
 
 const outputLimit = 4 << 20
@@ -158,6 +159,9 @@ func (c *Client) runWithStart(ctx context.Context, in io.Reader, started func(),
 	}
 	s, overflow := out.snapshot()
 	if err != nil {
+		if args[0] == "stop" && errors.Is(err, sandbox.ErrNotFound) {
+			return nil, sandbox.ErrNotFound
+		}
 		// Arguments and native diagnostics can contain credentials or host paths.
 		// Do not reflect them through the unchanged public error handlers.
 		diagnostic, truncated := diag.snapshot()

@@ -71,6 +71,10 @@ type IdentityService interface {
 }
 type Detail struct {
 	Summary
+	SnapshotStatus        string
+	SnapshotTrigger       string
+	SnapshotError         string
+	LastSnapshotID        SnapshotID
 	SnapshotPolicy        SnapshotPolicy
 	ParentSnapshotID      SnapshotID
 	ClonedFrom            SandboxID
