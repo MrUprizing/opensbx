@@ -33,6 +33,7 @@ func TestEndToEnd(t *testing.T) {
 		{"AuthenticationAndOrigins", h.authentication},
 		{"ImagesPullExportImport", h.images},
 		{"Prewarming", h.prewarming},
+		{"PersistentVolumes", h.volumes},
 		{"SnapshotAndClone", h.snapshots},
 		{"IsolationPolicy", h.isolationPolicy},
 		{"NamedSandboxLifecycle", h.namedLifecycle},

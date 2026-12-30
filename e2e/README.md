@@ -110,7 +110,8 @@ throughput. Run it separately from other native suites; see
 | AuthenticationAndOrigins | Health/readiness, valid API key, missing/wrong keys rejected on REST and MCP, foreign Origin rejected |
 | ImagesPullExportImport | Missing image rejected, explicit pull/list/inspect, CLI export/remove/import/inspect, selected OCI manifest preserved |
 | Prewarming | Private manual slots, override bypass, single-use run and create, Docker resizing, Apple VM sizing, TTL reset, refill, pressure status, crash cleanup, history replay and opt-out |
-| SnapshotAndClone | Stopped source, immutable filesystem, rejected policy downgrade, fresh CLI and MCP restores after daemon restart and source removal, inherited file deletion, binary data and permissions, second generation after parent deletion, exact cache cleanup |
+| PersistentVolumes | Writer conflicts after expiry and daemon recovery, optional quotas, capacity enforcement or explicit rejection, mixed mounts, persistence after removal and two concurrent read-only readers. Apple Container 1.4.1 checks rejection of unsupported volumes |
+| SnapshotAndClone | Stopped source, immutable filesystem, exclusion of mounted data and attachments, rejected policy downgrade, fresh CLI and MCP restores after daemon restart and source removal, inherited file deletion, binary data and permissions, second generation after parent deletion, exact cache cleanup |
 | IsolationPolicy | Constrained CLI creation, inspection, guest network, capabilities and mounts across restart; Docker also checks no-new-privileges, PID and tmpfs limits and daemon minimum after reopening SQLite |
 | NamedSandboxLifecycle | Concurrent ensure, name and policy conflicts, tag filters and replacement, explicit start, deletion and URL reuse with a new owner |
 | Workspace | Reject an existing destination, reuse the released name, copy filtered project files and execute from `/workspace` offline |
@@ -146,9 +147,9 @@ Cleanup is registered before process startup and runs even after assertion
 failures. It reads ownership from the isolated database (including recovery rows),
 deletes through the API, stops the process, and verifies native absence. If API
 cleanup fails, an exact-ID native fallback is attempted; that failure still fails
-the test. Both sandbox and command table counts must be zero; assertions open the
-existing database read-only, without migrations or repairs. The snapshot table
-must also be empty, including temporary clones. Newly introduced
+the test. The suite opens the existing database read-only, without migrations
+or repairs. Sandbox, command, operation, tag, snapshot (including temporary
+clones), volume and attachment tables must be empty. Newly introduced
 private cache references are removed and pre-existing references checked. Finally
 the temporary database/catalog directory is removed and its absence verified.
 

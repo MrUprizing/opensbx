@@ -20,13 +20,20 @@ func (h *harness) snapshots(t *testing.T) {
 	var caps models.CapabilitiesResponse
 	h.api(t, "GET", "/v1/capabilities", nil, 200, &caps)
 	require.True(t, caps.Availability.Snapshots)
+	var mounts []models.Mount
+	if caps.Availability.Volumes {
+		h.testVolume(t, "excluded")
+		mounts = []models.Mount{{Volume: "excluded", Destination: "/cache"}}
+	}
 	var source models.CreateSandboxResponse
 	h.api(t, "POST", "/v1/sandboxes", models.SandboxOptions{
-		Image: importedImage, Security: &models.SecurityOptions{Network: "none"},
+		Mounts: mounts,
+		Image:  importedImage, Security: &models.SecurityOptions{Network: "none"},
 		Env: []string{"SNAP_SECRET=should-not-survive"}, Resources: &models.ResourceLimits{Memory: 512},
 	}, 201, &source)
 	require.NoError(t, h.captureOwnership())
 	base := "/v1/sandboxes/" + source.ID
+	t.Cleanup(func() { _, _, _ = h.request("DELETE", base, nil, h.key, nil) })
 	h.api(t, "POST", base+"/snapshots", nil, 409, nil)
 	// Only this sandbox needs a shell-only filesystem. Removing the Node
 	// toolchain avoids repeatedly compressing it under -race and exercises
@@ -41,6 +48,10 @@ func (h *harness) snapshots(t *testing.T) {
 		echo "$1" >/work/id
 	`, "sh", source.ID)
 	require.Zero(t, *h.waitCommand(t, source.ID, cmd.ID).ExitCode)
+	if len(mounts) > 0 {
+		cmd = h.command(t, source.ID, "sh", "-ec", "echo private >/cache/marker")
+		require.Zero(t, *h.waitCommand(t, source.ID, cmd.ID).ExitCode)
+	}
 	h.api(t, "POST", base+"/stop", nil, 200, nil)
 	var snap models.Snapshot
 	start := time.Now()
@@ -62,9 +73,14 @@ func (h *harness) snapshots(t *testing.T) {
 	t.Logf("direct clone=%s", time.Since(start))
 	require.NoError(t, h.captureOwnership())
 	h.remove(t, source.ID)
+	if len(mounts) > 0 {
+		h.api(t, "DELETE", "/v1/volumes/excluded", nil, 204, nil)
+	}
 	check := func(id string) {
 		t.Helper()
+		require.Empty(t, h.inspect(t, id).Mounts)
 		command := h.command(t, id, "sh", "-ec", `
+			test ! -e /cache/marker
 			test ! -e /usr/local/bin/node
 			test -z "${SNAP_SECRET+x}"
 			test -L /work/link

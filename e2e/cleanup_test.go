@@ -223,7 +223,7 @@ func (h *harness) emptyDB() error {
 		return err
 	}
 	defer closeDB()
-	for _, model := range []any{&database.Sandbox{}, &database.Command{}, &database.Snapshot{}, &database.Operation{}} {
+	for _, model := range []any{&database.Sandbox{}, &database.Command{}, &database.Snapshot{}, &database.Operation{}, &database.Volume{}} {
 		var n int64
 		if err := db.Model(model).Count(&n).Error; err != nil {
 			return err
@@ -232,12 +232,14 @@ func (h *harness) emptyDB() error {
 			return fmt.Errorf("%T retains %d test records", model, n)
 		}
 	}
-	var tags int64
-	if err := db.Table("sandbox_tags").Count(&tags).Error; err != nil {
-		return err
-	}
-	if tags != 0 {
-		return fmt.Errorf("sandbox_tags retains %d test records", tags)
+	for _, table := range []string{"sandbox_tags", "volume_attachments"} {
+		var n int64
+		if err := db.Table(table).Count(&n).Error; err != nil {
+			return err
+		}
+		if n != 0 {
+			return fmt.Errorf("%s retains %d test records", table, n)
+		}
 	}
 	entries, err := os.ReadDir(filepath.Join(h.data, "runtimes", h.runtime, "sandbox.db.snapshots"))
 	if err != nil && !os.IsNotExist(err) {
@@ -395,6 +397,6 @@ func (h *harness) cleanup(t *testing.T) {
 		t.Errorf("isolated test state still exists: %v", err)
 	}
 	if !t.Failed() {
-		t.Log("Cleanup verified: no owned sandboxes, sandbox/command/snapshot rows, snapshot artifacts or introduced cache references; temporary database and catalog removed")
+		t.Log("Cleanup verified: no owned sandboxes, sandbox/command/snapshot/volume rows, attachments, snapshot artifacts or introduced cache references; temporary database and catalog removed")
 	}
 }
