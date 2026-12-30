@@ -126,7 +126,7 @@ func (c *Client) CreateVolumeData(ctx context.Context, dst sandbox.VolumeRef, sr
 			return 0, err
 		}
 		if features[0]&4 != 0 {
-			if err := rootfs.PrepareReadOnly(ctx, stage, nil); err != nil {
+			if err := c.prepareReadOnly(ctx, stage, nil); err != nil {
 				return 0, err
 			}
 		}

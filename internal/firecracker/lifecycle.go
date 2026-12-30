@@ -16,7 +16,6 @@ import (
 	"golang.org/x/sys/unix"
 	"opensbx/internal/database"
 	"opensbx/internal/firecracker/host"
-	"opensbx/internal/firecracker/rootfs"
 	"opensbx/internal/runtimeio"
 	"opensbx/internal/sandbox"
 )
@@ -88,7 +87,7 @@ func (c *Client) Create(ctx context.Context, req runtimeio.CreateSandboxRequest)
 	m.Guest.Env = append(disk.Config.Env, req.Env...)
 	m.Guest.WorkingDir, m.Guest.User = disk.Config.WorkingDir, disk.Config.User
 	if r.ReadOnly && len(m.Guest.Mounts) != 0 {
-		if err = rootfs.PrepareReadOnly(ctx, c.disk(id), m.Guest.Mounts); err != nil {
+		if err = c.prepareReadOnly(ctx, c.disk(id), m.Guest.Mounts); err != nil {
 			return result, err
 		}
 	}

@@ -36,7 +36,7 @@ func TestGuestHandshakeRetriesOnlyBeforeAdmission(t *testing.T) {
 	defer cancel()
 	result := make(chan error, 1)
 	go func() {
-		result <- configureGuest(ctx, dir, gp.Config{User: "app", Env: []string{"X=a b"}}, false)
+		result <- configureGuest(ctx, dir, gp.Config{User: "app", Env: []string{"X=a b"}, Mounts: []sandbox.Mount{{Volume: "cache", Destination: "/cache"}}}, false)
 	}()
 	accept := func() net.Conn {
 		t.Helper()
@@ -54,9 +54,10 @@ func TestGuestHandshakeRetriesOnlyBeforeAdmission(t *testing.T) {
 	require.NoError(t, err)
 	f, err := gp.Read(g)
 	require.NoError(t, err)
-	require.Equal(t, "configure", f.Kind)
+	require.Equal(t, "configureVolumes", f.Kind)
 	require.Equal(t, "app", f.Config.User)
 	require.Equal(t, []string{"X=a b"}, f.Config.Env)
+	require.Equal(t, []sandbox.Mount{{Volume: "cache", Destination: "/cache"}}, f.Config.Mounts)
 	require.NoError(t, g.Close())
 	require.ErrorIs(t, <-result, io.EOF, "a lost reply must not replay configuration")
 

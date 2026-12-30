@@ -94,6 +94,27 @@ func (f *jailFixture) invoke(t *testing.T, action string) (fcnet.Config, error) 
 	return cfg, nil
 }
 
+func TestJailAbortsWhenAdditionalDiskCannotBeBound(t *testing.T) {
+	f := newJail(t)
+	disk, err := os.CreateTemp(f.base, "volume")
+	require.NoError(t, err)
+	require.NoError(t, disk.Truncate(1<<20))
+	require.NoError(t, disk.Chmod(0660))
+	f.req.Volumes = []host.Volume{{File: disk, CapacityMiB: 1}}
+	f.mount = func(_, target, _ string, _ uintptr, _ string) error {
+		if target == f.root+"/volume0" {
+			return unix.EPERM
+		}
+		return nil
+	}
+	_, err = f.invoke(t, "launch")
+	require.ErrorIs(t, err, unix.EPERM)
+	require.NoFileExists(t, f.root+"/config.json")
+	require.NoError(t, disk.Close())
+	_, err = f.launch(t.Context(), f.req, os.Geteuid(), false, f.disk)
+	require.ErrorIs(t, err, unix.EBADF)
+}
+
 func TestJailPinsDistinctDisksAndRetainsUIDUntilAllUnmount(t *testing.T) {
 	f := newJail(t)
 	for _, ro := range []bool{false, true} {

@@ -5,15 +5,18 @@ package rootfs
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 
+	"opensbx/internal/firecracker/probe"
 	"opensbx/internal/images"
 	"opensbx/internal/sandbox"
 )
@@ -208,6 +211,91 @@ func TestConversionCompletionAndCancellation(t *testing.T) {
 			require.ErrorIs(t, err, os.ErrClosed)
 		})
 	}
+}
+
+func TestPrepareReadOnlyWritesMountTargetsAndCleansTemporaryInput(t *testing.T) {
+	dir := t.TempDir()
+	disk := filepath.Join(dir, "root.ext4")
+	require.NoError(t, os.WriteFile(disk, []byte("private disk"), 0600))
+	mounts := []sandbox.Mount{
+		{Volume: "data", Version: "v1", Destination: "/mnt/data", ReadOnly: true},
+		{Volume: "logs", Version: "v2", Destination: "/var/log/app", ReadOnly: true},
+	}
+	h := fakeVM(t, nil)
+	h.run = func(cmd *exec.Cmd) error {
+		require.Equal(t, []string{probe.Helper, "convert"}, cmd.Args[:2])
+		raw, err := os.ReadFile(cmd.Args[2])
+		require.NoError(t, err)
+		var config struct {
+			Boot struct {
+				Args string `json:"boot_args"`
+			} `json:"boot-source"`
+			Drives []struct {
+				ID       string `json:"drive_id"`
+				Path     string `json:"path_on_host"`
+				ReadOnly bool   `json:"is_read_only"`
+			} `json:"drives"`
+		}
+		require.NoError(t, json.Unmarshal(raw, &config))
+		require.Contains(t, config.Boot.Args, "opensbx.prepare")
+		require.Len(t, config.Drives, 3)
+		require.Equal(t, "fs", config.Drives[0].ID)
+		require.Equal(t, disk, config.Drives[0].Path)
+		require.False(t, config.Drives[0].ReadOnly)
+		require.Equal(t, "tar", config.Drives[1].ID)
+		require.True(t, config.Drives[1].ReadOnly)
+		require.Equal(t, "result", config.Drives[2].ID)
+		require.False(t, config.Drives[2].ReadOnly)
+
+		targets, err := os.ReadFile(config.Drives[1].Path)
+		require.NoError(t, err)
+		info, err := os.Stat(config.Drives[1].Path)
+		require.NoError(t, err)
+		require.Equal(t, int64(16<<10), info.Size())
+		require.Equal(t, "/mnt/data\n/var/log/app\nend\n", strings.TrimRight(string(targets), "\x00"))
+		result, err := os.OpenFile(config.Drives[2].Path, os.O_WRONLY, 0)
+		require.NoError(t, err)
+		defer result.Close()
+		_, err = result.WriteAt([]byte("ok 0\n"), 0)
+		return err
+	}
+	require.NoError(t, h.prepareReadOnly(t.Context(), disk, mounts))
+	requireFiles(t, dir, "root.ext4")
+}
+
+func TestPrepareReadOnlyRejectsInvalidMountsAndPropagatesConverterFailure(t *testing.T) {
+	dir := t.TempDir()
+	disk := filepath.Join(dir, "root.ext4")
+	require.NoError(t, os.WriteFile(disk, []byte("private disk"), 0600))
+	h := fakeVM(t, nil)
+	h.run = func(*exec.Cmd) error {
+		t.Fatal("invalid mounts must be rejected before conversion")
+		return nil
+	}
+	for _, mounts := range [][]sandbox.Mount{
+		{{Volume: "data", Destination: "/mnt/data"}},
+		{{Volume: "data", Version: "v1", ReadOnly: true, Destination: "/dev"}},
+		{
+			{Volume: "data", Version: "v1", ReadOnly: true, Destination: "/mnt"},
+			{Volume: "logs", Version: "v2", ReadOnly: true, Destination: "/mnt/logs"},
+		},
+	} {
+		require.Error(t, h.prepareReadOnly(t.Context(), disk, mounts))
+	}
+
+	require.ErrorIs(t, PrepareReadOnly(t.Context(), filepath.Join(dir, "absent", "disk"), nil), os.ErrNotExist)
+	create := h.createTemp
+	h.createTemp = failTemp(".targets-*", true)
+	require.ErrorIs(t, h.prepareReadOnly(t.Context(), disk, nil), os.ErrClosed)
+	require.ErrorIs(t, h.prepareReadOnly(t.Context(), disk, []sandbox.Mount{
+		{Volume: "data", Version: "v1", Destination: "/cache", ReadOnly: true},
+	}), os.ErrClosed)
+	h.createTemp = create
+	h.run = func(*exec.Cmd) error { return io.ErrClosedPipe }
+	require.ErrorIs(t, h.prepareReadOnly(t.Context(), disk, []sandbox.Mount{
+		{Volume: "data", Version: "v1", Destination: "/mnt/data", ReadOnly: true},
+	}), io.ErrClosedPipe)
+	requireFiles(t, dir, "root.ext4")
 }
 
 func TestCopyDiskReflinkAndSparseFallback(t *testing.T) {

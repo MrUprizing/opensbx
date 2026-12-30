@@ -62,6 +62,77 @@ func TestVolumeDescriptorsAreBoundedOrderedAndCloseOnExec(t *testing.T) {
 	require.Error(t, err)
 }
 
+func TestPrepareGrantsVolumeAndSendsItAfterRootDescriptor(t *testing.T) {
+	dir := t.TempDir()
+	disk, err := os.CreateTemp(dir, "root")
+	require.NoError(t, err)
+	defer disk.Close()
+	require.NoError(t, disk.Truncate(4096))
+	require.NoError(t, disk.Chmod(0600))
+	volume, err := os.CreateTemp(dir, "volume")
+	require.NoError(t, err)
+	defer volume.Close()
+	require.NoError(t, volume.Truncate(4096))
+	require.NoError(t, volume.Chmod(0600))
+	toolDir := t.TempDir()
+	require.NoError(t, os.WriteFile(toolDir+"/setfacl", []byte("#!/bin/sh\nexit 0\n"), 0700))
+	t.Setenv("PATH", toolDir)
+
+	req := Request{
+		ID: strings.Repeat("a", 32), Token: strings.Repeat("b", 32),
+		CPUs: 1, Memory: 128,
+		Volumes: []Volume{{CapacityMiB: 1, ReadOnly: true, File: volume}},
+	}
+	var input *os.File
+	_, err = runHelper(t.Context(), "prepare", req, disk, 0, func(cmd *exec.Cmd) ([]byte, error) {
+		input = cmd.Stdin.(*os.File)
+		got, receivedDisk, err := Receive(int(input.Fd()), true)
+		require.NoError(t, err)
+		defer receivedDisk.Close()
+		require.Len(t, got.Volumes, 1)
+		defer got.Volumes[0].File.Close()
+		require.Equal(t, req.ID, got.ID)
+		originalRoot, err := disk.Stat()
+		require.NoError(t, err)
+		passedRoot, err := receivedDisk.Stat()
+		require.NoError(t, err)
+		require.True(t, os.SameFile(originalRoot, passedRoot))
+		originalVolume, err := volume.Stat()
+		require.NoError(t, err)
+		passedVolume, err := got.Volumes[0].File.Stat()
+		require.NoError(t, err)
+		require.True(t, os.SameFile(originalVolume, passedVolume))
+		require.True(t, got.Volumes[0].ReadOnly)
+		return []byte(`{}`), nil
+	})
+	require.NoError(t, err)
+	_, err = input.Stat()
+	require.ErrorIs(t, err, os.ErrClosed)
+}
+
+func TestVolumeDescriptorValidationFailsBeforeHelperInvocation(t *testing.T) {
+	disk, err := os.CreateTemp(t.TempDir(), "root")
+	require.NoError(t, err)
+	defer disk.Close()
+	req := Request{
+		ID: strings.Repeat("a", 32), Token: strings.Repeat("b", 32),
+		CPUs: 1, Memory: 128, Volumes: []Volume{{CapacityMiB: 1}},
+	}
+	_, err = runHelper(t.Context(), "prepare", req, disk, 0, func(*exec.Cmd) ([]byte, error) {
+		t.Fatal("missing volume descriptor reached helper")
+		return nil, nil
+	})
+	require.ErrorContains(t, err, "missing Firecracker volume")
+	_, err = requestSocket(req, disk)
+	require.ErrorContains(t, err, "missing Firecracker volume")
+	req.Volumes[0].File = disk
+	_, err = runHelper(t.Context(), "prepare", req, disk, 0, func(*exec.Cmd) ([]byte, error) {
+		t.Fatal("empty volume disk reached helper")
+		return nil, nil
+	})
+	require.ErrorContains(t, err, "expected private Firecracker disk")
+}
+
 func TestRequestPinsOriginalDiskAndRejectsUnexpectedFDs(t *testing.T) {
 	disk, err := os.CreateTemp(t.TempDir(), "disk")
 	require.NoError(t, err)

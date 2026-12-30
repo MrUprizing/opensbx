@@ -302,6 +302,67 @@ func TestRecoveryRevokesDiskAccessBeforeReleasingJail(t *testing.T) {
 	require.FileExists(t, disk)
 }
 
+func TestRecoveryRetainsOperationWhenReaderDiskCannotBeRevoked(t *testing.T) {
+	c, machine := testClient(t)
+	ctx := t.Context()
+	parent := volumeFixture(t, c, 1)
+	version := database.Volume{
+		ID: "vol-" + randomID(), Token: randomID(), Runtime: kind,
+		ParentID: parent.ID, Name: "snapshot",
+	}
+	require.NoError(t, c.repo.ReserveVolume(&version))
+	parentRef := parent.Ref()
+	capacity, err := c.CreateVolumeData(ctx, version.Ref(), &parentRef)
+	require.NoError(t, err)
+	version.CapacityMiB = capacity
+	require.NoError(t, c.repo.PublishVolume(version))
+
+	req := testRequest()
+	req.Mounts = []sandbox.ResolvedMount{{
+		Mount: sandbox.Mount{Volume: parent.Name, Version: version.Name, Destination: "/cache", ReadOnly: true},
+		Ref:   version.Ref(),
+	}}
+	id := createTestSandbox(t, c, req).ID
+	reader := c.readerDisk(id, version.Ref())
+	require.FileExists(t, reader)
+
+	op, err := c.repo.BeginOperation(kind, id, "stop", nil)
+	require.NoError(t, err)
+	backup := reader + ".backup"
+	require.NoError(t, os.Rename(reader, backup))
+	require.NoError(t, os.Symlink(backup, reader))
+	err = c.reconcile(ctx, *op)
+	require.Error(t, err)
+	require.True(t, runtimeio.IsDeferredRecovery(err))
+	require.Contains(t, machine.tokens, id, "the VMM must retain ownership until disk access is revoked")
+	pending, err := c.repo.Pending(kind, id)
+	require.NoError(t, err)
+	require.NotNil(t, pending)
+
+	require.NoError(t, os.Remove(reader))
+	require.NoError(t, os.Rename(backup, reader))
+	require.NoError(t, c.Recover(ctx))
+	require.NotContains(t, machine.tokens, id)
+	require.NoFileExists(t, reader)
+}
+
+func TestRecoveryRetainsOperationWhenSandboxMetadataIsUnreadable(t *testing.T) {
+	c, machine := testClient(t)
+	ctx := t.Context()
+	id := createTestSandbox(t, c, testRequest()).ID
+	op, err := c.repo.BeginOperation(kind, id, "stop", nil)
+	require.NoError(t, err)
+	metadata := filepath.Join(c.path(id), "metadata.json")
+	require.NoError(t, os.WriteFile(metadata, []byte("{"), 0600))
+
+	err = c.reconcile(ctx, *op)
+	require.ErrorContains(t, err, "unexpected end")
+	require.Contains(t, machine.tokens, id)
+	pending, err := c.repo.Pending(kind, id)
+	require.NoError(t, err)
+	require.NotNil(t, pending)
+}
+
 func TestRecoveryExpiresPersistentAndDeletesEphemeral(t *testing.T) {
 	c, _ := testClient(t)
 	ctx := t.Context()

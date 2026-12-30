@@ -40,6 +40,7 @@ type Client struct {
 	timers             map[string]*time.Timer
 	backend            machine
 	clone              cloneFunc
+	prepareReadOnly    func(context.Context, string, []sandbox.Mount) error
 }
 
 type cloneFunc func(context.Context, string, string, string, func(*os.File) error) (rootfs.Disk, error)
@@ -76,7 +77,7 @@ func openClient(ctx context.Context, repo *database.Repository, dataDir string, 
 }
 
 func newClient(repo *database.Repository, dir string, backend machine, clone cloneFunc) *Client {
-	return &Client{repo: repo.NativeView(), dir: dir, timers: make(map[string]*time.Timer), backend: backend, clone: clone}
+	return &Client{repo: repo.NativeView(), dir: dir, timers: make(map[string]*time.Timer), backend: backend, clone: clone, prepareReadOnly: rootfs.PrepareReadOnly}
 }
 
 func (c *Client) Ping(ctx context.Context) error {

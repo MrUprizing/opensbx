@@ -210,11 +210,15 @@ func (h host) export(ctx context.Context, disk string, dst io.Writer) error {
 // ext4 needs a writable device to replay its journal. The same offline VM
 // can also create missing mount points in a new read-only root disk.
 func PrepareReadOnly(ctx context.Context, disk string, mounts []sandbox.Mount) error {
+	return localHost().prepareReadOnly(ctx, disk, mounts)
+}
+
+func (h host) prepareReadOnly(ctx context.Context, disk string, mounts []sandbox.Mount) error {
 	if err := sandbox.ValidateMounts(mounts, sandbox.SecurityPolicy{ReadOnly: true}); err != nil {
 		return err
 	}
 	stage := filepath.Dir(disk)
-	input, err := os.CreateTemp(stage, ".targets-*")
+	input, err := h.createTemp(stage, ".targets-*")
 	if err != nil {
 		return err
 	}
@@ -231,7 +235,7 @@ func PrepareReadOnly(ctx context.Context, disk string, mounts []sandbox.Mount) e
 	if err := input.Truncate(16 << 10); err != nil {
 		return err
 	}
-	_, err = localHost().convert(ctx, stage, disk, input.Name(), "prepare")
+	_, err = h.convert(ctx, stage, disk, input.Name(), "prepare")
 	return err
 }
 
