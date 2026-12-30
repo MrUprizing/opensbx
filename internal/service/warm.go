@@ -4,21 +4,18 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
 	"slices"
 	"strings"
 	"sync"
 	"time"
 
-	"opensbx/internal/database"
 	"opensbx/internal/sandbox"
 	"opensbx/internal/warmtrace"
 )
 
 const (
-	maxWarm     = 8
-	historySize = 3
-	maxFills    = 2
+	maxWarm  = 8
+	maxFills = 2
 )
 
 // Each target owns its idle instances. Taking a sandbox removes it from
@@ -68,9 +65,6 @@ type warmManager struct {
 	demand     map[sandbox.WarmImage]*warmDemand
 	targets    map[string]*warmTarget
 	changed    chan struct{}
-	// SQLite writes must not hold up other targets' allocation or cleanup.
-	historyMu sync.Mutex
-	history   database.WarmHistory
 }
 
 // StartWarming runs once after recovery, minimum policy and listener setup.
@@ -95,7 +89,7 @@ func (s *Service) startWarming(ctx context.Context, auto bool, pressure func() b
 	ctx, cancel := context.WithCancel(ctx)
 	p := &warmManager{app: s, runtime: runtime, policy: policy, auto: auto, ctx: ctx, cancel: cancel,
 		targets: make(map[string]*warmTarget), changed: make(chan struct{}), fill: make(chan struct{}, maxFills),
-		demand: make(map[sandbox.WarmImage]*warmDemand), history: history}
+		demand: make(map[sandbox.WarmImage]*warmDemand)}
 	s.warm = p
 	if auto {
 		p.paused = pressure()
@@ -202,6 +196,7 @@ func (p *warmManager) take(ctx context.Context, key sandbox.WarmImage, opts sand
 	p.mu.Unlock()
 
 	done := warmtrace.Start("claim")
+	opts.HistoryImage = p.historyImage(key)
 	err := p.runtime.ClaimWarm(ctx, item.ID, key, opts, ephemeral)
 	done()
 	g.signal()
@@ -209,12 +204,23 @@ func (p *warmManager) take(ctx context.Context, key sandbox.WarmImage, opts sand
 		p.discard(item.ID)
 		return sandbox.Created{}, false, true
 	}
-	p.remember(key)
 	if opts.Name != "" {
 		item.Name = opts.Name
 	}
 	item.Tags = opts.Tags
 	return item, true, true
+}
+
+func (p *warmManager) historyImage(key sandbox.WarmImage) *sandbox.WarmImage {
+	if !p.auto || key.Policy != p.policy || p.ctx.Err() != nil {
+		return nil
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if g := p.targets[key.Ref]; g != nil && g.manual && g.key.Policy != key.Policy {
+		return nil
+	}
+	return &key
 }
 
 // Learn only after successful provisioning. An explicit target takes
@@ -252,35 +258,6 @@ func (p *warmManager) used(key sandbox.WarmImage) {
 		g.lastUsed = time.Now().UTC()
 	}
 	p.mu.Unlock()
-	p.remember(key)
-}
-
-func (p *warmManager) remember(key sandbox.WarmImage) {
-	// Only replay the daemon's default policy on a later start.
-	if !p.auto || key.Policy != p.policy {
-		return
-	}
-	p.historyMu.Lock()
-	defer p.historyMu.Unlock()
-	if p.history.Disabled || p.ctx.Err() != nil {
-		return
-	}
-	recent := []sandbox.WarmUsage{{Image: key, LastUsed: time.Now().UTC()}}
-	for _, entry := range p.history.Recent {
-		if entry.Image.Ref != key.Ref && len(recent) < historySize {
-			recent = append(recent, entry)
-		}
-	}
-	next := p.history
-	next.Recent = recent
-	done := warmtrace.Start("history")
-	err := p.app.repo.SaveWarmHistory(next)
-	done()
-	if err != nil {
-		log.Printf("could not persist prewarm history: %v", err)
-		return
-	}
-	p.history = next
 }
 
 func (s *Service) ImageMetrics(ctx context.Context) ([]sandbox.ImageMetrics, error) {
@@ -292,26 +269,11 @@ func (s *Service) WarmHistory(ctx context.Context, action string) (bool, []sandb
 	if p == nil {
 		return false, nil, sandbox.ErrUnsupported
 	}
-	p.historyMu.Lock()
-	defer p.historyMu.Unlock()
-	next := p.history
-	save := s.repo.WithContext(ctx).SaveWarmHistory
-	switch action {
-	case "ls":
-		return !next.Disabled, slices.Clone(next.Recent), nil
-	case "on", "off":
-		next.Disabled = action == "off"
-	case "clear":
-		next.Recent = nil
-		save = s.repo.WithContext(ctx).ClearWarmHistory
-	default:
-		return false, nil, sandbox.ErrInvalidInput
-	}
-	if err := save(next); err != nil {
+	history, err := s.repo.WithContext(ctx).WarmHistory(s.caps.Runtime, action)
+	if err != nil {
 		return false, nil, err
 	}
-	p.history = next
-	return !next.Disabled, slices.Clone(next.Recent), nil
+	return !history.Disabled, history.Recent, nil
 }
 
 func (s *Service) ListWarm() []sandbox.WarmStatus {

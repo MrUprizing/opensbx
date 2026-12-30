@@ -228,6 +228,14 @@ func BenchmarkSQLiteRepositoryLookup(b *testing.B) {
 // Measure just the durable handoff. Each reserve is claimed exactly once;
 // seeding and native sampling are outside the measurement.
 func BenchmarkSQLiteRepositoryClaimWarm(b *testing.B) {
+	benchmarkClaim(b, nil)
+}
+
+func BenchmarkSQLiteAutomaticClaim(b *testing.B) {
+	benchmarkClaim(b, &sandbox.WarmImage{Ref: "app", Root: "root", Manifest: "manifest"})
+}
+
+func benchmarkClaim(b *testing.B, image *sandbox.WarmImage) {
 	r := openBenchmarkRepository(b, filepath.Join(b.TempDir(), "claim.db"))
 	now := time.Now().UTC()
 	idle := now.Add(time.Hour)
@@ -241,7 +249,7 @@ func BenchmarkSQLiteRepositoryClaimWarm(b *testing.B) {
 		if err := r.CreateOwnership(rows[i]); err != nil {
 			b.Fatal(err)
 		}
-		rows[i].Publication = &sandbox.Publication{Started: now, Resources: sandbox.ResourceLimits{CPUs: 1, MemoryMB: 1024}, TTL: ttl}
+		rows[i].Publication = &sandbox.Publication{Started: now, Resources: sandbox.ResourceLimits{CPUs: 1, MemoryMB: 1024}, TTL: ttl, HistoryImage: image}
 	}
 	b.ReportAllocs()
 	b.ResetTimer()

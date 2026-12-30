@@ -9,7 +9,8 @@ import (
 type CommandID string
 type ImageID string
 type CreateOptions struct {
-	ProvisioningStarted time.Time // Set by the service, including on warm claims.
+	HistoryImage        *WarmImage `json:"-"` // Set only by the service for eligible allocations.
+	ProvisioningStarted time.Time  // Set by the service, including on warm claims.
 	SnapshotPolicy      SnapshotPolicy
 	Mounts              []Mount
 	Name                string
@@ -176,6 +177,7 @@ type Provenance struct {
 
 // Publication describes the user's allocation, independent of any idle reserve.
 type Publication struct {
+	HistoryImage  *WarmImage
 	Baseline      Counters
 	WarmAttempted bool
 	Started       time.Time

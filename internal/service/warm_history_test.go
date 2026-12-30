@@ -66,9 +66,9 @@ func TestVMWarmReplaySkipsStaleImagesInRecencyOrder(t *testing.T) {
 	for _, runtime := range []string{"container", "firecracker"} {
 		t.Run(runtime, func(t *testing.T) {
 			ctx := t.Context()
-			s, _ := warmFixture(t, false, false)
+			s, engine := warmFixture(t, false, false)
 			s.warm.stop()
-			s.caps.Runtime = runtime
+			s.caps.Runtime, engine.kind = runtime, runtime
 			stop, err := s.startWarming(ctx, true, func() bool { return true })
 			require.NoError(t, err)
 			t.Cleanup(stop)
@@ -144,13 +144,8 @@ func TestWarmHistoryChangesAreDurableAndIsolatedFromCallers(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, metrics)
 
-	// Automatic updates are best effort. A failed write must not advance
-	// the in-memory history ahead of what a restart would observe.
-	repo := s.repo
-	s.repo = repo.WithContext(canceled)
-	s.warm.remember(original.Image)
-	s.repo = repo
-	require.Empty(t, history("ls", true))
+	_, _, err = s.WarmHistory(canceled, "ls")
+	require.ErrorIs(t, err, context.Canceled)
 	s.warm.stop()
 	s.warm.used(original.Image)
 	require.Empty(t, history("ls", true))

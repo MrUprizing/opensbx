@@ -20,6 +20,7 @@ import (
 // engine. Block a fill to force a simultaneous miss or target removal.
 type warmEngine struct {
 	*runtimeEngineFake
+	kind           string
 	gate           chan error
 	entered        chan struct{}
 	requestGate    chan struct{}
@@ -56,11 +57,11 @@ func (e *warmEngine) Create(ctx context.Context, req runtimeio.CreateSandboxRequ
 	id := req.PublicID
 	native := "native-" + id
 	expires := time.Now().Add(req.TTL())
-	op := database.Operation{ID: "fake:" + native, PublicID: id, NativeID: native, Token: native, Kind: "create", RuntimeKind: "fake", PublicName: cmp.Or(req.Name, id), Deadline: &expires}
+	op := database.Operation{ID: "fake:" + native, PublicID: id, NativeID: native, Token: native, Kind: "create", RuntimeKind: e.kind, PublicName: cmp.Or(req.Name, id), Deadline: &expires}
 	if err := e.repo.BeginCreate(op, req.Mounts...); err != nil {
 		return runtimeio.CreateSandboxResponse{}, err
 	}
-	err := e.repo.CommitCreation(op, database.Sandbox{ID: id, NativeID: native, RuntimeKind: "fake", Name: op.PublicName, Tags: req.Tags,
+	err := e.repo.CommitCreation(op, database.Sandbox{ID: id, NativeID: native, RuntimeKind: e.kind, Name: op.PublicName, Tags: req.Tags,
 		AttemptToken: native, Security: &req.Security, ImageRoot: req.ImageRoot, ImageRef: req.ImageRef, Ephemeral: req.Ephemeral, Warm: req.Warm, ExpiresAt: &expires})
 	e.record("create", native)
 	return runtimeio.CreateSandboxResponse{ID: native, Name: op.PublicName}, err
@@ -69,7 +70,7 @@ func (e *warmEngine) Create(ctx context.Context, req runtimeio.CreateSandboxRequ
 func (e *warmEngine) HandleWarm(ctx context.Context, id string, action runtimeio.WarmAction) error {
 	repo := e.repo.WithContext(ctx)
 	now := time.Now()
-	row, err := action.Owner(repo, "fake", id, now)
+	row, err := action.Owner(repo, e.kind, id, now)
 	if err != nil {
 		return err
 	}
@@ -93,7 +94,7 @@ const warmRef = "example.test/team/app:stable"
 func warmFixture(t testing.TB, auto, block bool) (*Service, *warmEngine) {
 	t.Helper()
 	s, f, c, repo, _, _, _ := openPreparedService(t, sandbox.Capabilities{Runtime: "fake", Security: sandbox.SecurityCapabilities{NetworkNone: true}})
-	engine := &warmEngine{runtimeEngineFake: f}
+	engine := &warmEngine{runtimeEngineFake: f, kind: s.caps.Runtime}
 	if block {
 		engine.gate = make(chan error)
 		engine.entered = make(chan struct{}, 1)
@@ -525,9 +526,9 @@ func TestVMWarmKeepsLastSizeAndOneAutomaticImage(t *testing.T) {
 }
 
 func testVMWarm(t *testing.T, runtime string) {
-	s, _ := warmFixture(t, false, false)
+	s, engine := warmFixture(t, false, false)
 	s.warm.stop()
-	s.caps.Runtime = runtime
+	s.caps.Runtime, engine.kind = runtime, runtime
 	ctx := t.Context()
 	start := func() {
 		stop, err := s.startWarming(ctx, true, func() bool { return false })

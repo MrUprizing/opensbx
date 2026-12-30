@@ -2,9 +2,11 @@ package database
 
 import (
 	"database/sql"
+	"log"
 	"time"
 
 	"opensbx/internal/sandbox"
+	"opensbx/internal/warmtrace"
 
 	"gorm.io/gorm"
 )
@@ -46,14 +48,68 @@ func (r *Repository) SaveWarmHistory(h WarmHistory) error {
 	return r.db.Save(&h).Error
 }
 
-func (r *Repository) ClearWarmHistory(h WarmHistory) error {
-	h.Recent = nil
-	return r.db.Transaction(func(tx *gorm.DB) error {
-		if err := tx.Save(&h).Error; err != nil {
+// Serialize preference changes with publication. Never save an MRU snapshot
+// read before another transaction's clear, disable or successful creation.
+func (r *Repository) WarmHistory(runtime, action string) (WarmHistory, error) {
+	if action == "ls" {
+		return r.LoadWarmHistory(runtime)
+	}
+	var h WarmHistory
+	err := r.db.Transaction(func(tx *gorm.DB) error {
+		repo := &Repository{db: tx}
+		var err error
+		h, err = repo.LoadWarmHistory(runtime)
+		if err != nil {
 			return err
 		}
-		return tx.Exec("DELETE FROM image_metrics WHERE runtime_kind = ?", h.Runtime).Error
+		switch action {
+		case "on", "off":
+			h.Disabled = action == "off"
+		case "clear":
+			h.Recent = nil
+			if err := tx.Exec("DELETE FROM image_metrics WHERE runtime_kind = ?", runtime).Error; err != nil {
+				return err
+			}
+		default:
+			return sandbox.ErrInvalidInput
+		}
+		return repo.SaveWarmHistory(h)
 	})
+	return h, err
+}
+
+// History is optional. A failed statement (even a trigger using FAIL after
+// modifying a row) must not poison the ownership, event or metrics writes.
+func rememberImage(tx *gorm.DB, runtime string, image sandbox.WarmImage, now time.Time) error {
+	defer warmtrace.Start("history")()
+	repo := &Repository{db: tx}
+	h, err := repo.LoadWarmHistory(runtime)
+	if err != nil {
+		log.Printf("could not read prewarm history: %v", err)
+		return nil
+	}
+	if h.Disabled {
+		return nil
+	}
+	recent := make([]sandbox.WarmUsage, 1, 3)
+	recent[0] = sandbox.WarmUsage{Image: image, LastUsed: now.UTC()}
+	for _, entry := range h.Recent {
+		if entry.Image.Ref != image.Ref && len(recent) < 3 {
+			recent = append(recent, entry)
+		}
+	}
+	h.Recent = recent
+	if err := tx.Exec("SAVEPOINT history").Error; err != nil {
+		log.Printf("could not begin prewarm history update: %v", err)
+		return nil
+	}
+	if err := repo.SaveWarmHistory(h); err != nil {
+		log.Printf("could not persist prewarm history: %v", err)
+		if err := tx.Exec("ROLLBACK TO history").Error; err != nil {
+			return err
+		}
+	}
+	return tx.Exec("RELEASE history").Error
 }
 
 // ClaimWarm runs under the native lifecycle lock. Only this transition may

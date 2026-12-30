@@ -254,6 +254,9 @@ func (s *Service) launch(ctx context.Context, opts sandbox.CreateOptions, req pr
 	if req.workspace != nil {
 		err = s.prepareAndAdopt(ctx, created, id, identity, *req.workspace)
 	} else {
+		if eligible && result.ID == id {
+			identity.Publication.HistoryImage = s.warm.historyImage(key)
+		}
 		err = created.Adopt(ctx, identity)
 		if result.ID != id {
 			err = errors.Join(err, errors.New("created sandbox public identity mismatch"))

@@ -273,7 +273,10 @@ fills and releases idle automatic guests while retaining the targets. Thirty
 seconds of normal readings allow fills to restart. Manual targets take priority.
 
 The [history preference and recent image list](usage.md#prewarming) are stored
-together per runtime. Restart recovery deletes interrupted ephemeral owners
+together per runtime. Eligible creations and claims update recent images in a
+savepoint inside the publication transaction. A failed history statement can
+be rolled back independently. Preference changes and clears read the latest
+committed list in their own transaction. Restart recovery deletes interrupted ephemeral owners
 and a new `--prewarm` session builds fresh instances from eligible entries.
 History never restores manual target counts or extends a sandbox's lifetime.
 

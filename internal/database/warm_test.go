@@ -87,6 +87,62 @@ func TestWarmClaimRechecksUnboundIntentAtPublication(t *testing.T) {
 	require.ErrorIs(t, err, sandbox.ErrNotFound)
 }
 
+func TestWarmHistoryFailureIsolatedFromPublication(t *testing.T) {
+	r := executionRepo(t, ":memory:")
+	now := time.Now().UTC()
+	idle := now.Add(time.Hour)
+	image := sandbox.WarmImage{Ref: "app", Root: "root"}
+	row := Sandbox{ID: "reserve", NativeID: "native", RuntimeKind: "docker", AttemptToken: "token",
+		Isolation: "default", Security: testsupport.CompatiblePolicy(), ImageRoot: image.Root, ImageRef: image.Ref,
+		Warm: true, Ephemeral: true, ExpiresAt: &idle}
+	require.NoError(t, r.CreateOwnership(row))
+	row.Publication = &sandbox.Publication{Started: now, HistoryImage: &image}
+	require.NoError(t, r.db.Exec(`CREATE TRIGGER fail_history AFTER INSERT ON warm_histories
+		BEGIN SELECT RAISE(FAIL,'history unavailable'); END`).Error)
+	require.NoError(t, r.ClaimWarm(row, false, now, idle))
+	h, err := r.LoadWarmHistory("docker")
+	require.NoError(t, err)
+	require.Empty(t, h.Recent)
+	metrics, err := r.ImageMetrics("docker")
+	require.NoError(t, err)
+	require.Len(t, metrics, 1)
+	require.EqualValues(t, 1, metrics[0].WarmHits)
+	m, err := r.Metadata(row.ID)
+	require.NoError(t, err)
+	require.True(t, m.Prewarmed)
+	_, err = r.WarmHistory("docker", "clear")
+	require.ErrorContains(t, err, "history unavailable")
+	after, err := r.ImageMetrics("docker")
+	require.NoError(t, err)
+	require.Equal(t, metrics, after)
+}
+
+func TestConcurrentHistoryChangesAndClaimAgreeWithMetrics(t *testing.T) {
+	for _, action := range []string{"off", "clear"} {
+		t.Run(action, func(t *testing.T) {
+			r := executionRepo(t, ":memory:")
+			now := time.Now().UTC()
+			idle := now.Add(time.Hour)
+			row := Sandbox{ID: "reserve", NativeID: "native", RuntimeKind: "docker", AttemptToken: "token",
+				Isolation: "default", Security: testsupport.CompatiblePolicy(), ImageRoot: "root", ImageRef: "app",
+				Warm: true, Ephemeral: true, ExpiresAt: &idle}
+			require.NoError(t, r.CreateOwnership(row))
+			row.Publication = &sandbox.Publication{Started: now, HistoryImage: &sandbox.WarmImage{Ref: "app", Root: "root"}}
+			done := make(chan error, 1)
+			go func() { done <- r.ClaimWarm(row, false, now, idle) }()
+			_, err := r.WarmHistory("docker", action)
+			require.NoError(t, err)
+			require.NoError(t, <-done)
+			h, err := r.LoadWarmHistory("docker")
+			require.NoError(t, err)
+			require.Equal(t, action == "off", h.Disabled)
+			metrics, err := r.ImageMetrics("docker")
+			require.NoError(t, err)
+			require.Len(t, h.Recent, len(metrics))
+		})
+	}
+}
+
 func TestWarmClaimIsExclusiveAndResetsDeadline(t *testing.T) {
 	repo := executionRepo(t, ":memory:")
 	now := time.Now()

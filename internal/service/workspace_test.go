@@ -71,7 +71,7 @@ func (e *workspaceEngine) DiscardCreated(ctx context.Context, id string) error {
 func workspaceFixture(t *testing.T) (*Service, *workspaceEngine, *database.Repository) {
 	s, f, c, repo, _, _, _ := openPreparedService(t, sandbox.Capabilities{Runtime: "fake", Workspace: true,
 		Security: sandbox.SecurityCapabilities{ReadOnly: true, BoundedTmp: true}})
-	e := &workspaceEngine{warmEngine: &warmEngine{runtimeEngineFake: f}, entered: make(chan sandbox.ProcessRequest, 1), release: make(chan int, 1)}
+	e := &workspaceEngine{warmEngine: &warmEngine{runtimeEngineFake: f, kind: "fake"}, entered: make(chan sandbox.ProcessRequest, 1), release: make(chan int, 1)}
 	a := runtimeio.New(e, c, repo)
 	s.Runtime, s.cache = a, a
 	return s, e, repo

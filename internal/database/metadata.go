@@ -55,7 +55,13 @@ func publishMetadata(tx *gorm.DB, row Sandbox, warm bool, now time.Time) error {
 			return err
 		}
 	}
-	return appendEvent(tx, row.ID, "created", reason, now, &duration, "")
+	if err := appendEvent(tx, row.ID, "created", reason, now, &duration, ""); err != nil {
+		return err
+	}
+	if source == "image" && p.HistoryImage != nil {
+		return rememberImage(tx, row.RuntimeKind, *p.HistoryImage, now)
+	}
+	return nil
 }
 
 func (r *Repository) Metadata(id string) (sandbox.Metadata, error) {

@@ -12,6 +12,7 @@ import (
 // WarmAction is private to the native boundary. Check, claim and discard all
 // re-read ownership under the same lock as expiration and verified deletion.
 type WarmAction struct {
+	HistoryImage              *sandbox.WarmImage
 	baseline                  sandbox.Counters
 	ProvisioningStarted       time.Time
 	SnapshotPolicy            sandbox.SnapshotPolicy
@@ -32,7 +33,7 @@ func (action WarmAction) Finish(repo *database.Repository, row *database.Sandbox
 	}
 	now := clock()
 	deadline := now.Add(action.TTL)
-	row.Publication = &sandbox.Publication{Started: action.ProvisioningStarted, Resources: action.Resources, TTL: action.TTL, Baseline: action.baseline}
+	row.Publication = &sandbox.Publication{Started: action.ProvisioningStarted, Resources: action.Resources, TTL: action.TTL, Baseline: action.baseline, HistoryImage: action.HistoryImage}
 	done := warmtrace.Start("publish")
 	err := repo.ClaimWarm(*row, action.Ephemeral, now, deadline)
 	done()
@@ -68,7 +69,7 @@ func (a *Adapter) ClaimWarm(ctx context.Context, id sandbox.SandboxID, image san
 	if ttl == 0 {
 		ttl = DefaultTTL
 	}
-	return a.warm(ctx, WarmAction{ID: id, Image: image, Resources: opts.Resources.WithDefaults(), Claim: true, Ephemeral: ephemeral, TTL: ttl, Name: opts.Name, Tags: opts.Tags, SnapshotPolicy: opts.SnapshotPolicy, ProvisioningStarted: opts.ProvisioningStarted})
+	return a.warm(ctx, WarmAction{ID: id, Image: image, Resources: opts.Resources.WithDefaults(), Claim: true, Ephemeral: ephemeral, TTL: ttl, Name: opts.Name, Tags: opts.Tags, SnapshotPolicy: opts.SnapshotPolicy, ProvisioningStarted: opts.ProvisioningStarted, HistoryImage: opts.HistoryImage})
 }
 
 func (a *Adapter) DiscardWarm(ctx context.Context, id sandbox.SandboxID) error {
