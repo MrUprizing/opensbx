@@ -106,7 +106,23 @@ func newWarmCommand(streams streams) *cobra.Command {
 			return warmHistory(cmd, c, action, out)
 		}))
 	}
-	warm.AddCommand(list, rm, history)
+	metrics := command("metrics", "Show creation times and reserve hits and misses by image digest", cobra.NoArgs, func(cmd *cobra.Command, c *client.Client, _ []string) error {
+		var items []models.ImageMetrics
+		if err := c.Request(cmd.Context(), "GET", client.Path("warm", "metrics"), nil, &items); err != nil {
+			return err
+		}
+		if asJSON(cmd) {
+			return output(out, items, true)
+		}
+		rows := make([][]string, 0, len(items))
+		for _, item := range items {
+			rows = append(rows, []string{item.Runtime, item.Image, strconv.FormatInt(item.Creations, 10),
+				fmt.Sprintf("%.1fms", item.AverageMS), strconv.FormatInt(item.WarmHits, 10),
+				strconv.FormatInt(item.WarmMisses, 10), relative(time.Now(), item.LastUsed)})
+		}
+		return terminaltext.Table(out, []string{"RUNTIME", "IMAGE", "CREATIONS", "AVERAGE", "HITS", "MISSES", "LAST USED"}, rows)
+	})
+	warm.AddCommand(list, rm, history, metrics)
 	return warm
 }
 

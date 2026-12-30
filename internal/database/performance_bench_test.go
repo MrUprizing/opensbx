@@ -225,6 +225,26 @@ func BenchmarkSQLiteRepositoryLookup(b *testing.B) {
 	})
 }
 
+func BenchmarkSQLiteInspection(b *testing.B) {
+	repo := newPerformanceRepository(b, "file", 1000)
+	const id = "public-000000"
+	now := time.Now()
+	row := Sandbox{ID: id, Publication: &sandbox.Publication{Started: now}}
+	if err := publishMetadata(repo.db, row, false, now); err != nil {
+		b.Fatal(err)
+	}
+	if err := repo.db.Exec("UPDATE commands SET exit_code = (started_at % 10 = 0)").Error; err != nil {
+		b.Fatal(err)
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		m, err := repo.Metadata(id)
+		if err != nil || m.Activity.Commands != 1000 || m.Activity.FailedCommands != 100 {
+			b.Fatalf("activity = %+v, err = %v", m.Activity, err)
+		}
+	}
+}
+
 func BenchmarkSQLiteRepositoryCommandHistory(b *testing.B) {
 	benchmarkSQLiteRepository(b, func(repo *Repository) error {
 		sandboxID := "public-000000"

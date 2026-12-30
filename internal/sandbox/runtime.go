@@ -170,10 +170,11 @@ type Provenance struct {
 
 // Publication describes the user's allocation, independent of any idle reserve.
 type Publication struct {
-	Started   time.Time
-	Resources ResourceLimits
-	TTL       time.Duration
-	Workspace WorkspaceMetadata
+	WarmAttempted bool
+	Started       time.Time
+	Resources     ResourceLimits
+	TTL           time.Duration
+	Workspace     WorkspaceMetadata
 }
 
 type WorkspaceMetadata struct {
@@ -183,12 +184,20 @@ type WorkspaceMetadata struct {
 
 // Metadata records confirmed management transitions, not live native state.
 type Metadata struct {
+	Activity                                  Activity
 	CreatedAt, LastStartedAt, LastStoppedAt   *time.Time
 	StopReason, SourceType                    string
 	InitialTTLSeconds, ProvisioningDurationMS int64
 	Prewarmed                                 bool
 	InitialResources                          ResourceLimits
 	Workspace                                 WorkspaceMetadata
+}
+
+type Activity struct {
+	Commands, FailedCommands int64
+	PeakMemoryBytes          *int64
+	ActiveTimeMS             int64
+	ActiveSinceMS            *int64
 }
 
 // Provisioned is a bounded creation transaction. Its native reference remains

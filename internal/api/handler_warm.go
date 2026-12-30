@@ -69,6 +69,28 @@ func (h *Handler) listWarm(c *gin.Context) {
 	c.JSON(http.StatusOK, result)
 }
 
+// @Summary List provisioning times and prewarm hits and misses by image digest
+// @Tags prewarming
+// @Produce json
+// @Success 200 {array} models.ImageMetrics
+// @Failure 500 {object} ErrorResponse
+// @Security ApiKeyAuth
+// @Router /warm/metrics [get]
+func (h *Handler) imageMetrics(c *gin.Context) {
+	items, err := h.app.app.(sandbox.WarmService).ImageMetrics(c.Request.Context())
+	if err != nil {
+		internalError(c, err)
+		return
+	}
+	result := make([]models.ImageMetrics, 0, len(items))
+	for _, item := range items {
+		result = append(result, models.ImageMetrics{Runtime: item.Runtime, Image: item.ImageRoot,
+			Creations: item.Creations, AverageMS: item.AverageMS, WarmHits: item.WarmHits,
+			WarmMisses: item.WarmMisses, LastUsed: item.LastUsed})
+	}
+	c.JSON(http.StatusOK, result)
+}
+
 // @Summary Remove a reserve or all reserves
 // @Tags prewarming
 // @Accept json

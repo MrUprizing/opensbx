@@ -362,6 +362,23 @@ definitions:
           type: string
         type: array
     type: object
+  models.ImageMetrics:
+    properties:
+      average_provisioning_ms:
+        type: number
+      creations:
+        type: integer
+      image:
+        type: string
+      last_used:
+        type: string
+      runtime:
+        type: string
+      warm_hits:
+        type: integer
+      warm_misses:
+        type: integer
+    type: object
   models.ImagePullRequest:
     properties:
       image:
@@ -581,8 +598,21 @@ definitions:
       sandbox:
         $ref: '#/definitions/models.SandboxOptions'
     type: object
+  models.SandboxActivity:
+    properties:
+      active_time_ms:
+        type: integer
+      commands:
+        type: integer
+      failed_commands:
+        type: integer
+      peak_memory_bytes:
+        type: integer
+    type: object
   models.SandboxDetail:
     properties:
+      activity:
+        $ref: '#/definitions/models.SandboxActivity'
       cloned_from:
         type: string
       created_at:
@@ -2920,6 +2950,26 @@ paths:
       security:
       - ApiKeyAuth: []
       summary: Change prewarm history preference or clear remembered images
+      tags:
+      - prewarming
+  /warm/metrics:
+    get:
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            items:
+              $ref: '#/definitions/models.ImageMetrics'
+            type: array
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/internal_api.ErrorResponse'
+      security:
+      - ApiKeyAuth: []
+      summary: List provisioning times and prewarm hits and misses by image digest
       tags:
       - prewarming
 securityDefinitions:

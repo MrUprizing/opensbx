@@ -121,6 +121,11 @@ func TestWarmHistoryChangesAreDurableAndIsolatedFromCallers(t *testing.T) {
 	_, err = s.Create(ctx, createOptions(warmRef))
 	require.NoError(t, err)
 	require.Equal(t, []sandbox.WarmUsage{original}, history("ls", false))
+	metrics, err := s.ImageMetrics(ctx)
+	require.NoError(t, err)
+	require.Len(t, metrics, 1)
+	require.EqualValues(t, 1, metrics[0].Creations)
+	require.EqualValues(t, 1, metrics[0].WarmMisses)
 	_, _, err = s.WarmHistory(ctx, "invalid")
 	require.ErrorIs(t, err, sandbox.ErrInvalidInput)
 	canceled, cancel := context.WithCancel(ctx)
@@ -129,6 +134,9 @@ func TestWarmHistoryChangesAreDurableAndIsolatedFromCallers(t *testing.T) {
 	require.ErrorIs(t, err, context.Canceled)
 	require.Equal(t, []sandbox.WarmUsage{original}, history("on", true))
 	require.Empty(t, history("clear", true))
+	metrics, err = s.ImageMetrics(ctx)
+	require.NoError(t, err)
+	require.Empty(t, metrics)
 
 	// Automatic updates are best effort. A failed write must not advance
 	// the in-memory history ahead of what a restart would observe.

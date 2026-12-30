@@ -17,6 +17,13 @@ type WarmUsage struct {
 	LastUsed time.Time
 }
 
+type ImageMetrics struct {
+	Runtime, ImageRoot              string
+	Creations, WarmHits, WarmMisses int64
+	AverageMS                       float64
+	LastUsed                        time.Time
+}
+
 type WarmStatus struct {
 	Image         string
 	Network       string
@@ -27,6 +34,7 @@ type WarmStatus struct {
 }
 
 type WarmService interface {
+	ImageMetrics(context.Context) ([]ImageMetrics, error)
 	WarmWithSecurity(context.Context, string, int, SecurityOptions) (WarmStatus, error)
 	ListWarm() []WarmStatus
 	RemoveWarm(context.Context, string) error

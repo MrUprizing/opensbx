@@ -8,6 +8,7 @@ import (
 	"fmt"
 	v1 "github.com/google/go-containerregistry/pkg/v1"
 	"golang.org/x/sync/singleflight"
+	"log"
 	"math"
 	"net"
 	"opensbx/internal/database"
@@ -198,13 +199,15 @@ func (s *Service) launch(ctx context.Context, opts sandbox.CreateOptions, req pr
 		}
 	}
 	var key sandbox.WarmImage
+	var attempted, hit bool
 	if eligible {
 		key = s.warm.key(opts.Image, image, opts.Resources, policy)
 		if s.warm.auto {
 			s.warm.beginDemand(key)
-			defer func() { s.warm.endDemand(key, err == nil) }()
+			defer func() { s.warm.endDemand(key, err == nil, hit, time.Since(opts.ProvisioningStarted)) }()
 		}
-		if result, ok := s.warm.take(ctx, key, opts, req.ephemeral); ok {
+		result, hit, attempted = s.warm.take(ctx, key, opts, req.ephemeral)
+		if hit {
 			return result, nil
 		}
 		if err := ctx.Err(); err != nil {
@@ -220,7 +223,7 @@ func (s *Service) launch(ctx context.Context, opts sandbox.CreateOptions, req pr
 	}
 	identity := sandbox.Provenance{Root: image.RootDigest, Manifest: image.ManifestDigest, BaseManifest: req.base, CacheVersion: s.caps.Runtime + ":" + s.caps.Version,
 		SnapshotPolicy: opts.SnapshotPolicy, ParentSnapshotID: req.parent, ClonedFrom: req.clonedFrom}
-	identity.Publication = sandbox.Publication{Started: opts.ProvisioningStarted, Resources: opts.Resources.WithDefaults(), TTL: opts.Timeout}
+	identity.Publication = sandbox.Publication{Started: opts.ProvisioningStarted, Resources: opts.Resources.WithDefaults(), TTL: opts.Timeout, WarmAttempted: attempted}
 	if opts.Timeout == 0 {
 		identity.Publication.TTL = runtimeio.DefaultTTL
 	}
@@ -442,6 +445,9 @@ func (s *Service) Inspect(ctx context.Context, id sandbox.SandboxID) (sandbox.De
 		return sandbox.Detail{}, err
 	}
 	m := item.Metadata
+	if since := m.Activity.ActiveSinceMS; since != nil && (item.Running || item.State == "paused") {
+		item.Metadata.Activity.ActiveTimeMS += max(0, time.Now().UnixMilli()-*since)
+	}
 	if row.RuntimeKind == "container" && item.Status == "stopped" && m.LastStoppedAt != nil &&
 		m.LastStartedAt != nil && !m.LastStoppedAt.Before(*m.LastStartedAt) {
 		item.FinishedAt = m.LastStoppedAt.Format(time.RFC3339Nano)
@@ -459,6 +465,16 @@ func (s *Service) Inspect(ctx context.Context, id sandbox.SandboxID) (sandbox.De
 	}
 	return item, nil
 }
+func (s *Service) Stats(ctx context.Context, id sandbox.SandboxID) (sandbox.Stats, error) {
+	stats, err := s.Runtime.Stats(ctx, id)
+	if err == nil && stats.Memory.Usage <= math.MaxInt64 {
+		if recordErr := s.repo.WithContext(ctx).ObserveMemory(string(id), int64(stats.Memory.Usage)); recordErr != nil && ctx.Err() == nil {
+			log.Printf("record memory peak: %v", recordErr)
+		}
+	}
+	return stats, err
+}
+
 func (s *Service) Pause(ctx context.Context, id sandbox.SandboxID) error {
 	if !s.caps.Pause {
 		return fmt.Errorf("%w: pause", sandbox.ErrUnsupported)

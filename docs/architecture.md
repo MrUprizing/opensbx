@@ -300,12 +300,24 @@ on the next one. Mutations and routing always use live ownership checks.
 
 ## Startup recovery and expiration
 
-Execution schema version 3 stores publication and transition metadata in
+Execution schema version 4 stores publication and transition metadata in
 `sandbox_metadata`, keyed by public ID. This keeps inspection data out of
 ownership lookups. Publication, warm assignment and confirmed lifecycle
 changes update metadata in the same transaction as ownership. Deleting
 ownership removes the metadata. Use a fresh data directory for this version;
 finish cleanup with the previous binary before switching.
+
+Inspection reads command totals from the command history index and nonzero
+exits from a partial index. A successful stats request updates the observed
+memory peak only when it increases. Managed runtime accumulates at confirmed
+transitions; inspection adds the current live interval without writing.
+
+`image_metrics` aggregates successful image allocations by runtime and OCI
+root digest in the publication transaction. One upsert maintains the count,
+duration sum and hit/miss counters. An ordered index bounds retention to
+64 digests per runtime. The warm history preference gates writes and clearing
+history removes both records and counters in one transaction.
+
 `sandbox_events` uses a clustered (sandbox ID, sequence) primary key. Each
 insert evicts at most one older entry by exact key. Events and lifecycle
 changes commit together; pending intents are separate. Only failed recovery

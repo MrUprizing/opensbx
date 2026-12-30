@@ -329,18 +329,17 @@ func (r *Repository) completeOperation(op Operation, ports JSONMap, deadline *ti
 		}
 		now := time.Now().UTC()
 		var event string
-		if !missing && op.Kind == "stop" && op.StopObserved {
-			event = "stopped"
-			if err := tx.Exec("UPDATE sandbox_metadata SET last_stopped_at = ?, stop_reason = ? WHERE sandbox_id = ?", now, op.StopReason, op.PublicID).Error; err != nil {
-				return err
-			}
-		} else if (op.Kind == "start" || op.Kind == "restart") && deadline != nil {
-			event = op.Kind + "ed"
-			if err := tx.Exec("UPDATE sandbox_metadata SET last_started_at = ? WHERE sandbox_id = ?", now, op.PublicID).Error; err != nil {
-				return err
-			}
+		stopped := !missing && op.Kind == "stop" && op.StopObserved
+		started := (op.Kind == "start" || op.Kind == "restart") && deadline != nil
+		if err := recordTransition(tx, op, now, started, stopped); err != nil {
+			return err
 		}
-		if !missing && op.Kind == "stop" && op.StopObserved && op.SnapshotTrigger != "" {
+		if stopped {
+			event = "stopped"
+		} else if started {
+			event = op.Kind + "ed"
+		}
+		if stopped && op.SnapshotTrigger != "" {
 			fields["snapshot_status"] = "pending"
 			fields["snapshot_trigger"] = op.SnapshotTrigger
 			fields["snapshot_attempts"] = 0

@@ -38,6 +38,7 @@ func (h *Handler) RegisterRoutes(v1 *gin.RouterGroup) {
 		v1.GET("/warm", h.listWarm)
 		v1.DELETE("/warm", h.removeWarm)
 		v1.GET("/warm/history", h.warmHistory)
+		v1.GET("/warm/metrics", h.imageMetrics)
 		v1.POST("/warm/history/:action", h.updateWarmHistory)
 	}
 	v1.GET("/snapshots", h.listSnapshots)

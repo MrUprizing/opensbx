@@ -122,7 +122,15 @@ type WorkspaceMetadata struct {
 }
 
 // SandboxDetail is the full inspect response with only relevant fields.
+type SandboxActivity struct {
+	ActiveTimeMS    int64  `json:"active_time_ms"`
+	PeakMemoryBytes *int64 `json:"peak_memory_bytes,omitempty"`
+	Commands        int64  `json:"commands"`
+	FailedCommands  int64  `json:"failed_commands"`
+}
+
 type SandboxDetail struct {
+	Activity               *SandboxActivity   `json:"activity,omitempty"`
 	CreatedAt              *time.Time         `json:"created_at,omitempty"`
 	LastStartedAt          *time.Time         `json:"last_started_at,omitempty"`
 	LastStoppedAt          *time.Time         `json:"last_stopped_at,omitempty"`

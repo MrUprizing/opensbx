@@ -63,6 +63,7 @@ From the repository root:
 ```sh
 go test ./internal/api -run '^$' -bench '^BenchmarkAuthenticatedAPI' -benchmem -count=1
 go test ./internal/database -run '^$' -bench '^BenchmarkSQLiteRepository' -benchmem -count=1
+go test ./internal/database -run '^$' -bench '^BenchmarkSQLiteInspection$' -benchmem -count=1
 ```
 
 Go prints `ns/op`, `B/op` and `allocs/op`. These benchmarks do not generate the
@@ -80,6 +81,8 @@ live JSON report; avoid race instrumentation when collecting timing data.
   timing. Native views use native IDs. These are repeated reads, not writes,
   durability, contention or cold-disk measurements. File mode benefits from
   SQLite/OS caches; memory mode excludes persistent-storage costs.
+  `BenchmarkSQLiteInspection` times the metadata and activity query for one
+  sandbox with 1,000 commands, including 100 failures, in file mode.
 
 ### Workspace preparation
 

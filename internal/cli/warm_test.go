@@ -30,6 +30,7 @@ func TestWarmOperations(t *testing.T) {
 	const status = `{"image":"node:22","mode":"manual","ready":1,"target":1}`
 	const list = `[` + status + `,{"image":"go","mode":"auto","paused":true,"ready":0,"target":2,"last_used":"2025-01-01T00:00:00Z"}]`
 	const history = `{"enabled":true,"images":[{"image":"go","last_used":"2025-01-01T00:00:00Z"}]}`
+	const metrics = `[{"runtime":"docker","image":"sha256:abc","creations":3,"average_provisioning_ms":12.5,"warm_hits":1,"warm_misses":2,"last_used":"2025-01-01T00:00:00Z"}]`
 	for _, tc := range []struct {
 		args, route, body, reply, want string
 	}{
@@ -38,6 +39,8 @@ func TestWarmOperations(t *testing.T) {
 		{"node:22 --network none --json", "POST /v1/warm", `{"image":"node:22","count":1,"security":{"network":"none"}}`, status, status},
 		{"ls", "GET /v1/warm", "", list, "IMAGE READY TARGET MODE NETWORK LAST USED node:22 1 1 manual - go 0 2 auto (memory pressure)"},
 		{"ls --json", "GET /v1/warm", "", list, list},
+		{"metrics", "GET /v1/warm/metrics", "", metrics, "RUNTIME IMAGE CREATIONS AVERAGE HITS MISSES LAST USED docker sha256:abc 3 12.5ms 1 2"},
+		{"metrics --json", "GET /v1/warm/metrics", "", metrics, metrics},
 		{"rm node:22", "DELETE /v1/warm", `{"image":"node:22"}`, "", "status: removed\n"},
 		{"rm --all --json", "DELETE /v1/warm", `{"all":true}`, "", `{"status":"removed"}`},
 		{"history ls", "GET /v1/warm/history", "", history, "Prewarm history: on IMAGE LAST USED go"},
@@ -70,7 +73,7 @@ func TestWarmOperations(t *testing.T) {
 			switch {
 			case strings.Contains(tc.args, "--json"):
 				require.JSONEq(t, tc.want, out.String())
-			case strings.HasSuffix(tc.args, "ls"):
+			case strings.HasSuffix(tc.args, "ls"), tc.args == "metrics":
 				require.Contains(t, strings.Join(strings.Fields(out.String()), " "), tc.want)
 				require.Contains(t, out.String(), "ago")
 			case tc.args == "node:22":

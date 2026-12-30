@@ -212,6 +212,10 @@ func (f *facade) Inspect(ctx context.Context, id string) (models.SandboxDetail, 
 		detail.StopReason, detail.SourceType = m.StopReason, m.SourceType
 		detail.InitialResources = &models.ResourceLimits{CPUs: m.InitialResources.CPUs, Memory: m.InitialResources.MemoryMB}
 		detail.InitialTTLSeconds, detail.ProvisioningDurationMS, detail.Prewarmed = m.InitialTTLSeconds, m.ProvisioningDurationMS, m.Prewarmed
+		detail.Activity = &models.SandboxActivity{
+			ActiveTimeMS: m.Activity.ActiveTimeMS, PeakMemoryBytes: m.Activity.PeakMemoryBytes,
+			Commands: m.Activity.Commands, FailedCommands: m.Activity.FailedCommands,
+		}
 		if w := m.Workspace; w.Destination != "" {
 			detail.Workspace = &models.WorkspaceMetadata{Commit: w.Commit, Destination: w.Destination, SizeBytes: w.SizeBytes, Digest: w.Digest}
 		}

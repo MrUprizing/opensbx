@@ -77,7 +77,7 @@ func (e *warmEngine) HandleWarm(ctx context.Context, id string, action runtimeio
 		return repo.DeleteSandbox(id)
 	}
 	if action.Claim {
-		return repo.ClaimWarm(*row, action.Ephemeral, now, now.Add(action.TTL))
+		return action.Finish(repo, row, time.Now, func(string, time.Time, time.Duration) {})
 	}
 	return nil
 }
@@ -258,12 +258,38 @@ func TestWarmConcurrentAcquisitionAndPrivateAccess(t *testing.T) {
 	}
 	require.True(t, seen[rows[0].ID] && seen[rows[1].ID])
 	require.NoError(t, s.RemoveWarm(ctx, ""))
+	metrics, err := s.ImageMetrics(ctx)
+	require.NoError(t, err)
+	require.Len(t, metrics, 1)
+	require.EqualValues(t, 12, metrics[0].Creations)
+	require.EqualValues(t, 8, metrics[0].WarmHits+metrics[0].WarmMisses)
+	require.GreaterOrEqual(t, metrics[0].WarmHits, int64(2))
 	for id := range seen {
 		row, err := s.repo.FindByID(id)
 		require.NoError(t, err)
 		require.NotNil(t, row)
 		require.False(t, row.Ephemeral || row.Warm)
 	}
+}
+
+func TestSurplusReservesPrioritizeMeasuredSavings(t *testing.T) {
+	older := &warmTarget{desired: 3}
+	recent := &warmTarget{desired: 3, lastUsed: time.Now()}
+	manual := &warmTarget{manual: true, count: 4}
+	p := &warmManager{targets: map[string]*warmTarget{"old": older, "recent": recent, "manual": manual}}
+	for range 2 {
+		older.cold.observe(100 * time.Millisecond)
+		older.warm.observe(10 * time.Millisecond)
+	}
+	p.rebalanceLocked()
+	require.Equal(t, 3, recent.count)
+	require.Equal(t, 1, older.count)
+	older.cold.observe(100 * time.Millisecond)
+	older.warm.observe(10 * time.Millisecond)
+	p.rebalanceLocked()
+	require.Equal(t, 3, older.count)
+	require.Equal(t, 1, recent.count)
+	require.Equal(t, 4, manual.count)
 }
 
 func TestWarmDockerVolumeDoesNotCreateSpeculativeStorage(t *testing.T) {

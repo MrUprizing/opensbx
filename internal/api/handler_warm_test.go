@@ -38,6 +38,20 @@ func (a *warmApp) WarmHistory(_ context.Context, action string) (bool, []sandbox
 	return action != "off", a.entries, a.err
 }
 
+func (a *warmApp) ImageMetrics(context.Context) ([]sandbox.ImageMetrics, error) {
+	return []sandbox.ImageMetrics{{Runtime: "docker", ImageRoot: "sha256:abc", Creations: 3, AverageMS: 13.5,
+		WarmHits: 1, WarmMisses: 2, LastUsed: time.Unix(1, 0).UTC()}}, a.err
+}
+
+func TestImageMetrics(t *testing.T) {
+	app := &warmApp{}
+	r := testRoutes(app)
+	require.JSONEq(t, `[{"runtime":"docker","image":"sha256:abc","creations":3,"average_provisioning_ms":13.5,
+		"warm_hits":1,"warm_misses":2,"last_used":"1970-01-01T00:00:01Z"}]`, r.request("GET", "/warm/metrics", "").Body.String())
+	app.err = errors.New("storage unavailable")
+	requireAPIError(t, r.request("GET", "/warm/metrics", ""), 500, "INTERNAL_ERROR")
+}
+
 func TestWarmTargets(t *testing.T) {
 	require.Equal(t, 404, testRoutes(&mcpDockerStub{}).request("GET", "/warm", "").Code)
 	app := &warmApp{}

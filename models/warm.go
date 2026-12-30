@@ -2,6 +2,16 @@ package models
 
 import "time"
 
+type ImageMetrics struct {
+	Runtime    string    `json:"runtime"`
+	Image      string    `json:"image"`
+	Creations  int64     `json:"creations"`
+	AverageMS  float64   `json:"average_provisioning_ms"`
+	WarmHits   int64     `json:"warm_hits"`
+	WarmMisses int64     `json:"warm_misses"`
+	LastUsed   time.Time `json:"last_used"`
+}
+
 type WarmRequest struct {
 	Security *SecurityOptions `json:"security,omitempty"`
 	Image    string           `json:"image"`

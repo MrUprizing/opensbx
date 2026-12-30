@@ -1,8 +1,10 @@
 package service
 
 import (
+	"cmp"
 	"context"
 	"slices"
+	"time"
 
 	"opensbx/internal/sandbox"
 )
@@ -62,19 +64,45 @@ func (p *warmManager) beginDemand(key sandbox.WarmImage) {
 	d.peak = max(d.peak, d.active)
 }
 
-func (p *warmManager) endDemand(key sandbox.WarmImage, success bool) {
+// Session-local moving means avoid a SQLite lookup under the manager lock.
+// Require repeated evidence before changing the order of surplus allocation.
+type latency struct {
+	mean    time.Duration
+	samples int
+}
+
+func (l *latency) observe(elapsed time.Duration) {
+	l.samples = min(8, l.samples+1)
+	l.mean += (elapsed - l.mean) / time.Duration(l.samples)
+}
+
+func (g *warmTarget) savings() time.Duration {
+	if g.cold.samples < 3 || g.warm.samples < 3 {
+		return 0
+	}
+	return max(0, g.cold.mean-g.warm.mean).Truncate(time.Millisecond)
+}
+
+func (p *warmManager) endDemand(key sandbox.WarmImage, success, hit bool, elapsed time.Duration) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	d := p.demand[key]
+	g := p.targets[key.Ref]
 	if success {
 		d.succeeded++
+		if g != nil && !g.manual && g.key == key && !p.paused {
+			if hit {
+				g.warm.observe(elapsed)
+			} else {
+				g.cold.observe(elapsed)
+			}
+		}
 	}
 	d.active--
 	if d.active > 0 {
 		return
 	}
 	delete(p.demand, key)
-	g := p.targets[key.Ref]
 	if d.succeeded == 0 || g == nil || g.manual || g.key != key || p.paused {
 		return
 	}
@@ -87,7 +115,7 @@ func (p *warmManager) endDemand(key sandbox.WarmImage, success bool) {
 }
 
 // Manual counts are fixed. First protect one slot per automatic image,
-// then distribute the remaining capacity in most-recently-used order.
+// then prioritize measured time saved and break ties by recency.
 func (p *warmManager) rebalanceLocked() {
 	free := maxWarm
 	var automatic []*warmTarget
@@ -99,7 +127,12 @@ func (p *warmManager) rebalanceLocked() {
 			free--
 		}
 	}
-	slices.SortFunc(automatic, func(a, b *warmTarget) int { return b.lastUsed.Compare(a.lastUsed) })
+	slices.SortFunc(automatic, func(a, b *warmTarget) int {
+		if saved := cmp.Compare(b.savings(), a.savings()); saved != 0 {
+			return saved
+		}
+		return b.lastUsed.Compare(a.lastUsed)
+	})
 	for _, g := range automatic {
 		extra := min(g.desired-1, free)
 		free -= extra

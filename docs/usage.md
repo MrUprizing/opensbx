@@ -361,6 +361,11 @@ reduces the target by at most one. For example, four simultaneous Docker
 requests can raise the target to four; a later isolated request brings it
 down to three. Learned counts reset on restart.
 
+When automatic targets compete for extra slots, each keeps one spare.
+After at least three cold creations and three hits for a target in the
+current session, the daemon favors targets with larger measured time savings.
+It uses recency to break ties and to rank targets without enough samples.
+
 Each hit consumes a fresh instance and starts the requested TTL. A miss uses
 normal creation immediately. New refills wait until foreground creations
 finish, then run up to two at a time. The eight slots shared by manual and
@@ -401,6 +406,7 @@ opensbx warm history ls      # Show the preference and remembered images
 opensbx warm history off     # Disable learning across restarts, keep session warming
 opensbx warm history on      # Enable persistence again
 opensbx warm history clear   # Forget images without changing the preference
+opensbx warm metrics --json  # Creation times and reserve hits and misses
 ```
 
 History is enabled by default and scoped to the runtime's execution database.
@@ -413,6 +419,16 @@ background from scratch, up to the runtime's automatic image limit.
 Changed or missing images and incompatible isolation settings are skipped.
 If the latest image was removed or retagged, Apple Container and Firecracker
 try the next most recent eligible image. A plain start never replays history.
+
+`opensbx warm metrics` (`GET /v1/warm/metrics`) lists the 64 most recently
+used image digests for this runtime. Each entry counts successful image
+allocations, including one-off runs, and reports mean provisioning time in
+milliseconds. Private fills, workspaces, snapshot restores and clones are
+excluded. A hit consumes a reserve. A miss is an eligible request with
+automatic warming or a matching manual target that used cold creation.
+Requests that bypass warming count only toward creations and mean time.
+Aggregates survive sandbox removal and restart, even without `--prewarm`.
+`warm history off` freezes them and `warm history clear` deletes them.
 
 The same reserves serve REST and MCP creation and one-off runs. Authenticated
 REST controls: `GET /v1/warm`, `POST /v1/warm` with `{"image":"node:22-alpine","count":2}`
@@ -475,6 +491,13 @@ lineage. Workspace metadata includes the guest destination, normalized tar
 size in bytes, its SHA-256 digest and the optional client-reported commit.
 The digest identifies the uploaded archive, not the live guest filesystem.
 Host paths, source URLs and archive contents are excluded from this record.
+
+`inspect` also reports `activity.commands` (including running commands),
+`failed_commands` (known nonzero exits), and `active_time_ms` (wall time
+across managed starts, restarts and stops, including pauses). This is an
+estimate: an unobserved exit can leave the last interval uncounted.
+`peak_memory_bytes` is the largest successful `sandbox stats` observation
+and is absent until sampled. There is no periodic sampling.
 
 `opensbx sandbox events TARGET [--json]` shows the most recent 128 confirmed
 creations, starts, restarts, stops, renewals and snapshot publications, in

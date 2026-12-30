@@ -23,6 +23,7 @@ const (
 // Each target owns its idle instances. Taking a sandbox removes it from
 // the target before any native IO. It can never return to the idle set.
 type warmTarget struct {
+	cold, warm         latency
 	key                sandbox.WarmImage
 	manual             bool
 	count              int
@@ -185,14 +186,16 @@ func (p *warmManager) eligible(opts sandbox.CreateOptions, policy sandbox.Securi
 	return request == idle || p.app.caps.ElasticWarm && request.MemoryMB >= idle.MemoryMB && request.CPUs >= idle.CPUs
 }
 
-func (p *warmManager) take(ctx context.Context, key sandbox.WarmImage, opts sandbox.CreateOptions, ephemeral bool) (sandbox.Created, bool) {
+// A miss requires automatic warming or a matching manual target.
+func (p *warmManager) take(ctx context.Context, key sandbox.WarmImage, opts sandbox.CreateOptions, ephemeral bool) (item sandbox.Created, hit, attempted bool) {
 	p.mu.Lock()
 	g := p.targets[key.Ref]
+	attempted = p.auto || g != nil && g.key == key
 	if g == nil || g.key != key || len(g.ready) == 0 || p.paused && !g.manual || ctx.Err() != nil || p.ctx.Err() != nil {
 		p.mu.Unlock()
-		return sandbox.Created{}, false
+		return sandbox.Created{}, false, attempted
 	}
-	item := g.ready[0]
+	item = g.ready[0]
 	g.ready = g.ready[1:]
 	g.lastUsed = time.Now().UTC()
 	p.mu.Unlock()
@@ -201,14 +204,14 @@ func (p *warmManager) take(ctx context.Context, key sandbox.WarmImage, opts sand
 	g.signal()
 	if err != nil {
 		p.discard(item.ID)
-		return sandbox.Created{}, false
+		return sandbox.Created{}, false, true
 	}
 	p.remember(key)
 	if opts.Name != "" {
 		item.Name = opts.Name
 	}
 	item.Tags = opts.Tags
-	return item, true
+	return item, true, true
 }
 
 // Learn only after successful provisioning. An explicit target takes
@@ -274,6 +277,10 @@ func (p *warmManager) remember(key sandbox.WarmImage) {
 	p.history = next
 }
 
+func (s *Service) ImageMetrics(ctx context.Context) ([]sandbox.ImageMetrics, error) {
+	return s.repo.WithContext(ctx).ImageMetrics(s.caps.Runtime)
+}
+
 func (s *Service) WarmHistory(ctx context.Context, action string) (bool, []sandbox.WarmUsage, error) {
 	p := s.warm
 	if p == nil {
@@ -282,6 +289,7 @@ func (s *Service) WarmHistory(ctx context.Context, action string) (bool, []sandb
 	p.historyMu.Lock()
 	defer p.historyMu.Unlock()
 	next := p.history
+	save := s.repo.WithContext(ctx).SaveWarmHistory
 	switch action {
 	case "ls":
 		return !next.Disabled, slices.Clone(next.Recent), nil
@@ -289,10 +297,11 @@ func (s *Service) WarmHistory(ctx context.Context, action string) (bool, []sandb
 		next.Disabled = action == "off"
 	case "clear":
 		next.Recent = nil
+		save = s.repo.WithContext(ctx).ClearWarmHistory
 	default:
 		return false, nil, sandbox.ErrInvalidInput
 	}
-	if err := s.repo.WithContext(ctx).SaveWarmHistory(next); err != nil {
+	if err := save(next); err != nil {
 		return false, nil, err
 	}
 	p.history = next

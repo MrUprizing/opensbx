@@ -3016,6 +3016,39 @@
                     }
                 }
             }
+        },
+        "/warm/metrics": {
+            "get": {
+                "security": [
+                    {
+                        "ApiKeyAuth": []
+                    }
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "prewarming"
+                ],
+                "summary": "List provisioning times and prewarm hits and misses by image digest",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "array",
+                            "items": {
+                                "$ref": "#/definitions/models.ImageMetrics"
+                            }
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.ErrorResponse"
+                        }
+                    }
+                }
+            }
         }
     },
     "definitions": {
@@ -3549,6 +3582,32 @@
                 }
             }
         },
+        "models.ImageMetrics": {
+            "type": "object",
+            "properties": {
+                "average_provisioning_ms": {
+                    "type": "number"
+                },
+                "creations": {
+                    "type": "integer"
+                },
+                "image": {
+                    "type": "string"
+                },
+                "last_used": {
+                    "type": "string"
+                },
+                "runtime": {
+                    "type": "string"
+                },
+                "warm_hits": {
+                    "type": "integer"
+                },
+                "warm_misses": {
+                    "type": "integer"
+                }
+            }
+        },
         "models.ImagePullRequest": {
             "type": "object",
             "required": [
@@ -3876,9 +3935,29 @@
                 }
             }
         },
+        "models.SandboxActivity": {
+            "type": "object",
+            "properties": {
+                "active_time_ms": {
+                    "type": "integer"
+                },
+                "commands": {
+                    "type": "integer"
+                },
+                "failed_commands": {
+                    "type": "integer"
+                },
+                "peak_memory_bytes": {
+                    "type": "integer"
+                }
+            }
+        },
         "models.SandboxDetail": {
             "type": "object",
             "properties": {
+                "activity": {
+                    "$ref": "#/definitions/models.SandboxActivity"
+                },
                 "cloned_from": {
                     "type": "string"
                 },

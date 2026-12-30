@@ -108,8 +108,9 @@ Each guest serves at most one `run` or `create`; it is never recycled.
 The management key also controls reserves and their history. Idle IDs are
 private to the daemon. The [history controls](usage.md#prewarming) apply to
 image references, digests, effective isolation settings, idle CPU and memory
-limits and last-use times in
-the execution database. Use `warm history off` followed by `warm history clear`
+limits, last-use times and per-digest creation metrics in the execution
+database. Metrics survive individual sandbox removal, including one-off runs.
+Use `warm history off` followed by `warm history clear`
 to disable persistence and remove existing entries. Use `warm rm --all` to
 release live reserves. A daemon started with `--prewarm` can still prepare
 new guests during that session.

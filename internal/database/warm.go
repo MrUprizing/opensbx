@@ -26,6 +26,16 @@ func (r *Repository) SaveWarmHistory(h WarmHistory) error {
 	return r.db.Save(&h).Error
 }
 
+func (r *Repository) ClearWarmHistory(h WarmHistory) error {
+	h.Recent = nil
+	return r.db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Save(&h).Error; err != nil {
+			return err
+		}
+		return tx.Exec("DELETE FROM image_metrics WHERE runtime_kind = ?", h.Runtime).Error
+	})
+}
+
 // ClaimWarm runs under the native lifecycle lock. Only this transition may
 // replace an idle deadline and transfer ownership to a persistent sandbox.
 func (r *Repository) ClaimWarm(row Sandbox, ephemeral bool, now, deadline time.Time) error {
