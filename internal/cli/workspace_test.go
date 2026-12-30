@@ -140,6 +140,7 @@ func TestWorkspaceCopyUploadsOnceWithCreateOptions(t *testing.T) {
 				assert.NoError(t, err)
 				assert.JSONEq(t, `{
 					"destination":"`+tc.destination+`","image":"node:22","name":"demo","tags":{"team":"api"},
+					"mounts":[{"volume":"cache","destination":"/cache"}],
 					"timeout":180,"ports":null,"env":["A=1"],"resources":{"memory":512},"security":{"profile":"compatible"}
 				}`, string(data))
 				part, err = reader.NextPart()
@@ -162,6 +163,7 @@ func TestWorkspaceCopyUploadsOnceWithCreateOptions(t *testing.T) {
 				_, _ = io.WriteString(w, `{"action":"created","sandbox":{"id":"sbx-1","name":"demo\u001b[2J"}}`)
 			})
 			args := append(strings.Fields(tc.cmd), "node:22", "--copy", src, "--name", "demo", "--tag", "team=api",
+				"--mount", "cache:/cache",
 				"--ttl", "3m", "-e", "A=1", "--memory", "512MiB", "--profile", "compatible")
 			var out bytes.Buffer
 			require.NoError(t, Run(t.Context(), append(args, strings.Fields(tc.flags)...), nil, &out, io.Discard))

@@ -35,9 +35,13 @@ func (s commandSpec) createsSandbox() bool {
 	return s.acceptsImage() || s.name == "clone" || s.name == "ensure"
 }
 
+func (s commandSpec) isVolume() bool {
+	return s.group == "volume" || s.group == "volume version"
+}
+
 func (s commandSpec) supportsQuiet() bool {
 	return s.name == "create" || s.name == "clone" || s.name == "ensure" || s.name == "exec" ||
-		s.group == "sandbox" && s.name == "list" || s.group == "snapshot" && s.name == "ls"
+		s.group == "sandbox" && s.name == "list" || s.name == "ls"
 }
 
 var commands = []commandSpec{
@@ -49,6 +53,14 @@ var commands = []commandSpec{
 	{"snapshot", "ls", "", "", "List snapshots.", 0, 0},
 	{"snapshot", "inspect", "", "SNAPSHOT", "Inspect a snapshot by exact name or ID.", 1, 1},
 	{"snapshot", "rm", "", "SNAPSHOT", "Remove a snapshot by exact name or ID.", 1, 1},
+	{"volume", "create", "", "NAME [--size SIZE]", "Create a persistent volume with an optional quota.", 1, 1},
+	{"volume", "ls", "", "", "List volumes and their quotas and capacities.", 0, 0},
+	{"volume", "inspect", "", "NAME", "Inspect a volume by exact name or ID.", 1, 1},
+	{"volume", "rm", "", "NAME", "Remove a volume by exact name or ID.", 1, 1},
+	{"volume version", "create", "", "VOLUME --name NAME", "Save an immutable version of a volume.", 1, 1},
+	{"volume version", "ls", "", "VOLUME", "List versions of a volume.", 1, 1},
+	{"volume version", "inspect", "", "VOLUME VERSION", "Inspect a version by exact name or ID.", 2, 2},
+	{"volume version", "rm", "", "VOLUME VERSION", "Remove a version by exact name or ID.", 2, 2},
 	{"sandbox", "list", "ls", "", "List owned sandboxes.", 0, 0},
 	{"sandbox", "inspect", "inspect", "TARGET", "Inspect by exact name, full ID or unique ID prefix.", 1, 1},
 	{"sandbox", "tags", "", "TARGET [--set KEY=VALUE ... | --clear]", "View, replace or clear all tags on a sandbox.", 1, 1},
@@ -85,7 +97,7 @@ func (e *ExitError) Error() string { return fmt.Sprintf("exit status %d", e.Code
 // shortcuts and grouped Cobra leaves call this same operation.
 func runOperation(ctx context.Context, spec commandSpec, pos, program []string, o *options, in io.Reader, out, stderr io.Writer) error {
 	if o.quiet && !spec.supportsQuiet() {
-		return errors.New("--quiet is supported only for create, clone, sandbox ensure/list, snapshot create/ls and detached exec")
+		return errors.New("--quiet is supported only for create, clone, sandbox ensure/list, snapshot or volume create/ls (including versions) and detached exec")
 	}
 	if o.json && o.quiet {
 		return errors.New("--json and --quiet are incompatible")
@@ -170,11 +182,15 @@ func runOperation(ctx context.Context, spec commandSpec, pos, program []string, 
 			}
 		}
 	}
+	mounts, err := o.parseMounts()
+	if err != nil {
+		return err
+	}
 	if o.workspace.dryRun {
 		if o.quiet {
 			return errors.New("--dry-run does not create a sandbox ID for --quiet")
 		}
-		return o.workspace.preview(ctx, out, o.json)
+		return o.workspace.preview(ctx, out, o.json, mounts)
 	}
 	c, err := client.NewLocal(o.addr, os.Getenv("API_KEY"), o.dataDir)
 	if err != nil {
@@ -190,6 +206,9 @@ func runOperation(ctx context.Context, spec commandSpec, pos, program []string, 
 	}
 	if spec.group == "snapshot" {
 		return snapshot(ctx, c, spec.name, pos, o, out)
+	}
+	if spec.isVolume() {
+		return volume(ctx, c, spec, pos, o, out)
 	}
 	if spec.createsSandbox() {
 		var security *models.SecurityOptions
@@ -213,7 +232,7 @@ func runOperation(ctx context.Context, spec commandSpec, pos, program []string, 
 			}
 			return created(out, value.ID, value, o)
 		}
-		req := models.SandboxOptions{Image: o.image, Ports: o.ports, Timeout: ttl, Resources: resources, Env: o.env, Security: security}
+		req := models.SandboxOptions{Image: o.image, Ports: o.ports, Timeout: ttl, Resources: resources, Env: o.env, Security: security, Mounts: mounts}
 		var value models.CreateSandboxResponse
 		switch spec.name {
 		case "run":

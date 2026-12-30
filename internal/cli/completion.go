@@ -9,6 +9,7 @@ import (
 
 	"opensbx/internal/client"
 	"opensbx/internal/client/resourceid"
+	"opensbx/models"
 
 	"github.com/spf13/cobra"
 )
@@ -70,18 +71,49 @@ func resourceCompletions(spec commandSpec, afterSeparator bool) func(*cobra.Comm
 		if !afterSeparator && (spec.name == "push" && len(args) == 1 || spec.name == "pull" && len(args) == 2) {
 			return nil, cobra.ShellCompDirectiveDefault
 		}
-		if afterSeparator || len(args) != 0 || spec.min == 0 || spec.acceptsImage() || spec.name == "ensure" {
+		if afterSeparator || len(args) >= spec.min || spec.acceptsImage() || spec.name == "ensure" {
 			return nil, directive
 		}
-		return targetCompletions(cmd, prefix, spec.group == "snapshot" && spec.name != "create")
+		if spec.isVolume() {
+			if spec.group == "volume" && spec.name == "create" {
+				return nil, directive
+			}
+			if len(args) == 1 {
+				return targetCompletions(cmd, prefix, "volume version", args[0])
+			}
+			return targetCompletions(cmd, prefix, "volume", "")
+		}
+		if len(args) != 0 {
+			return nil, directive
+		}
+		if spec.group == "snapshot" && spec.name != "create" {
+			return snapshotCompletions(cmd, args, prefix)
+		}
+		return targetCompletions(cmd, prefix, "sandbox", "")
 	}
 }
 
 func snapshotCompletions(cmd *cobra.Command, _ []string, prefix string) ([]string, cobra.ShellCompDirective) {
-	return targetCompletions(cmd, prefix, true)
+	return targetCompletions(cmd, prefix, "snapshot", "")
 }
 
-func targetCompletions(cmd *cobra.Command, prefix string, snapshots bool) ([]string, cobra.ShellCompDirective) {
+func mountCompletions(cmd *cobra.Command, _ []string, prefix string) ([]string, cobra.ShellCompDirective) {
+	const directive = cobra.ShellCompDirectiveNoFileComp | cobra.ShellCompDirectiveNoSpace
+	if strings.Contains(prefix, ":") {
+		return nil, directive
+	}
+	if parent, version, ok := strings.Cut(prefix, "@"); ok {
+		choices, _ := targetCompletions(cmd, version, "volume version", parent)
+		for i := range choices {
+			choices[i] = parent + "@" + choices[i]
+		}
+		return choices, directive
+	}
+	choices, _ := targetCompletions(cmd, prefix, "volume", "")
+	return choices, directive
+}
+
+func targetCompletions(cmd *cobra.Command, prefix, collection, parent string) ([]string, cobra.ShellCompDirective) {
 	const directive = cobra.ShellCompDirectiveNoFileComp
 	addr, _ := cmd.Flags().GetString("addr")
 	dir, _ := cmd.Flags().GetString("data-dir")
@@ -94,31 +126,45 @@ func targetCompletions(cmd *cobra.Command, prefix string, snapshots bool) ([]str
 	defer cancel()
 	var choices []string
 	add := func(value string) {
-		if strings.HasPrefix(value, prefix) && safeSuggestion(value) && (!snapshots || resourceid.Valid(value)) {
+		if strings.HasPrefix(value, prefix) && safeSuggestion(value) && (collection == "sandbox" || resourceid.Valid(value)) {
 			choices = append(choices, value)
 		}
 	}
-	if snapshots {
+	addResource := func(id, name string) {
+		add(id)
+		if name != id {
+			add(name)
+		}
+	}
+	switch collection {
+	case "volume", "volume version":
+		var items []models.Volume
+		if collection == "volume" {
+			items, err = c.ListVolumes(ctx)
+		} else {
+			items, err = c.ListVolumeVersions(ctx, parent)
+		}
+		if err != nil {
+			return nil, directive
+		}
+		for _, item := range items {
+			addResource(item.ID, item.Name)
+		}
+	case "snapshot":
 		items, err := c.ListSnapshots(ctx)
 		if err != nil {
 			return nil, directive
 		}
 		for _, item := range items {
-			add(item.ID)
-			if item.Name != item.ID {
-				add(item.Name)
-			}
+			addResource(item.ID, item.Name)
 		}
-	} else {
+	case "sandbox":
 		response, err := c.ListSandboxes(ctx, nil, false)
 		if err != nil {
 			return nil, directive
 		}
 		for _, item := range response.Sandboxes {
-			add(item.ID)
-			if item.Name != item.ID {
-				add(item.Name)
-			}
+			addResource(item.ID, item.Name)
 		}
 	}
 	return choices, directive

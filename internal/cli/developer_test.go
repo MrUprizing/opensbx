@@ -29,13 +29,14 @@ func TestRunPreservesGuestArgumentsAndRequiresFinalStatus(t *testing.T) {
 			w.Header().Set("Content-Type", "application/x-ndjson")
 			_, _ = io.WriteString(w, "{\"type\":\"stdout\",\"data\":\"AP8=\"}\n")
 		})
-		args := append(prefix, "local", "--addr", addr, "--network", "none", "--", "sh", "--name", "dev", "--tag", "a=b", "--json", "", "--", "-h")
+		args := append(prefix, "local", "--addr", addr, "--network", "none", "--mount", "cache:/data", "--", "sh", "--mount", "guest", "--name", "dev", "--tag", "a=b", "--json", "", "--", "-h")
 		var out bytes.Buffer
 		err := Run(t.Context(), args, strings.NewReader(""), &out, io.Discard)
 		require.ErrorContains(t, err, "before confirmed exit")
 		require.Equal(t, []byte{0, 255}, out.Bytes())
 		req := <-request
-		require.Equal(t, []string{"--name", "dev", "--tag", "a=b", "--json", "", "--", "-h"}, req.Exec.Args)
+		require.Equal(t, []string{"--mount", "guest", "--name", "dev", "--tag", "a=b", "--json", "", "--", "-h"}, req.Exec.Args)
+		require.Equal(t, []models.Mount{{Volume: "cache", Destination: "/data"}}, req.Sandbox.Mounts)
 		require.Equal(t, "local", req.Sandbox.Image)
 		require.Equal(t, "none", req.Sandbox.Security.Network)
 	}

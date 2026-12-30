@@ -65,15 +65,16 @@ func (w workspaceOptions) validate(cmd *cobra.Command, args []string) error {
 	return nil
 }
 
-func (w workspaceOptions) preview(ctx context.Context, out io.Writer, asJSON bool) error {
+func (w workspaceOptions) preview(ctx context.Context, out io.Writer, asJSON bool, mounts []models.Mount) error {
 	report, err := workspace.Local(ctx, w.dir, nil)
 	if err != nil {
 		return err
 	}
 	return output(out, struct {
 		workspace.Report
-		Destination string `json:"destination"`
-	}{report, w.destination}, asJSON)
+		Destination string         `json:"destination"`
+		Mounts      []models.Mount `json:"mounts,omitempty"`
+	}{report, w.destination, mounts}, asJSON)
 }
 
 func (w workspaceOptions) create(ctx context.Context, c *client.Client, create models.CreateSandboxRequest) (models.CreateSandboxResponse, error) {

@@ -237,8 +237,7 @@ func validateTemplateValues(value template.Template) error {
 			}
 		}
 		if raw := value.Resources.Storage; raw != nil {
-			n, ok := sizeMiB(*raw)
-			if !ok || n < 1 || n > (1<<63-1)>>20 {
+			if _, ok := quotaMiB(*raw); !ok {
 				return errors.New("resources.storage requires explicit units and a positive whole MiB size, e.g. 2GiB")
 			}
 		}

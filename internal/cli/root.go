@@ -56,7 +56,7 @@ func newRoot(io streams, hooks ServerHooks, afterSeparator bool) *cobra.Command 
 	cfg := config.Defaults()
 	root.PersistentFlags().StringVar(&cfg.Addr, "addr", cfg.Addr, "Loopback API host:port (ADDR)")
 	root.PersistentFlags().Bool("json", false, "Structured management output")
-	root.PersistentFlags().BoolP("quiet", "q", false, "IDs only: create, clone, sandbox ensure/list, snapshot create/ls or detached exec")
+	root.PersistentFlags().BoolP("quiet", "q", false, "IDs only: create, clone, sandbox ensure/list, snapshot or volume create/ls (including versions) or detached exec")
 	root.CompletionOptions.DisableDefaultCmd = true
 	root.AddGroup(&cobra.Group{ID: "common", Title: "Common commands:"}, &cobra.Group{ID: "resources", Title: "Resource groups:"}, &cobra.Group{ID: "daemon", Title: "Daemon commands:"}, &cobra.Group{ID: "other", Title: "Other commands:"})
 	root.SetHelpCommandGroupID("other")
@@ -77,10 +77,19 @@ func newRoot(io streams, hooks ServerHooks, afterSeparator bool) *cobra.Command 
 		return nil
 	}
 	groups := map[string]*cobra.Command{}
-	for _, name := range []string{"sandbox", "snapshot", "command", "file"} {
+	for _, name := range []string{"sandbox", "snapshot", "volume", "command", "file"} {
 		group := &cobra.Command{Use: name, Short: "Manage " + name + " resources", GroupID: "resources", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error { return cmd.Help() }, Long: "Manage " + name + " resources. TARGET is an exact name, full ID or unique ID prefix; ambiguity is an error."}
 		if name == "snapshot" {
 			group.Long += " SNAPSHOT requires an exact snapshot name or ID. Restore with opensbx create --snapshot SNAPSHOT."
+		}
+		if name == "volume" {
+			group.Long = "Manage persistent volumes by exact name or ID. A zero size_mib means no quota was requested; zero capacity_mib means no known fixed capacity."
+			group.Example = "  opensbx volume create npm-cache\n  opensbx create node:22 --mount npm-cache:/root/.npm"
+			versions := &cobra.Command{Use: "version", Short: "Manage immutable volume versions", Args: cobra.NoArgs,
+				Example: "  opensbx volume version create npm-cache --name stable\n  opensbx run node:22 --mount npm-cache@stable:/cache:ro -- ls /cache",
+				RunE:    func(cmd *cobra.Command, _ []string) error { return cmd.Help() }}
+			group.AddCommand(versions)
+			groups["volume version"] = versions
 		}
 		groups[name] = group
 		root.AddCommand(group)
@@ -154,9 +163,9 @@ func newLeaf(spec commandSpec, name string, io streams, afterSeparator bool) *co
 		cmd.Long = spec.description + inheritance
 	}
 	if spec.name == "ensure" {
-		cmd.Long = spec.description + " The image and effective security policy must match on reuse. Tags, ports, CPUs, memory, TTL and environment variables apply only on creation. Images must already be local."
+		cmd.Long = spec.description + " The image, mounts and effective security policy must match on reuse. Tags, ports, CPUs, memory, TTL and environment variables apply only on creation. Images must already be local."
 	}
-	if spec.group == "snapshot" {
+	if spec.group == "snapshot" || spec.isVolume() {
 		switch spec.name {
 		case "ls":
 			cmd.Aliases = []string{"list"}
@@ -192,6 +201,14 @@ func newLeaf(spec commandSpec, name string, io streams, afterSeparator bool) *co
 			if err := resourceid.ValidateSnapshot(o.snapshotName); err != nil {
 				return err
 			}
+		}
+		if cmd.Flags().Changed("size") {
+			raw, _ := cmd.Flags().GetString("size")
+			n, ok := quotaMiB(raw)
+			if !ok {
+				return errors.New("--size requires explicit units and a positive whole MiB size, e.g. 5GiB")
+			}
+			o.volumeSize = &n
 		}
 		if spec.createsSandbox() {
 			if spec.group == "sandbox" && spec.name == "create" {
@@ -246,10 +263,16 @@ func leafExample(spec commandSpec, name string) string {
 	}
 	switch spec.name {
 	case "create":
-		if spec.group == "snapshot" {
+		switch spec.group {
+		case "volume":
+			return "  opensbx volume create npm-cache --size 5GiB"
+		case "volume version":
+			return "  opensbx volume version create npm-cache --name stable"
+		case "snapshot":
 			return "  opensbx " + path + " TARGET --name base"
 		}
 		return "  opensbx " + path + " node:22 --port 3000 --ttl 15m --memory 1GiB --cpus 2" +
+			"\n  opensbx " + path + " node:22 --mount npm-cache:/root/.npm" +
 			"\n  opensbx " + path + " node:22 --copy . --dry-run" +
 			"\n  opensbx " + path + " --snapshot base --port 3000"
 	case "clone":

@@ -38,6 +38,8 @@ func TestTTYResourceTables(t *testing.T) {
 			_, _ = io.WriteString(w, `{"commands":[{"id":"a","name":"node"},{"id":"b","name":"test","exit_code":7},{"id":"c","name":"sh","finished_at":10},{"id":"d","name":"sleep","unobserved":true}]}`)
 		case "/v1/snapshots":
 			_, _ = io.WriteString(w, `[{"id":"snap","name":"base","sandbox_id":"sbx-123","runtime":"docker","size":2048}]`)
+		case "/v1/volumes":
+			_, _ = io.WriteString(w, `[{"id":"vol-1","name":"cache","runtime":"docker","size_mib":5120,"capacity_mib":5120,"attachments":["sbx-1"]},{"id":"vol-2","name":"other","runtime":"docker"}]`)
 		default:
 			serveCLIResponse(w, r)
 		}
@@ -48,6 +50,7 @@ func TestTTYResourceTables(t *testing.T) {
 		"command list demo":           {"ID PROGRAM STATUS STARTED CWD", "a node running", "b test exit 7", "c sh unknown", "d sleep unknown"},
 		"command list demo --limit 1": {"a node running", "Next page: --cursor v1.abc"},
 		"snapshot ls":                 {"ID NAME SANDBOX RUNTIME SIZE CREATED", "snap base sbx-123 docker 2.0 KiB"},
+		"volume ls":                   {"ID NAME RUNTIME QUOTA CAPACITY ATTACHED CREATED", "vol-1 cache docker 5120 MiB 5120 MiB 1", "vol-2 other docker none unknown 0"},
 	} {
 		t.Run(args, func(t *testing.T) {
 			text := captureTTY(t, func(slave *os.File) {
@@ -151,8 +154,9 @@ func TestRunTTYDimensionsAndPipeFallback(t *testing.T) {
 	defer w.Close()
 	for _, tc := range []struct {
 		in            *os.File
+		flags         string
 		width, height uint16
-	}{{slave, 120, 34}, {r, 80, 24}} {
+	}{{slave, "-t", 120, 34}, {r, "-it", 80, 24}} {
 		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 		defer cancel()
 		useCLI(t, func(w http.ResponseWriter, r *http.Request) {
@@ -170,10 +174,14 @@ func TestRunTTYDimensionsAndPipeFallback(t *testing.T) {
 			assert.NoError(t, json.Unmarshal(data, &req))
 			assert.Equal(t, tc.width, req.Width)
 			assert.Equal(t, tc.height, req.Height)
-			assert.False(t, req.Interactive)
+			assert.Equal(t, tc.flags == "-it", req.Interactive)
+			if assert.NotNil(t, req.Sandbox) {
+				assert.Equal(t, []models.Mount{{Volume: "cache", Version: "stable", Destination: "/data", ReadOnly: true}}, req.Sandbox.Mounts)
+			}
+			assert.Equal(t, []string{"--mount", "guest"}, req.Exec.Args)
 			assert.NoError(t, conn.Write(ctx, websocket.MessageText, []byte(`{"type":"exit","exit_code":0}`)))
 		})
-		require.NoError(t, Run(ctx, []string{"run", "-t", "local", "--", "sh"}, tc.in, io.Discard, io.Discard))
+		require.NoError(t, Run(ctx, []string{"run", tc.flags, "local", "--mount", "cache@stable:/data:ro", "--", "sh", "--mount", "guest"}, tc.in, io.Discard, io.Discard))
 	}
 }
 

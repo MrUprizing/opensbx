@@ -84,7 +84,7 @@ func TestDoctorTextWithLocalDockerFixture(t *testing.T) {
 			_, _ = io.WriteString(w, `{"status":"healthy"}`)
 			return
 		}
-		_, _ = io.WriteString(w, `{"runtime":"docker","security":{"pids":true,"storage":true}}`)
+		_, _ = io.WriteString(w, `{"runtime":"docker","security":{"pids":true,"storage":true},"availability":{"volumes":true,"volume_versions":true}}`)
 	})
 	var out bytes.Buffer
 	args := []string{"doctor", "--data-dir", dir}
@@ -93,6 +93,7 @@ func TestDoctorTextWithLocalDockerFixture(t *testing.T) {
 	require.Contains(t, out.String(), "Docker daemon version fixture")
 	require.Contains(t, out.String(), "PID limits are supported")
 	require.Contains(t, out.String(), "writable storage limits are supported")
+	require.Contains(t, out.String(), "volumes=true volume_quota=false volume_versions=true")
 	require.ErrorIs(t, Run(t.Context(), args, nil, closedOutput{}, io.Discard), io.ErrClosedPipe)
 }
 

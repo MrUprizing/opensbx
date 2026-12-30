@@ -18,6 +18,7 @@ import (
 func TestEnsureUsesOneRequestAndReturnsServerAction(t *testing.T) {
 	const creation = `{
 		"name":"dev","image":"node:22","tags":{"team":"web","env":"new"},
+		"mounts":[{"volume":"npm-cache","destination":"/root/.npm"}],
 		"ports":["8080","53/udp"],"env":["A=1,2"],"timeout":120,
 		"resources":{"memory":512,"cpus":1.5,"pids":32,"storage_mib":2048},
 		"security":{"profile":"compatible","network":"default","read_only":false,
@@ -57,6 +58,7 @@ func TestEnsureUsesOneRequestAndReturnsServerAction(t *testing.T) {
 				_, _ = io.WriteString(w, reply)
 			})
 			args := []string{"sandbox", "ensure", "dev", "--image", "node:22", "--tag", "team=web", "--tag", "env=new",
+				"--mount", "npm-cache:/root/.npm",
 				"-p", "8080", "--port", "53/udp", "--ttl", "2m", "-e", "A=1,2", "--memory", "512MiB", "--cpus", "1.5",
 				"--pids-limit", "32", "--storage", "2GiB", "--profile", "compatible", "--network", "default",
 				"--read-only=false", "--drop-all-capabilities", "--no-new-privileges"}

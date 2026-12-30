@@ -24,9 +24,9 @@ type options struct {
 	interactive, tty                            bool
 	addr, ttl, memory, cpus, cwd, input, signal string
 	json, quiet, detach, follow                 bool
-	ports, env                                  []string
+	ports, env, mounts                          []string
 	security                                    models.SecurityOptions
-	pids, storage                               *int64
+	pids, storage, volumeSize                   *int64
 }
 
 func bindOptions(cmd *cobra.Command, spec commandSpec) *options {
@@ -39,6 +39,17 @@ func bindOptions(cmd *cobra.Command, spec commandSpec) *options {
 	}
 	if spec.group == "snapshot" && spec.name == "create" {
 		fs.StringVar(&o.snapshotName, "name", "", "Snapshot name (1-64 characters; start with a letter or digit, then letters, digits, ., _ or -)")
+	}
+	if spec.group == "volume" && spec.name == "create" {
+		fs.String("size", "", "Volume quota, e.g. 5GiB (requires runtime support)")
+	}
+	if spec.group == "volume version" && spec.name == "create" {
+		fs.StringVar(&o.name, "name", "", "Version name within this volume")
+		_ = cmd.MarkFlagRequired("name")
+	}
+	if spec.acceptsImage() || spec.name == "ensure" {
+		fs.StringArrayVar(&o.mounts, "mount", nil, "Mount VOLUME:/path or VOLUME@VERSION:/path:ro, repeatable (images only)")
+		_ = cmd.RegisterFlagCompletionFunc("mount", mountCompletions)
 	}
 	if spec.group == "sandbox" {
 		switch spec.name {
@@ -143,8 +154,8 @@ func (o *options) isolationFlags(cmd *cobra.Command) error {
 	}
 	if fs.Changed("storage") {
 		raw, _ := fs.GetString("storage")
-		n, ok := sizeMiB(raw)
-		if !ok || n < 1 || n > (1<<63-1)>>20 {
+		n, ok := quotaMiB(raw)
+		if !ok {
 			return errors.New("--storage requires explicit units and a positive whole MiB size, e.g. 2GiB")
 		}
 		o.storage = &n
@@ -196,6 +207,11 @@ func memoryMiB(value string) (int64, error) {
 		return n, nil
 	}
 	return 0, errors.New("--memory requires explicit units and an exact whole MiB from 0 to 8192 (e.g. 512MiB or 1GiB; MB/GB are decimal)")
+}
+
+func quotaMiB(value string) (int64, bool) {
+	n, ok := sizeMiB(value)
+	return n, ok && n >= 1 && n <= (1<<63-1)>>20
 }
 
 func sizeMiB(value string) (int64, bool) {

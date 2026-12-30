@@ -140,7 +140,7 @@ func TestHelpEntryPointsAndGroupFallbacks(t *testing.T) {
 
 func TestCompletionScopeAndUnavailableTargets(t *testing.T) {
 	useCLI(t, func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/v1/snapshots" && r.URL.Path != "/v1/sandboxes" {
+		if r.URL.Path != "/v1/snapshots" && r.URL.Path != "/v1/sandboxes" && r.URL.Path != "/v1/volumes" {
 			t.Errorf("unexpected completion request %s", r.URL)
 		}
 		w.WriteHeader(http.StatusServiceUnavailable)
@@ -151,6 +151,7 @@ func TestCompletionScopeAndUnavailableTargets(t *testing.T) {
 		"file pull demo /src loc":  ":0\n",
 		"file push demo local /to": ":4\n",
 		"snapshot inspect sna":     ":4\n",
+		"volume inspect cache":     ":4\n",
 		"inspect dem":              ":4\n",
 	} {
 		var out bytes.Buffer
@@ -184,7 +185,7 @@ func (closedOutput) Write([]byte) (int, error) { return 0, io.ErrClosedPipe }
 func TestOutputFailuresReachCaller(t *testing.T) {
 	useCLI(t, func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/v1/snapshots":
+		case "/v1/snapshots", "/v1/volumes":
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = io.WriteString(w, `[{"id":"snap"}]`)
 		case "/v1/runs":
@@ -194,7 +195,7 @@ func TestOutputFailuresReachCaller(t *testing.T) {
 			serveCLIResponse(w, r)
 		}
 	})
-	for _, args := range []string{"--help", "image", "image list --help", "ls", "snapshot ls", "logs demo cmd-1", "command wait demo cmd-1", "exec demo --json -- sh", "run node --json -- sh"} {
+	for _, args := range []string{"--help", "image", "image list --help", "ls", "snapshot ls", "volume ls", "logs demo cmd-1", "command wait demo cmd-1", "exec demo --json -- sh", "run node --json -- sh"} {
 		err := Run(t.Context(), strings.Fields(args), nil, closedOutput{}, io.Discard)
 		require.ErrorIs(t, err, io.ErrClosedPipe, args)
 	}
