@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"opensbx/internal/database"
+	"opensbx/internal/warmtrace"
 )
 
 // The caller has verified ownership under the lifecycle lock. Bound optional
@@ -40,8 +41,10 @@ func SampleFinal(ctx context.Context, repo *database.Repository, op *database.Op
 
 func (a *WarmAction) SampleBaseline(ctx context.Context, row *database.Sandbox, sample Sampler) {
 	if a.Claim && !a.Ephemeral && !a.ProvisioningStarted.IsZero() {
+		done := warmtrace.Start("baseline")
 		if s := sample.read(ctx, row.NativeID); s != nil {
 			a.baseline = s.Stats.Counters
 		}
+		done()
 	}
 }

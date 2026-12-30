@@ -6,6 +6,7 @@ import (
 
 	"opensbx/internal/database"
 	"opensbx/internal/sandbox"
+	"opensbx/internal/warmtrace"
 )
 
 // WarmAction is private to the native boundary. Check, claim and discard all
@@ -32,7 +33,10 @@ func (action WarmAction) Finish(repo *database.Repository, row *database.Sandbox
 	now := clock()
 	deadline := now.Add(action.TTL)
 	row.Publication = &sandbox.Publication{Started: action.ProvisioningStarted, Resources: action.Resources, TTL: action.TTL, Baseline: action.baseline}
-	if err := repo.ClaimWarm(*row, action.Ephemeral, now, deadline); err != nil {
+	done := warmtrace.Start("publish")
+	err := repo.ClaimWarm(*row, action.Ephemeral, now, deadline)
+	done()
+	if err != nil {
 		return err
 	}
 	schedule(row.NativeID, deadline, deadline.Sub(clock()))
@@ -46,7 +50,9 @@ func (a *Adapter) warm(ctx context.Context, action WarmAction) error {
 	if !ok {
 		return sandbox.ErrUnsupported
 	}
+	done := warmtrace.Start("native_id")
 	native, err := a.repo.WithContext(ctx).WarmNativeID(string(action.ID))
+	done()
 	if err != nil {
 		return err
 	}
@@ -70,7 +76,9 @@ func (a *Adapter) DiscardWarm(ctx context.Context, id sandbox.SandboxID) error {
 }
 
 func (action WarmAction) Owner(repo *database.Repository, runtime, id string, now time.Time) (*database.Sandbox, error) {
+	done := warmtrace.Start("owner")
 	row, err := repo.FindByNativeID(id)
+	done()
 	if err != nil {
 		return nil, err
 	}

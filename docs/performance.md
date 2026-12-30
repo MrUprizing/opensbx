@@ -35,6 +35,13 @@ and checks that both closed sessions received a final observation. For the
 SQLite transaction alone, run `go test ./internal/database -run '^$' -bench
 '^BenchmarkSQLiteRepositoryClaimWarm$' -benchmem -benchtime=500x -count=6`.
 
+For stage timings, build the daemon with `go build -tags=warmtrace -o ./bin/opensbx-trace ./cmd/api`
+and set `OPENSBX_E2E_BINARY="$PWD/bin/opensbx-trace"` or run it with `--log-file`.
+Diagnostic builds emit `warmtrace stage=... ns=...` in the daemon log. Compare
+medians per stage; `claim` includes `baseline` and `publish`, and Docker can
+overlap sampling with verification. Use an uninstrumented binary for latency
+comparisons because synchronous logging adds overhead.
+
 `TestPrewarmPerformance` primes the native image cache, then measures nine creations and nine
 sequential `echo` runs per mode, first without reserves and then with one
 ready guest. On supported Docker hosts the hit includes raising the idle

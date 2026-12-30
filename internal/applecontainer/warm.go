@@ -5,6 +5,7 @@ import (
 
 	"opensbx/internal/runtimeio"
 	"opensbx/internal/sandbox"
+	"opensbx/internal/warmtrace"
 )
 
 func (c *Client) HandleWarm(ctx context.Context, id string, action runtimeio.WarmAction) error {
@@ -21,7 +22,9 @@ func (c *Client) HandleWarm(ctx context.Context, id string, action runtimeio.War
 	if action.Discard {
 		return c.removeLocked(ctx, id)
 	}
+	done := warmtrace.Start("apple_lookup")
 	info, err := c.lookup(ctx, id)
+	done()
 	if err != nil {
 		return err
 	}

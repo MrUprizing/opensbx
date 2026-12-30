@@ -12,6 +12,7 @@ import (
 
 	"opensbx/internal/database"
 	"opensbx/internal/sandbox"
+	"opensbx/internal/warmtrace"
 )
 
 const (
@@ -200,7 +201,9 @@ func (p *warmManager) take(ctx context.Context, key sandbox.WarmImage, opts sand
 	g.lastUsed = time.Now().UTC()
 	p.mu.Unlock()
 
+	done := warmtrace.Start("claim")
 	err := p.runtime.ClaimWarm(ctx, item.ID, key, opts, ephemeral)
+	done()
 	g.signal()
 	if err != nil {
 		p.discard(item.ID)
@@ -270,7 +273,10 @@ func (p *warmManager) remember(key sandbox.WarmImage) {
 	}
 	next := p.history
 	next.Recent = recent
-	if err := p.app.repo.SaveWarmHistory(next); err != nil {
+	done := warmtrace.Start("history")
+	err := p.app.repo.SaveWarmHistory(next)
+	done()
+	if err != nil {
 		log.Printf("could not persist prewarm history: %v", err)
 		return
 	}

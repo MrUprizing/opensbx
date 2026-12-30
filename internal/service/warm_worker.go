@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"opensbx/internal/sandbox"
+	"opensbx/internal/warmtrace"
 )
 
 // One coordinator per target, with bounded native fills across the daemon.
@@ -223,11 +224,16 @@ func (p *warmManager) prepare(ctx context.Context, key sandbox.WarmImage) (sandb
 	}
 	// The watchdog expires individual guests, not their targets.
 	opts := sandbox.CreateOptions{Image: key.Ref, Resources: key.Resources, Timeout: 24 * time.Hour, Security: policyOptions(key.Policy)}
+	done := warmtrace.Start("refill_provision")
 	item, err := p.app.provision(ctx, opts, provisionRequest{ephemeral: true, pinned: &image, reserve: true})
+	done()
 	if err != nil {
 		return sandbox.Created{}, err
 	}
-	if err := p.runtime.CheckWarm(ctx, item.ID, key); err != nil {
+	done = warmtrace.Start("refill_check")
+	err = p.runtime.CheckWarm(ctx, item.ID, key)
+	done()
+	if err != nil {
 		p.discard(item.ID)
 		return sandbox.Created{}, err
 	}

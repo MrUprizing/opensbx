@@ -8,6 +8,7 @@ import (
 
 	gp "opensbx/internal/guestprotocol"
 	"opensbx/internal/runtimeio"
+	"opensbx/internal/warmtrace"
 )
 
 func (c *Client) Stats(ctx context.Context, id string) (runtimeio.SandboxStats, error) {
@@ -22,11 +23,16 @@ func (c *Client) Stats(ctx context.Context, id string) (runtimeio.SandboxStats, 
 // Called only with the lifecycle lock and a verified running VMM. A stop
 // intent is already pending, so opening a new user session is disallowed.
 func (c *Client) usage(ctx context.Context, id string) (runtimeio.SandboxStats, error) {
+	done := warmtrace.Start("vsock_connect")
 	g, err := connectGuest(ctx, c.backend.jail(id)+"/guest.sock")
+	done()
 	if err != nil {
 		return runtimeio.SandboxStats{}, err
 	}
-	return readStats(g, true)
+	done = warmtrace.Start("guest_sample")
+	stats, err := readStats(g, true)
+	done()
+	return stats, err
 }
 
 func readStats(g *guestConn, single bool) (runtimeio.SandboxStats, error) {

@@ -8,6 +8,7 @@ import (
 	"opensbx/internal/database"
 	"opensbx/internal/runtimeio"
 	"opensbx/internal/sandbox"
+	"opensbx/internal/warmtrace"
 
 	"github.com/moby/moby/api/types/container"
 	moby "github.com/moby/moby/client"
@@ -38,7 +39,9 @@ func (c *Client) HandleWarm(ctx context.Context, id string, action runtimeio.War
 			return err
 		}
 	}
+	done := warmtrace.Start("docker_inspect")
 	before, err := c.inspectWarm(ctx, row, idle)
+	done()
 	if err != nil {
 		return err
 	}
@@ -49,7 +52,9 @@ func (c *Client) HandleWarm(ctx context.Context, id string, action runtimeio.War
 		// Docker's default combined RAM + swap limit is twice the RAM limit.
 		// Raise both together; never expose a partially updated guest.
 		limits := container.Resources{Memory: target.MemoryBytes, MemorySwap: 2 * target.MemoryBytes, NanoCPUs: target.NanoCPUs}
+		done = warmtrace.Start("docker_resize")
 		update, err := c.cli.ContainerUpdate(ctx, id, moby.ContainerUpdateOptions{Resources: &limits})
+		done()
 		if err != nil {
 			return err
 		}
@@ -63,7 +68,9 @@ func (c *Client) HandleWarm(ctx context.Context, id string, action runtimeio.War
 		if !action.Ephemeral && !action.ProvisioningStarted.IsZero() {
 			sample.Go(func() { action.SampleBaseline(ctx, row, c.usage) })
 		}
+		done = warmtrace.Start("docker_verify")
 		after, err := c.inspectWarm(ctx, row, target)
+		done()
 		sample.Wait()
 		if err != nil {
 			return err
