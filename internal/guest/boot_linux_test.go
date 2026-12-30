@@ -51,6 +51,59 @@ func TestAgentConfigureRejectsInvalidConfigBeforeSystemSetup(t *testing.T) {
 	require.Empty(t, a.config)
 }
 
+func TestVolumesMountInsideGuestBeforeWorkloads(t *testing.T) {
+	f := newBootFixture(t)
+	cfg := gp.Config{Mounts: []sandbox.Mount{
+		{Volume: "cache", Destination: "/root/.npm"},
+		{Volume: "cache", Version: "snapshot", ReadOnly: true, Destination: "/opt/path/current"},
+	}}
+	f.stat = func(path string) (os.FileInfo, error) {
+		require.Contains(t, []string{"/dev/vda", "/dev/vdb", "/dev/vdc"}, path)
+		return nil, nil
+	}
+	require.NoError(t, f.configure(&f.agent, cfg))
+	require.Equal(t, []bootMount{
+		{"/dev/vdb", rootfs + "/root/.npm", "ext4", unix.MS_NODEV | unix.MS_NOSUID, ""},
+		{"/dev/vdc", rootfs + "/opt/path/current", "ext4", unix.MS_NODEV | unix.MS_NOSUID | unix.MS_RDONLY, ""},
+	}, f.mounts[5:7])
+	require.DirExists(t, f.dir+rootfs+"/root/.npm")
+	require.DirExists(t, f.dir+rootfs+"/opt/path/current")
+	cfg.Security = bootConfig().Security
+	require.ErrorIs(t, validateConfig(cfg), sandbox.ErrInvalidInput)
+	cfg.Mounts = cfg.Mounts[1:]
+	require.NoError(t, validateConfig(cfg))
+	for _, bad := range []string{"/etc/home", "/root/../etc", "/proc", "/dev/shm", "/", "relative"} {
+		cfg.Mounts[0].Destination = bad
+		require.ErrorIs(t, new(agent).configure(cfg), sandbox.ErrInvalidInput)
+	}
+}
+
+func TestVolumeTargetsCannotFollowImageSymlinks(t *testing.T) {
+	for _, link := range []string{"/root", "/root/.npm"} {
+		f := newBootFixture(t)
+		outside := t.TempDir()
+		require.NoError(t, os.MkdirAll(filepath.Dir(f.dir+rootfs+link), 0755))
+		require.NoError(t, os.Symlink(outside, f.dir+rootfs+link))
+		err := f.configure(&f.agent, gp.Config{Mounts: []sandbox.Mount{{Volume: "cache", Destination: "/root/.npm"}}})
+		require.ErrorContains(t, err, "unsafe volume target")
+		require.NoDirExists(t, outside+"/.npm")
+		require.NotContains(t, f.steps, "namespace")
+	}
+	for _, fail := range []string{"mkdir /rootfs/root", "mount /rootfs/root/.npm", "missing guest volume"} {
+		f := newBootFixture(t)
+		f.fail = fail
+		f.stat = func(path string) (os.FileInfo, error) {
+			if path == "/dev/vdb" && fail == "missing guest volume" {
+				return nil, os.ErrNotExist
+			}
+			return nil, nil
+		}
+		err := f.configure(&f.agent, gp.Config{Mounts: []sandbox.Mount{{Volume: "cache", Destination: "/root/.npm"}}})
+		require.Error(t, err)
+		require.NotContains(t, f.steps, "namespace")
+	}
+}
+
 type bootMount struct {
 	source, target, kind string
 	flags                uintptr

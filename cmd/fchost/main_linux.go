@@ -17,6 +17,7 @@ import (
 	"opensbx/internal/firecracker/fcnet"
 	"opensbx/internal/firecracker/host"
 	"opensbx/internal/firecracker/probe"
+	"opensbx/internal/sandbox"
 )
 
 func main() {
@@ -128,6 +129,9 @@ func (l launcher) run(args []string, input int, output io.Writer) error {
 	}
 	if disk != nil {
 		defer disk.Close()
+		for _, v := range req.Volumes {
+			defer v.File.Close()
+		}
 	}
 	if !host.ValidID(req.ID) || !host.ValidID(req.Token) {
 		return errors.New("invalid jail identity")
@@ -174,6 +178,22 @@ func (j jails) launch(ctx context.Context, r host.Request, owner int, preparing 
 	if st.Mode&unix.S_IFMT != unix.S_IFREG || int(st.Uid) != owner || st.Nlink != 1 || (!preparing && st.Size < 4096) || st.Mode&07777 != mode {
 		return network, errors.New("expected private disk owned by operator")
 	}
+	seen := map[[2]uint64]bool{{st.Dev, st.Ino}: true}
+	for _, v := range r.Volumes {
+		if err := unix.Fstat(int(v.File.Fd()), &st); err != nil {
+			return network, err
+		}
+		mode := uint32(0660)
+		if v.ReadOnly {
+			mode = 0640
+		}
+		key := [2]uint64{st.Dev, st.Ino}
+		if seen[key] || st.Mode&unix.S_IFMT != unix.S_IFREG || int(st.Uid) != owner || st.Nlink != 1 ||
+			st.Size != v.CapacityMiB<<20 || st.Mode&07777 != mode {
+			return network, errors.New("expected distinct private volume owned by operator")
+		}
+		seen[key] = true
+	}
 	dir := j.base + "/firecracker/" + r.ID
 	root := dir + "/root"
 	for _, path := range []string{dir, j.cgroups + "/opensbx/" + r.ID, j.networks + "/" + r.ID} {
@@ -190,7 +210,7 @@ func (j jails) launch(ctx context.Context, r host.Request, owner int, preparing 
 	if err := j.reserveJail(stage, dir, r, owner); err != nil {
 		return network, err
 	}
-	if err := j.bindDisk(root, disk, r.ReadOnly); err != nil {
+	if err := j.bindDisk(root+"/disk", disk, r.ReadOnly); err != nil {
 		return network, err
 	}
 	// During creation the private disk may still be copying. Only expose a
@@ -224,10 +244,18 @@ func (j jails) launch(ctx context.Context, r host.Request, owner int, preparing 
 			args = append(args, "--netns", network.Namespace)
 		}
 	}
+	drives := []map[string]any{{"drive_id": "rootfs", "path_on_host": drive, "is_root_device": false, "is_read_only": r.ReadOnly, "cache_type": "Writeback"}}
+	for i, v := range r.Volumes {
+		name := "volume" + strconv.Itoa(i)
+		if err := j.bindDisk(root+"/"+name, v.File, v.ReadOnly); err != nil {
+			return network, err
+		}
+		drives = append(drives, map[string]any{"drive_id": name, "path_on_host": "/" + name, "is_root_device": false, "is_read_only": v.ReadOnly, "cache_type": "Writeback"})
+	}
 	cfg := map[string]any{
 		"boot-source":    map[string]string{"kernel_image_path": "/kernel", "initrd_path": "/initramfs", "boot_args": "quiet reboot=k panic=1 pci=off"},
 		"machine-config": probe.MachineConfig(r.CPUs, r.Memory),
-		"drives":         []map[string]any{{"drive_id": "rootfs", "path_on_host": drive, "is_root_device": false, "is_read_only": r.ReadOnly, "cache_type": "Writeback"}},
+		"drives":         drives,
 		"vsock":          map[string]any{"guest_cid": 3, "uds_path": "/guest.sock"},
 	}
 	if r.Network {
@@ -273,15 +301,15 @@ func (j jails) reserveJail(stage, dir string, r host.Request, owner int) error {
 	return os.Mkdir(dir+"/root", 0711)
 }
 
-func (j jails) bindDisk(root string, disk *os.File, readOnly bool) error {
-	if err := os.WriteFile(root+"/disk", nil, 0600); err != nil {
+func (j jails) bindDisk(target string, disk *os.File, readOnly bool) error {
+	if err := os.WriteFile(target, nil, 0600); err != nil {
 		return err
 	}
-	if err := j.mount(fmt.Sprintf("/proc/self/fd/%d", disk.Fd()), root+"/disk", "", unix.MS_BIND, ""); err != nil {
+	if err := j.mount(fmt.Sprintf("/proc/self/fd/%d", disk.Fd()), target, "", unix.MS_BIND, ""); err != nil {
 		return err
 	}
 	if readOnly {
-		return j.mount("", root+"/disk", "", unix.MS_BIND|unix.MS_REMOUNT|unix.MS_RDONLY|unix.MS_NODEV|unix.MS_NOSUID|unix.MS_NOEXEC, "")
+		return j.mount("", target, "", unix.MS_BIND|unix.MS_REMOUNT|unix.MS_RDONLY|unix.MS_NODEV|unix.MS_NOSUID|unix.MS_NOEXEC, "")
 	}
 	return nil
 }
@@ -357,10 +385,16 @@ func (j jails) remove(ctx context.Context, r host.Request, owner int) error {
 	}
 	// A mount reference can outlive the last process in the cgroup. Keep
 	// the UID reservation and ownership proof until the disk really unmounts.
-	disk := dir + "/root/disk"
-	err = waitNotBusy(ctx, func() error { return j.unmount(disk, unix.UMOUNT_NOFOLLOW) })
-	if err != nil && !errors.Is(err, unix.EINVAL) && !errors.Is(err, unix.ENOENT) {
-		return fmt.Errorf("unmount VMM disk: %w", err)
+	// A partially launched jail may have no config. Probe every fixed slot.
+	disks := []string{dir + "/root/disk"}
+	for i := range sandbox.MaxMounts {
+		disks = append(disks, dir+"/root/volume"+strconv.Itoa(i))
+	}
+	for _, disk := range disks {
+		err = waitNotBusy(ctx, func() error { return j.unmount(disk, unix.UMOUNT_NOFOLLOW) })
+		if err != nil && !errors.Is(err, unix.EINVAL) && !errors.Is(err, unix.ENOENT) {
+			return fmt.Errorf("unmount VMM disk: %w", err)
+		}
 	}
 	if err := j.removeNetwork(ctx, r.ID); err != nil {
 		return fmt.Errorf("remove VMM network: %w", err)

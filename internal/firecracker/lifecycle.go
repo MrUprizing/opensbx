@@ -16,6 +16,7 @@ import (
 	"golang.org/x/sys/unix"
 	"opensbx/internal/database"
 	"opensbx/internal/firecracker/host"
+	"opensbx/internal/firecracker/rootfs"
 	"opensbx/internal/runtimeio"
 	"opensbx/internal/sandbox"
 )
@@ -23,6 +24,9 @@ import (
 func (c *Client) Create(ctx context.Context, req runtimeio.CreateSandboxRequest) (result runtimeio.CreateSandboxResponse, err error) {
 	if err := req.ValidateIdentity(); err != nil {
 		return result, err
+	}
+	if req.Warm && len(req.Mounts) != 0 || len(req.Mounts) > sandbox.MaxMounts {
+		return result, sandbox.ErrInvalidInput
 	}
 	leave, err := c.lifecycle.BeginCreate(ctx)
 	if err != nil {
@@ -55,7 +59,7 @@ func (c *Client) Create(ctx context.Context, req runtimeio.CreateSandboxRequest)
 	deadline := time.Now().Add(req.TTL())
 	op := database.Operation{RuntimeKind: kind, ID: kind + ":" + id, PublicID: req.PublicID, NativeID: id, Token: r.Token, Kind: "create", Deadline: &deadline}
 	op.PublicName = cmp.Or(req.Name, op.PublicID)
-	if err = c.repo.BeginCreate(op); err != nil {
+	if err = c.repo.BeginCreate(op, req.Mounts...); err != nil {
 		return result, err
 	}
 	if err = os.Mkdir(c.path(id), 0700); err != nil {
@@ -73,15 +77,21 @@ func (c *Client) Create(ctx context.Context, req runtimeio.CreateSandboxRequest)
 		}
 	}()
 	m := &instance{Request: r, Image: req.Image, BootOperation: op.ID}
+	m.Guest.Security = req.Security
 	disk, err := c.clone(ctx, filepath.Join(c.dir, "rootfs"), req.Image, c.disk(id), func(staged *os.File) error {
-		return c.backend.start(ctx, m, staged, true)
+		return c.launch(ctx, op.PublicID, m, staged, true)
 	})
 	if err != nil {
 		return result, err
 	}
 	defer disk.File.Close()
 	m.Guest.Env = append(disk.Config.Env, req.Env...)
-	m.Guest.WorkingDir, m.Guest.User, m.Guest.Security = disk.Config.WorkingDir, disk.Config.User, req.Security
+	m.Guest.WorkingDir, m.Guest.User = disk.Config.WorkingDir, disk.Config.User
+	if r.ReadOnly && len(m.Guest.Mounts) != 0 {
+		if err = rootfs.PrepareReadOnly(ctx, c.disk(id), m.Guest.Mounts); err != nil {
+			return result, err
+		}
+	}
 	if err = c.finishBoot(ctx, m, disk.File); err != nil {
 		return result, err
 	}
@@ -181,7 +191,7 @@ func (c *Client) start(ctx context.Context, id, action string) (result runtimeio
 		}
 	}()
 	// Tear down a stale jail even if the VMM crashed without an API socket.
-	if err = c.removeNative(ctx, id, row.AttemptToken); err != nil {
+	if err = c.removeNative(ctx, *op); err != nil {
 		return result, err
 	}
 	m.BootOperation = op.ID
@@ -190,7 +200,7 @@ func (c *Client) start(ctx context.Context, id, action string) (result runtimeio
 		return result, err
 	}
 	defer disk.Close()
-	if err = c.backend.start(ctx, m, disk, false); err != nil {
+	if err = c.launch(ctx, row.ID, m, disk, false); err != nil {
 		return result, err
 	}
 	if err = c.finishBoot(ctx, m, nil); err != nil {

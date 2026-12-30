@@ -31,6 +31,26 @@ case " $(busybox cat /proc/cmdline) " in
       -cf - -C /rootfs . | busybox head -c 4294967808 | busybox tee /dev/vdb | busybox wc -c) ||
       [ "$size" -gt 4294967296 ]
     ;;
+  *" opensbx.prepare "*)
+    # Only a private clone is writable. Walk each validated component before
+    # descending: the image must never redirect mkdir into the initramfs.
+    busybox mount -t ext4 -o rw,nodev,nosuid,noexec /dev/vda /rootfs
+    while :; do
+      IFS= read -r dest || exit 1
+      [ "$dest" != end ] || break
+      target=/rootfs
+      while [ -n "$dest" ]; do
+        rest=${dest#/}
+        part=${rest%%/*}
+        case "$part" in ''|.|..|*[!a-zA-Z0-9_.-]*) exit 1 ;; esac
+        dest=${rest#"$part"}
+        target=$target/$part
+        [ ! -L "$target" ] || exit 1
+        [ -d "$target" ] || busybox mkdir "$target"
+      done
+    done </dev/vdb
+    size=0
+    ;;
   *) exit 1 ;;
 esac
 busybox umount /rootfs

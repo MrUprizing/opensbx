@@ -73,7 +73,13 @@ func configureGuest(ctx context.Context, jail string, config gp.Config, attach b
 					return fmt.Errorf("attach verified rootfs: %w", err)
 				}
 			}
-			_, err = g.call(gp.Frame{Kind: "configure", Config: &config}, "ok")
+			kind := "configure"
+			if len(config.Mounts) != 0 {
+				// An older init must reject the boot instead of silently
+				// running a workload without its requested disks.
+				kind = "configureVolumes"
+			}
+			_, err = g.call(gp.Frame{Kind: kind, Config: &config}, "ok")
 			return err
 		}
 		select {

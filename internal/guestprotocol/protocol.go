@@ -28,6 +28,7 @@ const (
 
 type Config struct {
 	Env                                     []string
+	Mounts                                  []sandbox.Mount `json:",omitempty"`
 	User, WorkingDir, Address, Gateway, DNS string
 	Security                                sandbox.SecurityPolicy
 }

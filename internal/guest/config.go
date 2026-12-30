@@ -21,6 +21,9 @@ import (
 
 func validateConfig(c gp.Config) error {
 	p := c.Security
+	if err := sandbox.ValidateMounts(c.Mounts, p); err != nil {
+		return err
+	}
 	if p.Version > 1 || p.Version < 0 || p.StorageMiB != 0 ||
 		(p.Profile != "" && p.Profile != "compatible" && p.Profile != "restricted") ||
 		(p.Network != "" && p.Network != "none" && p.Network != "default") {

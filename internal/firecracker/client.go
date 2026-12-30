@@ -86,7 +86,8 @@ func (c *Client) Ping(ctx context.Context) error {
 
 func (c *Client) Capabilities(ctx context.Context) (sandbox.Capabilities, error) {
 	return sandbox.Capabilities{Runtime: kind, Version: probe.Version, Platform: sandbox.Platform{OS: "linux", Architecture: runtime.GOARCH},
-		Pause: true, Snapshots: true, Workspace: true, Security: sandbox.SecurityCapabilities{NetworkNone: true, ReadOnly: true, BoundedTmp: true, DropAllCapabilities: true, NoNewPrivileges: true, PIDs: true}}, ctx.Err()
+		Volumes: sandbox.VolumeCapabilities{Enabled: true, Quota: true, Versions: true},
+		Pause:   true, Snapshots: true, Workspace: true, Security: sandbox.SecurityCapabilities{NetworkNone: true, ReadOnly: true, BoundedTmp: true, DropAllCapabilities: true, NoNewPrivileges: true, PIDs: true}}, ctx.Err()
 }
 
 func (c *Client) Materialize(ctx context.Context, image sandbox.Image) (string, error) {

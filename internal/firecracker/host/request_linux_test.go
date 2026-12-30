@@ -12,7 +12,55 @@ import (
 	"github.com/stretchr/testify/require"
 	"golang.org/x/sys/unix"
 	"opensbx/internal/firecracker/probe"
+	"opensbx/internal/sandbox"
 )
+
+func TestVolumeDescriptorsAreBoundedOrderedAndCloseOnExec(t *testing.T) {
+	dir := t.TempDir()
+	root, err := os.CreateTemp(dir, "root")
+	require.NoError(t, err)
+	defer root.Close()
+	r := Request{ID: strings.Repeat("a", 32), Token: strings.Repeat("b", 32), CPUs: 1, Memory: 256}
+	for i := range sandbox.MaxMounts {
+		f, err := os.CreateTemp(dir, "disk")
+		require.NoError(t, err)
+		defer f.Close()
+		r.Volumes = append(r.Volumes, Volume{CapacityMiB: int64(i + 1), ReadOnly: i%2 == 0, File: f})
+	}
+	require.NoError(t, r.Validate())
+	input, err := requestSocket(r, root)
+	require.NoError(t, err)
+	defer input.Close()
+	got, disk, err := Receive(int(input.Fd()), true)
+	require.NoError(t, err)
+	defer disk.Close()
+	require.Len(t, got.Volumes, sandbox.MaxMounts)
+	for i, v := range got.Volumes {
+		defer v.File.Close()
+		expected, err := r.Volumes[i].File.Stat()
+		require.NoError(t, err)
+		received, err := v.File.Stat()
+		require.NoError(t, err)
+		require.True(t, os.SameFile(expected, received))
+		require.Equal(t, r.Volumes[i].ReadOnly, v.ReadOnly)
+		flags, err := unix.FcntlInt(v.File.Fd(), unix.F_GETFD, 0)
+		require.NoError(t, err)
+		require.NotZero(t, flags&unix.FD_CLOEXEC)
+	}
+	r.ReadOnly = true
+	require.Error(t, r.Validate())
+	r.ReadOnly = false
+	r.Volumes = append(r.Volumes, r.Volumes[0])
+	require.Error(t, r.Validate())
+	_, err = requestSocket(r, root)
+	require.Error(t, err)
+	r.Volumes = []Volume{{CapacityMiB: MaxVolumeMiB + 1}}
+	require.Error(t, r.Validate())
+	_, err = requestSocket(r, root)
+	require.Error(t, err)
+	_, err = requestSocket(r, nil)
+	require.Error(t, err)
+}
 
 func TestRequestPinsOriginalDiskAndRejectsUnexpectedFDs(t *testing.T) {
 	disk, err := os.CreateTemp(t.TempDir(), "disk")
@@ -54,6 +102,9 @@ func TestRejectMalformedHostPackets(t *testing.T) {
 		{"{}" + strings.Repeat(" ", maxRequest), nil},
 		{"{}", []int{1, 1}},
 		{"{}", []int{1, 1, 1}},
+		{`{"Volumes":[{"CapacityMiB":1}]}`, []int{1}},
+		{`{"Volumes":[{"CapacityMiB":1}]}`, nil},
+		{"{}", []int{1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1}},
 	} {
 		pair, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_SEQPACKET|unix.SOCK_CLOEXEC, 0)
 		require.NoError(t, err)

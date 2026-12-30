@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"strconv"
+	"strings"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -92,6 +93,42 @@ func (b bootOps) mountSystem(readOnly bool) error {
 		b.sleep(time.Millisecond)
 	}
 	return errors.New("missing guest root disk /dev/vda")
+}
+
+// The trusted init is still the only userspace process resolving paths here.
+// Validate every ancestor separately, including on restart after guest writes.
+func (b bootOps) mountVolumes(mounts []sandbox.Mount) error {
+	deadline := b.now().Add(5 * time.Second)
+	for i, m := range mounts {
+		target := rootfs
+		for part := range strings.SplitSeq(m.Destination[1:], "/") {
+			target += "/" + part
+			if err := b.mkdir(target, 0755); err != nil && !errors.Is(err, os.ErrExist) {
+				return err
+			}
+			if info, err := b.lstat(target); err != nil || !info.IsDir() {
+				return fmt.Errorf("unsafe volume target %s", target)
+			}
+		}
+		device := fmt.Sprintf("/dev/vd%c", 'b'+i)
+		for {
+			if _, err := b.stat(device); err == nil {
+				break
+			}
+			if !b.now().Before(deadline) {
+				return fmt.Errorf("missing guest volume %s", device)
+			}
+			b.sleep(time.Millisecond)
+		}
+		flags := uintptr(unix.MS_NODEV | unix.MS_NOSUID)
+		if m.ReadOnly {
+			flags |= unix.MS_RDONLY
+		}
+		if err := b.mountFS(device, target, "ext4", flags, ""); err != nil {
+			return fmt.Errorf("mount volume at %s: %w", m.Destination, err)
+		}
+	}
+	return nil
 }
 
 func (b bootOps) mountDevices() error {
@@ -211,6 +248,9 @@ func (b bootOps) configure(a *agent, c gp.Config) error {
 	defer root.Close()
 	user, err := resolveUser(root, c.User)
 	if err != nil {
+		return err
+	}
+	if err := b.mountVolumes(c.Mounts); err != nil {
 		return err
 	}
 	if err := b.network(c); err != nil {

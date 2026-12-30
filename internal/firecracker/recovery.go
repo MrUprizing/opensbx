@@ -78,7 +78,7 @@ func (c *Client) reconcile(ctx context.Context, op database.Operation) error {
 			}
 		}
 	}
-	if err := c.removeNative(ctx, id, op.Token); err != nil {
+	if err := c.removeNative(ctx, op); err != nil {
 		return runtimeio.DeferRecovery(err)
 	}
 	if deleting {
@@ -104,14 +104,33 @@ func (c *Client) reconcile(ctx context.Context, op database.Operation) error {
 	return nil
 }
 
-func (c *Client) removeNative(ctx context.Context, id, token string) error {
+func (c *Client) removeNative(ctx context.Context, op database.Operation) error {
 	// The VMM already has its disk open. Revoke the ACL before the helper
 	// releases the UID, including on recovery of a partially launched jail.
 	// A failed clone or an interrupted delete may have no disk at all.
-	if err := revokeDiskAccess(c.disk(id)); err != nil && !errors.Is(err, os.ErrNotExist) {
+	if err := revokeDiskAccess(c.disk(op.NativeID)); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	return c.backend.remove(ctx, id, token)
+	mounts, err := c.repo.WithContext(ctx).VolumeMounts(op.PublicID)
+	if err != nil {
+		return err
+	}
+	for _, m := range mounts {
+		if err := c.revokeVolume(op.NativeID, m); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	if err := c.backend.remove(ctx, op.NativeID, op.Token); err != nil {
+		return err
+	}
+	for _, m := range mounts {
+		if m.ReadOnly {
+			if err := os.Remove(c.readerDisk(op.NativeID, m.Ref)); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 func revokeDiskAccess(path string) error {
@@ -120,6 +139,10 @@ func revokeDiskAccess(path string) error {
 		return err
 	}
 	defer f.Close()
+	return revokeFileAccess(f)
+}
+
+func revokeFileAccess(f *os.File) error {
 	var st unix.Stat_t
 	if err := unix.Fstat(int(f.Fd()), &st); err != nil {
 		return err
@@ -131,7 +154,7 @@ func revokeDiskAccess(path string) error {
 	if err := f.Chmod(0600); err != nil {
 		return err
 	}
-	err = unix.Fremovexattr(int(f.Fd()), "system.posix_acl_access")
+	err := unix.Fremovexattr(int(f.Fd()), "system.posix_acl_access")
 	if errors.Is(err, unix.ENODATA) || errors.Is(err, unix.ENOTSUP) {
 		return nil
 	}

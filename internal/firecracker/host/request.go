@@ -25,12 +25,23 @@ import (
 
 const Base = "/srv/opensbx"
 
+const MaxVolumeMiB = 1 << 20
+
+// Volume disks follow the root descriptor in the same packet. The caller
+// supplies no jail paths, device names or mount options.
+type Volume struct {
+	CapacityMiB int64
+	ReadOnly    bool
+	File        *os.File `json:"-"`
+}
+
 type Request struct {
 	ID, Token         string
 	CPUs              int
 	Memory            int64
 	ReadOnly, Network bool
 	Ports             []string
+	Volumes           []Volume `json:",omitempty"`
 }
 
 func ValidID(id string) bool {
@@ -47,6 +58,14 @@ func (r Request) Validate() error {
 	}
 	if len(r.Ports) > 128 || !r.Network && len(r.Ports) > 0 {
 		return errors.New("invalid microVM port configuration")
+	}
+	if len(r.Volumes) > sandbox.MaxMounts {
+		return errors.New("too many Firecracker volumes")
+	}
+	for _, v := range r.Volumes {
+		if v.CapacityMiB < 1 || v.CapacityMiB > MaxVolumeMiB || r.ReadOnly && !v.ReadOnly {
+			return errors.New("invalid Firecracker volume configuration")
+		}
 	}
 	_, err := sandbox.ParsePorts(r.Ports)
 	return err
@@ -72,6 +91,19 @@ func (r Request) UID() int {
 const maxRequest = 16 << 10
 
 func requestSocket(request Request, disk *os.File) (*os.File, error) {
+	if len(request.Volumes) > sandbox.MaxMounts || disk == nil && len(request.Volumes) != 0 {
+		return nil, errors.New("invalid Firecracker volume count")
+	}
+	var fds []int
+	if disk != nil {
+		fds = append(fds, int(disk.Fd()))
+		for _, v := range request.Volumes {
+			if v.File == nil {
+				return nil, errors.New("missing Firecracker volume")
+			}
+			fds = append(fds, int(v.File.Fd()))
+		}
+	}
 	data, err := json.Marshal(request)
 	if err != nil {
 		return nil, err
@@ -86,10 +118,11 @@ func requestSocket(request Request, disk *os.File) (*os.File, error) {
 	defer unix.Close(pair[0])
 	var rights []byte
 	if disk != nil {
-		rights = unix.UnixRights(int(disk.Fd()))
+		rights = unix.UnixRights(fds...)
 	}
 	err = unix.Sendmsg(pair[0], data, rights, nil, unix.MSG_NOSIGNAL)
 	runtime.KeepAlive(disk)
+	runtime.KeepAlive(request)
 	if err != nil {
 		unix.Close(pair[1])
 		return nil, err
@@ -98,10 +131,10 @@ func requestSocket(request Request, disk *os.File) (*os.File, error) {
 }
 
 // Receive rejects incomplete packets and unexpected descriptors before the
-// privileged helper mutates anything. The caller owns the returned file.
+// privileged helper mutates anything. The caller owns all returned files.
 func Receive(fd int, wantDisk bool) (Request, *os.File, error) {
 	var req Request
-	data, oob := make([]byte, maxRequest), make([]byte, unix.CmsgSpace(4))
+	data, oob := make([]byte, maxRequest), make([]byte, unix.CmsgSpace(4*(1+sandbox.MaxMounts)))
 	n, oobn, flags, _, err := unix.Recvmsg(fd, data, oob, unix.MSG_CMSG_CLOEXEC|unix.MSG_DONTWAIT)
 	if err != nil {
 		return req, nil, err
@@ -115,27 +148,30 @@ func decodeRequest(data, oob []byte, flags int, wantDisk bool) (Request, *os.Fil
 	if err != nil {
 		return req, nil, err
 	}
-	var disk *os.File
-	if len(msgs) == 1 {
-		fds, err := unix.ParseUnixRights(&msgs[0])
+	var fds []int
+	invalid := flags&(unix.MSG_TRUNC|unix.MSG_CTRUNC) != 0 || len(msgs) > 1
+	for i := range msgs {
+		rights, err := unix.ParseUnixRights(&msgs[i])
 		if err != nil {
-			return req, nil, err
+			invalid = true
+			continue
 		}
-		if len(fds) != 1 {
-			for _, f := range fds {
-				unix.Close(f)
-			}
-			return req, nil, errors.New("expected one Firecracker disk")
-		}
-		disk = os.NewFile(uintptr(fds[0]), "disk")
+		fds = append(fds, rights...)
 	}
-	if flags&(unix.MSG_TRUNC|unix.MSG_CTRUNC) != 0 || len(msgs) > 1 || (disk != nil) != wantDisk || json.Unmarshal(data, &req) != nil {
-		if disk != nil {
-			disk.Close()
+	if invalid || json.Unmarshal(data, &req) != nil || len(req.Volumes) > sandbox.MaxMounts ||
+		wantDisk && len(fds) != 1+len(req.Volumes) || !wantDisk && (len(fds) != 0 || len(req.Volumes) != 0) {
+		for _, fd := range fds {
+			unix.Close(fd)
 		}
 		return Request{}, nil, errors.New("invalid Firecracker host request")
 	}
-	return req, disk, nil
+	if !wantDisk {
+		return req, nil, nil
+	}
+	for i := range req.Volumes {
+		req.Volumes[i].File = os.NewFile(uintptr(fds[i+1]), "volume")
+	}
+	return req, os.NewFile(uintptr(fds[0]), "disk"), nil
 }
 
 func Run(ctx context.Context, action string, request Request, disk *os.File) (fcnet.Config, error) {
@@ -161,6 +197,14 @@ func runHelper(ctx context.Context, action string, request Request, disk *os.Fil
 		}
 		if action == "launch" {
 			if err := GrantDisk(ctx, request, disk); err != nil {
+				return network, err
+			}
+		}
+		for _, v := range request.Volumes {
+			if v.File == nil {
+				return network, errors.New("missing Firecracker volume")
+			}
+			if err := GrantDisk(ctx, Request{ID: request.ID, ReadOnly: v.ReadOnly}, v.File); err != nil {
 				return network, err
 			}
 		}

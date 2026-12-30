@@ -79,7 +79,7 @@ func (h host) format(ctx context.Context, t *tree, spool, disk *os.File) error {
 	if err := spool.Close(); err != nil {
 		return err
 	}
-	_, err = h.convert(ctx, stage, disk.Name(), archive.Name(), false)
+	_, err = h.convert(ctx, stage, disk.Name(), archive.Name(), "import")
 	return err
 }
 
@@ -88,8 +88,18 @@ func (h host) copyDisk(ctx context.Context, dst, src *os.File) error {
 	if err != nil {
 		return err
 	}
+	return h.copySparse(ctx, dst, src, size)
+}
+
+// CopyVolume preserves holes in a quiescent volume. Volume capacities are
+// independent of the OCI conversion limit on root disks.
+func CopyVolume(ctx context.Context, dst, src *os.File, size int64) error {
+	return localHost().copySparse(ctx, dst, src, size)
+}
+
+func (h host) copySparse(ctx context.Context, dst, src *os.File, size int64) error {
 	if h.reflink(dst, src) {
-		return nil
+		return ctx.Err()
 	}
 	// Preserve holes on hosts without FICLONE (including cross-device copies).
 	if err := dst.Truncate(size); err != nil {
@@ -132,7 +142,7 @@ func diskChunks(ctx context.Context, src *os.File, size, lane, lanes int64, visi
 			}
 		}
 	}
-	if current, err := diskSize(src); err != nil || current != size {
+	if current, err := src.Stat(); err != nil || current.Size() != size {
 		return errors.New("disk size changed during verification")
 	}
 	return ctx.Err()
@@ -182,7 +192,7 @@ func (h host) export(ctx context.Context, disk string, dst io.Writer) error {
 	if err := out.Truncate(images.MaxSnapshotBytes + 512); err != nil {
 		return err
 	}
-	n, err := h.convert(ctx, stage, clone.Name(), out.Name(), true)
+	n, err := h.convert(ctx, stage, clone.Name(), out.Name(), "export")
 	if err != nil {
 		return err
 	}
@@ -196,14 +206,40 @@ func (h host) export(ctx context.Context, disk string, dst io.Writer) error {
 	return err
 }
 
+// PrepareReadOnly runs only on private copies, before granting VMM access.
+// ext4 needs a writable device to replay its journal. The same offline VM
+// can also create missing mount points in a new read-only root disk.
+func PrepareReadOnly(ctx context.Context, disk string, mounts []sandbox.Mount) error {
+	if err := sandbox.ValidateMounts(mounts, sandbox.SecurityPolicy{ReadOnly: true}); err != nil {
+		return err
+	}
+	stage := filepath.Dir(disk)
+	input, err := os.CreateTemp(stage, ".targets-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(input.Name())
+	defer input.Close()
+	for _, m := range mounts {
+		if _, err := fmt.Fprintln(input, m.Destination); err != nil {
+			return err
+		}
+	}
+	if _, err := fmt.Fprintln(input, "end"); err != nil {
+		return err
+	}
+	if err := input.Truncate(16 << 10); err != nil {
+		return err
+	}
+	_, err = localHost().convert(ctx, stage, disk, input.Name(), "prepare")
+	return err
+}
+
 // The converter has no network, API socket, shared host filesystem or guest
 // agent. Only disposable files are attached. A clean VMM exit can also mean
 // a guest panic, so require the completion record written after unmount.
-func (h host) convert(ctx context.Context, stage, disk, archive string, export bool) (int64, error) {
-	mode := "import"
-	if export {
-		mode = "export"
-	}
+func (h host) convert(ctx context.Context, stage, disk, archive, mode string) (int64, error) {
+	export := mode == "export"
 	result, err := h.createTemp(stage, ".result-*")
 	if err != nil {
 		return 0, err

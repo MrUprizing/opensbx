@@ -127,9 +127,9 @@ func (a *agent) handle(f *os.File, req gp.Frame) error {
 	case a.closing:
 		a.mu.Unlock()
 		return errors.New("guest shutting down")
-	case req.Kind == "configure":
+	case req.Kind == "configure" || req.Kind == "configureVolumes":
 		defer a.mu.Unlock()
-		if a.attempted || req.Config == nil {
+		if a.attempted || req.Config == nil || (req.Kind == "configureVolumes") != (len(req.Config.Mounts) != 0) {
 			return sandbox.ErrInvalidInput
 		}
 		a.attempted = true

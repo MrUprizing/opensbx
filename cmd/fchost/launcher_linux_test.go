@@ -76,7 +76,11 @@ func (f *jailFixture) invoke(t *testing.T, action string) (fcnet.Config, error) 
 	require.NoError(t, err)
 	var rights []byte
 	if action == "launch" || action == "prepare" {
-		rights = unix.UnixRights(int(f.disk.Fd()))
+		fds := []int{int(f.disk.Fd())}
+		for _, v := range f.req.Volumes {
+			fds = append(fds, int(v.File.Fd()))
+		}
+		rights = unix.UnixRights(fds...)
 	}
 	require.NoError(t, unix.Sendmsg(pair[0], packet, rights, nil, 0))
 	var out bytes.Buffer
@@ -88,6 +92,78 @@ func (f *jailFixture) invoke(t *testing.T, action string) (fcnet.Config, error) 
 	}
 	require.NoError(t, json.Unmarshal(out.Bytes(), &cfg))
 	return cfg, nil
+}
+
+func TestJailPinsDistinctDisksAndRetainsUIDUntilAllUnmount(t *testing.T) {
+	f := newJail(t)
+	for _, ro := range []bool{false, true} {
+		volume, err := os.CreateTemp(f.base, "volume")
+		require.NoError(t, err)
+		defer volume.Close()
+		require.NoError(t, volume.Truncate(1<<20))
+		mode := os.FileMode(0660)
+		if ro {
+			mode = 0640
+		}
+		require.NoError(t, volume.Chmod(mode))
+		f.req.Volumes = append(f.req.Volumes, host.Volume{CapacityMiB: 1, ReadOnly: ro, File: volume})
+	}
+	f.req.Volumes[0].CapacityMiB = 2
+	_, err := f.invoke(t, "launch")
+	require.ErrorContains(t, err, "private volume")
+	require.NoDirExists(t, f.dir)
+	f.req.Volumes[0].CapacityMiB = 1
+	version := f.req.Volumes[1]
+	f.req.Volumes[1] = f.req.Volumes[0]
+	_, err = f.invoke(t, "launch")
+	require.ErrorContains(t, err, "distinct")
+	require.NoDirExists(t, f.dir)
+	f.req.Volumes[1] = version
+	f.publish = func(context.Context, string, int, int) error { return nil }
+	var binds []string
+	var remounts []string
+	f.mount = func(source, target, _ string, flags uintptr, _ string) error {
+		if flags&unix.MS_REMOUNT != 0 {
+			require.NotZero(t, flags&unix.MS_RDONLY)
+			remounts = append(remounts, target)
+		} else {
+			expected := []*os.File{f.disk, f.req.Volumes[0].File, version.File}[len(binds)]
+			require.True(t, os.SameFile(statFile(t, expected.Name()), statFile(t, source)))
+			binds = append(binds, target)
+		}
+		return nil
+	}
+	_, err = f.invoke(t, "launch")
+	require.NoError(t, err)
+	require.Equal(t, []string{f.root + "/disk", f.root + "/volume0", f.root + "/volume1"}, binds)
+	require.Equal(t, []string{f.root + "/volume1"}, remounts)
+	var cfg struct {
+		Drives []map[string]any `json:"drives"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(mustReadFile(t, f.root+"/config.json")), &cfg))
+	require.Len(t, cfg.Drives, 3)
+	for i, vol := range f.req.Volumes {
+		require.Equal(t, fmt.Sprintf("/volume%d", i), cfg.Drives[i+1]["path_on_host"])
+		require.Equal(t, vol.ReadOnly, cfg.Drives[i+1]["is_read_only"])
+	}
+	f.req.Volumes = nil // recovery has no launch request
+	f.unmount = func(path string, flags int) error {
+		require.Equal(t, unix.UMOUNT_NOFOLLOW, flags)
+		if path == f.root+"/volume1" {
+			return unix.EPERM
+		}
+		return unix.EINVAL
+	}
+	_, err = f.invoke(t, "remove")
+	require.ErrorIs(t, err, unix.EPERM)
+	require.FileExists(t, f.dir+"/owner")
+	uid, err := os.Readlink(f.reservation)
+	require.NoError(t, err)
+	require.Equal(t, f.req.ID, uid)
+	f.unmount = func(string, int) error { return unix.ENOENT }
+	_, err = f.invoke(t, "remove")
+	require.NoError(t, err)
+	require.NoDirExists(t, f.dir)
 }
 
 func TestLauncherPreflight(t *testing.T) {
@@ -327,7 +403,7 @@ func TestReserveJailCannotReplaceConcurrentOwner(t *testing.T) {
 	_, err := os.Lstat(f.reservation)
 	require.ErrorIs(t, err, os.ErrNotExist)
 	f.mount = nil
-	require.ErrorIs(t, f.bindDisk(f.root, f.disk, false), os.ErrNotExist)
+	require.ErrorIs(t, f.bindDisk(f.root+"/disk", f.disk, false), os.ErrNotExist)
 }
 
 func TestRemovalRequiresProofAtEveryRetry(t *testing.T) {
