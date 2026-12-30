@@ -107,6 +107,22 @@ func createSchema(tx *gorm.DB) error {
 			CREATE UNIQUE INDEX idx_operations_runtime_name
 				ON operations(runtime_kind, public_name) WHERE public_name <> '';
 			CREATE INDEX idx_pending_capture ON sandboxes(runtime_kind, snapshot_retry_at, id) WHERE snapshot_status = 'pending';
+			CREATE INDEX idx_automatic_versions ON snapshots(sandbox_id, created_at DESC, id)
+				WHERE ready = 1 AND [trigger] IN ('stop','ttl');
+			CREATE TRIGGER replace_last_snapshot AFTER UPDATE OF ready ON snapshots
+				WHEN OLD.ready = 1 AND NEW.ready = 0 AND EXISTS
+					(SELECT 1 FROM sandboxes WHERE id = OLD.sandbox_id AND last_snapshot_id = OLD.id)
+				BEGIN
+					UPDATE sandboxes SET last_snapshot_id = COALESCE((
+						SELECT id FROM snapshots WHERE sandbox_id = OLD.sandbox_id
+							AND ready = 1 AND [trigger] IN ('stop','ttl')
+						ORDER BY created_at DESC, id LIMIT 1), '')
+					WHERE id = OLD.sandbox_id;
+					UPDATE sandboxes SET
+						snapshot_status = CASE WHEN last_snapshot_id = '' THEN '' ELSE 'ready' END,
+						snapshot_trigger = COALESCE((SELECT [trigger] FROM snapshots WHERE id = last_snapshot_id), '')
+					WHERE id = OLD.sandbox_id AND snapshot_status = 'ready';
+				END;
 			CREATE TRIGGER delete_sandbox_tags AFTER DELETE ON sandboxes
 				BEGIN DELETE FROM sandbox_tags WHERE sandbox_id = OLD.id; END;
 			CREATE UNIQUE INDEX idx_volume_writer ON volume_attachments(volume_id) WHERE read_only = 0;

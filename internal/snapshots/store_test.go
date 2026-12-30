@@ -18,6 +18,7 @@ import (
 	"opensbx/internal/testsupport"
 
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 type exportFunc func(context.Context, sandbox.SandboxID, io.Writer) (sandbox.ResourceLimits, error)
@@ -40,6 +41,12 @@ func rootFS(_ context.Context, _ sandbox.SandboxID, dst io.Writer) (sandbox.Reso
 
 func newStore(t *testing.T) *Store {
 	t.Helper()
+	store, _ := storeWithDB(t)
+	return store
+}
+
+func storeWithDB(t *testing.T) (*Store, *gorm.DB) {
+	t.Helper()
 	ctx := t.Context()
 	dir := t.TempDir()
 	db := database.New(filepath.Join(dir, "test.db"))
@@ -60,7 +67,7 @@ func newStore(t *testing.T) *Store {
 	store, err := Open(ctx, filepath.Join(dir, "snapshots"), repo, catalog, sandbox.Capabilities{Runtime: "docker",
 		Platform: sandbox.Platform{OS: platform.OS, Architecture: platform.Architecture}}, exportFunc(rootFS), 10<<30)
 	require.NoError(t, err)
-	return store
+	return store, db
 }
 
 func TestSnapshotIndependentOfSourceAndCatalog(t *testing.T) {

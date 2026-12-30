@@ -146,3 +146,99 @@ func TestRetentionDefersFailedFilesystemCleanup(t *testing.T) {
 	require.NoError(t, err)
 	require.NoDirExists(t, filepath.Join(dir, string(snap.ID)))
 }
+
+func TestRetentionRollsBackWhenEvictionFails(t *testing.T) {
+	s, db := storeWithDB(t)
+	ctx := t.Context()
+	first := captureAutomatic(t, s)
+	s.budget = first.Size
+	job := queueCapture(t, s, "ttl")
+	require.NoError(t, db.Exec(`CREATE TRIGGER refuse_eviction BEFORE UPDATE OF ready ON snapshots
+		WHEN OLD.ready = 1 BEGIN SELECT RAISE(ABORT, 'eviction failed'); END`).Error)
+	_, _, err := s.capture(ctx, "source", "", nil, &job)
+	require.ErrorContains(t, err, "eviction failed")
+	row, err := s.repo.FindByID("source")
+	require.NoError(t, err)
+	require.Equal(t, "pending", row.SnapshotStatus)
+	require.Equal(t, first.ID, row.LastSnapshotID)
+	all, err := s.List(ctx)
+	require.NoError(t, err)
+	require.Equal(t, []sandbox.Snapshot{first}, all)
+	require.DirExists(t, filepath.Join(s.dir, string(first.ID)))
+	require.NoError(t, db.Exec("DROP TRIGGER refuse_eviction").Error)
+	more, err := s.processNext(ctx, time.Now())
+	require.NoError(t, err)
+	require.True(t, more)
+	_, err = s.Get(ctx, string(first.ID))
+	require.ErrorIs(t, err, sandbox.ErrSnapshotNotFound)
+}
+
+func TestRetentionFailsClosedWithoutInventory(t *testing.T) {
+	for _, table := range []string{"operations", "snapshots"} {
+		t.Run(table, func(t *testing.T) {
+			s, db := storeWithDB(t)
+			first := captureAutomatic(t, s)
+			s.budget = 1
+			require.NoError(t, db.Exec("DROP TABLE "+table).Error)
+			_, err := s.Prune(t.Context(), false)
+			require.Error(t, err)
+			require.DirExists(t, filepath.Join(s.dir, string(first.ID)))
+		})
+	}
+}
+
+func TestWorkerProtectsLastValidCopyAcrossBudgetChange(t *testing.T) {
+	s, ctx := newStore(t), t.Context()
+	first := captureAutomatic(t, s)
+	queueCapture(t, s, "stop")
+	_, err := Open(ctx, s.dir, s.repo, s.images, s.caps, s.exporter, 0)
+	require.ErrorIs(t, err, sandbox.ErrInvalidInput)
+	reopened, err := Open(ctx, s.dir, s.repo, s.images, s.caps, s.exporter, 1)
+	require.NoError(t, err)
+	ctx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() { defer close(done); reopened.Run(ctx) }()
+	defer func() { cancel(); <-done }()
+	require.Eventually(t, func() bool {
+		row, err := s.repo.FindByID("source")
+		return err == nil && row.SnapshotStatus == "failed" && row.SnapshotError == errBudget.Error()
+	}, 5*time.Second, 10*time.Millisecond)
+	all, err := reopened.List(ctx)
+	require.NoError(t, err)
+	require.Equal(t, []sandbox.Snapshot{first}, all)
+}
+
+func TestRetentionAfterExplicitRemovalOfLatestVersion(t *testing.T) {
+	s, ctx := newStore(t), t.Context()
+	first := captureAutomatic(t, s)
+	second := captureAutomatic(t, s)
+	_, _, err := s.Capture(ctx, "source", "manual", nil)
+	require.NoError(t, err)
+	require.NoError(t, s.Delete(ctx, string(second.ID)))
+	row, err := s.repo.FindByID("source")
+	require.NoError(t, err)
+	require.Equal(t, first.ID, row.LastSnapshotID)
+	s.budget = 1
+	queueCapture(t, s, "ttl")
+	_, err = s.processNext(ctx, time.Now())
+	require.NoError(t, err)
+	report, err := s.Prune(ctx, false)
+	require.NoError(t, err)
+	require.Empty(t, report.Candidates)
+	require.Len(t, report.Protected, 1)
+	require.Equal(t, first.ID, report.Protected[0].ID)
+	require.NoError(t, s.Delete(ctx, string(first.ID)))
+	row, err = s.repo.FindByID("source")
+	require.NoError(t, err)
+	require.Empty(t, row.LastSnapshotID)
+	require.Equal(t, "failed", row.SnapshotStatus)
+	require.Equal(t, "ttl", row.SnapshotTrigger)
+	s.budget = 10 << 30
+	last := captureAutomatic(t, s)
+	require.NoError(t, s.Delete(ctx, string(last.ID)))
+	row, err = s.repo.FindByID("source")
+	require.NoError(t, err)
+	require.Empty(t, row.SnapshotStatus)
+	require.Empty(t, row.LastSnapshotID)
+	require.Empty(t, row.SnapshotTrigger)
+}

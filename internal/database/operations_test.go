@@ -48,6 +48,7 @@ func TestRejectChangedSchemaWithValidMarkers(t *testing.T) {
 		"ALTER TABLE sandboxes DROP COLUMN generation",
 		"ALTER TABLE operations DROP COLUMN native_name",
 		"DROP TRIGGER delete_sandbox_tags",
+		"DROP TRIGGER replace_last_snapshot",
 		`DROP TRIGGER delete_sandbox_tags; CREATE TRIGGER delete_sandbox_tags AFTER DELETE ON sandboxes
 			BEGIN DELETE FROM sandbox_tags WHERE sandbox_id <> OLD.id; END`,
 		"DROP INDEX idx_sandboxes_runtime_name; CREATE INDEX idx_sandboxes_runtime_name ON sandboxes(runtime_kind, name)",
