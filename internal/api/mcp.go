@@ -70,6 +70,7 @@ func addMCPTools(server *mcp.Server, d *facade) {
 	addMCPTransferTools(server, d)
 	addMCPImageTools(server, d)
 	addMCPSnapshotTools(server, d)
+	addMCPVolumeTools(server, d)
 }
 
 func mcpCapabilities(d *facade) (models.CapabilitiesResponse, error) {

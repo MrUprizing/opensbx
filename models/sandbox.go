@@ -37,6 +37,7 @@ type ResourceLimits struct {
 
 // SandboxOptions are shared by persistent creation and ephemeral runs.
 type SandboxOptions struct {
+	Mounts    []Mount          `json:"mounts,omitempty"`
 	Security  *SecurityOptions `json:"security,omitempty"`
 	Image     string           `json:"image" binding:"required" example:"node:24"`
 	Ports     []string         `json:"ports" example:"3000,8080"` // container ports to expose, e.g. ["3000", "8080/tcp"]. First port is the default for proxy routing.
@@ -114,6 +115,7 @@ type SandboxSummary struct {
 
 // SandboxDetail is the full inspect response with only relevant fields.
 type SandboxDetail struct {
+	Mounts     []Mount           `json:"mounts,omitempty"`
 	Tags       map[string]string `json:"tags"`
 	Security   *SecurityPolicy   `json:"security,omitempty"`
 	ID         string            `json:"id"`

@@ -51,6 +51,9 @@ func internalError(c *gin.Context, err error) {
 		return
 	}
 	switch {
+	case errors.Is(err, sandbox.ErrVolumeNotFound):
+		notFound(c, "volume or version")
+		return
 	case errors.Is(err, sandbox.ErrSnapshotNotFound):
 		notFound(c, "snapshot")
 		return

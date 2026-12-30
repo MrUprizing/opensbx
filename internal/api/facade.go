@@ -151,7 +151,11 @@ func creationOptions(req models.CreateSandboxRequest) (sandbox.CreateOptions, er
 		resources = sandbox.ResourceLimits{MemoryMB: req.Resources.Memory, CPUs: req.Resources.CPUs}
 		security.PIDs, security.StorageMiB = req.Resources.PIDs, req.Resources.StorageMiB
 	}
-	return sandbox.CreateOptions{Name: req.Name, Tags: req.Tags, Security: security, Image: req.Image, Ports: ports, Timeout: timeout, Resources: resources, Env: req.Env}, nil
+	var mounts []sandbox.Mount
+	for _, m := range req.Mounts {
+		mounts = append(mounts, sandbox.Mount{Volume: m.Volume, Version: m.Version, Destination: m.Destination, ReadOnly: m.ReadOnly})
+	}
+	return sandbox.CreateOptions{Mounts: mounts, Name: req.Name, Tags: req.Tags, Security: security, Image: req.Image, Ports: ports, Timeout: timeout, Resources: resources, Env: req.Env}, nil
 }
 
 func securityOptions(v *models.SecurityOptions) sandbox.SecurityOptions {
@@ -198,6 +202,9 @@ func (f *facade) Inspect(ctx context.Context, id string) (models.SandboxDetail, 
 	if x.Security != nil {
 		policy := securityDTO(*x.Security, &detail.Resources)
 		detail.Security = &policy
+	}
+	for _, m := range x.Mounts {
+		detail.Mounts = append(detail.Mounts, models.Mount{Volume: m.Volume, Version: m.Version, Destination: m.Destination, ReadOnly: m.ReadOnly})
 	}
 	return detail, err
 }

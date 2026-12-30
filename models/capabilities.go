@@ -28,8 +28,11 @@ type CapabilitySecurity struct {
 }
 
 type CapabilityAvailability struct {
-	Workspace     bool `json:"workspace"`
-	Snapshots     bool `json:"snapshots"`
-	Pause         bool `json:"pause"`
-	FractionalCPU bool `json:"fractional_cpu"`
+	Volumes        bool `json:"volumes"`
+	VolumeQuota    bool `json:"volume_quota"`
+	VolumeVersions bool `json:"volume_versions"`
+	Workspace      bool `json:"workspace"`
+	Snapshots      bool `json:"snapshots"`
+	Pause          bool `json:"pause"`
+	FractionalCPU  bool `json:"fractional_cpu"`
 }

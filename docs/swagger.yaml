@@ -43,6 +43,12 @@ definitions:
         type: boolean
       snapshots:
         type: boolean
+      volume_quota:
+        type: boolean
+      volume_versions:
+        type: boolean
+      volumes:
+        type: boolean
       workspace:
         type: boolean
     type: object
@@ -140,6 +146,10 @@ definitions:
       image:
         example: node:24
         type: string
+      mounts:
+        items:
+          $ref: '#/definitions/models.Mount'
+        type: array
       name:
         description: Optional lowercase DNS label outside the sbx- namespace.
         example: dev-box
@@ -189,6 +199,23 @@ definitions:
       name:
         type: string
     type: object
+  models.CreateVolumeRequest:
+    properties:
+      name:
+        type: string
+      size_mib:
+        minimum: 1
+        type: integer
+    required:
+    - name
+    type: object
+  models.CreateVolumeVersionRequest:
+    properties:
+      name:
+        type: string
+    required:
+    - name
+    type: object
   models.CreatedSandbox:
     properties:
       id:
@@ -222,6 +249,10 @@ definitions:
       image:
         example: node:24
         type: string
+      mounts:
+        items:
+          $ref: '#/definitions/models.Mount'
+        type: array
       name:
         description: Lowercase DNS label outside the sbx- namespace.
         example: dev-box
@@ -362,6 +393,20 @@ definitions:
         description: bytes currently used
         type: integer
     type: object
+  models.Mount:
+    properties:
+      destination:
+        type: string
+      read_only:
+        type: boolean
+      version:
+        type: string
+      volume:
+        type: string
+    required:
+    - destination
+    - volume
+    type: object
   models.RemoveWarmRequest:
     properties:
       all:
@@ -470,6 +515,10 @@ definitions:
         type: string
       image:
         type: string
+      mounts:
+        items:
+          $ref: '#/definitions/models.Mount'
+        type: array
       name:
         type: string
       ports:
@@ -528,6 +577,10 @@ definitions:
       image:
         example: node:24
         type: string
+      mounts:
+        items:
+          $ref: '#/definitions/models.Mount'
+        type: array
       ports:
         description: container ports to expose, e.g. ["3000", "8080/tcp"]. First port
           is the default for proxy routing.
@@ -656,6 +709,29 @@ definitions:
       security:
         $ref: '#/definitions/models.SecurityPolicy'
       size:
+        type: integer
+    type: object
+  models.Volume:
+    properties:
+      attachments:
+        items:
+          type: string
+        type: array
+      capacity_mib:
+        description: Zero means no known fixed capacity.
+        type: integer
+      created_at:
+        type: string
+      id:
+        type: string
+      name:
+        type: string
+      parent_id:
+        type: string
+      runtime:
+        type: string
+      size_mib:
+        description: Zero means no quota was requested.
         type: integer
     type: object
   models.WarmHistory:
@@ -2241,6 +2317,221 @@ paths:
       summary: Create a sandbox from a snapshot
       tags:
       - snapshots
+  /volumes:
+    get:
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            items:
+              $ref: '#/definitions/models.Volume'
+            type: array
+      security:
+      - ApiKeyAuth: []
+      summary: List managed volumes
+      tags:
+      - volumes
+    post:
+      consumes:
+      - application/json
+      parameters:
+      - description: Unique name and optional enforced size
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/models.CreateVolumeRequest'
+      produces:
+      - application/json
+      responses:
+        "201":
+          description: Created
+          schema:
+            $ref: '#/definitions/models.Volume'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/internal_api.ErrorResponse'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/internal_api.ErrorResponse'
+      security:
+      - ApiKeyAuth: []
+      summary: Create an independent managed volume
+      tags:
+      - volumes
+  /volumes/{id}:
+    delete:
+      parameters:
+      - description: Volume ID or name
+        in: path
+        name: id
+        required: true
+        type: string
+      responses:
+        "204":
+          description: No Content
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/internal_api.ErrorResponse'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/internal_api.ErrorResponse'
+      security:
+      - ApiKeyAuth: []
+      summary: Delete an unattached volume without versions
+      tags:
+      - volumes
+    get:
+      parameters:
+      - description: Volume ID or name
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/models.Volume'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/internal_api.ErrorResponse'
+      security:
+      - ApiKeyAuth: []
+      summary: Inspect a managed volume
+      tags:
+      - volumes
+  /volumes/{id}/versions:
+    get:
+      parameters:
+      - description: Volume ID or name
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            items:
+              $ref: '#/definitions/models.Volume'
+            type: array
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/internal_api.ErrorResponse'
+      security:
+      - ApiKeyAuth: []
+      summary: List immutable versions
+      tags:
+      - volumes
+    post:
+      consumes:
+      - application/json
+      parameters:
+      - description: Volume ID or name
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: Version name
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/models.CreateVolumeVersionRequest'
+      produces:
+      - application/json
+      responses:
+        "201":
+          description: Created
+          schema:
+            $ref: '#/definitions/models.Volume'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/internal_api.ErrorResponse'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/internal_api.ErrorResponse'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/internal_api.ErrorResponse'
+      security:
+      - ApiKeyAuth: []
+      summary: Copy a volume with no active writer into an immutable version
+      tags:
+      - volumes
+  /volumes/{id}/versions/{version}:
+    delete:
+      parameters:
+      - description: Volume ID or name
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: Version ID or name
+        in: path
+        name: version
+        required: true
+        type: string
+      responses:
+        "204":
+          description: No Content
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/internal_api.ErrorResponse'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/internal_api.ErrorResponse'
+      security:
+      - ApiKeyAuth: []
+      summary: Delete an unused immutable version
+      tags:
+      - volumes
+    get:
+      parameters:
+      - description: Volume ID or name
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: Version ID or name
+        in: path
+        name: version
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/models.Volume'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/internal_api.ErrorResponse'
+      security:
+      - ApiKeyAuth: []
+      summary: Inspect an immutable version
+      tags:
+      - volumes
   /warm:
     delete:
       consumes:

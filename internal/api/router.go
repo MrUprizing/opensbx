@@ -25,6 +25,14 @@ func (h *Handler) RegisterRoutes(v1 *gin.RouterGroup) {
 
 	v1 = v1.Group("", limitRequestBody)
 	v1.GET("/capabilities", h.capabilities)
+	v1.POST("/volumes", h.createVolume)
+	v1.GET("/volumes", h.listVolumes)
+	v1.GET("/volumes/:id", h.getVolume)
+	v1.DELETE("/volumes/:id", h.deleteVolume)
+	v1.POST("/volumes/:id/versions", h.createVolumeVersion)
+	v1.GET("/volumes/:id/versions", h.listVolumeVersions)
+	v1.GET("/volumes/:id/versions/:version", h.getVolumeVersion)
+	v1.DELETE("/volumes/:id/versions/:version", h.deleteVolumeVersion)
 	if _, ok := h.app.app.(sandbox.WarmService); ok {
 		v1.POST("/warm", h.warm)
 		v1.GET("/warm", h.listWarm)

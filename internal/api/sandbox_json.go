@@ -32,6 +32,29 @@ func uniqueFields(data []byte, valid func(string, json.RawMessage) bool) bool {
 
 func validSandboxField(key string, value json.RawMessage) bool {
 	switch key {
+	case "size_mib":
+		return value[0] != 'n'
+	case "sandbox":
+		return uniqueFields(value, validSandboxField)
+	case "mounts":
+		var entries []json.RawMessage
+		if value[0] != '[' || json.Unmarshal(value, &entries) != nil || len(entries) > sandbox.MaxMounts {
+			return false
+		}
+		for _, entry := range entries {
+			if !uniqueFields(entry, func(k string, v json.RawMessage) bool {
+				switch k {
+				case "volume", "destination", "version":
+					return v[0] == '"' && len(v) > 2
+				case "read_only":
+					return string(v) == "true" || string(v) == "false"
+				}
+				return false
+			}) {
+				return false
+			}
+		}
+		return true
 	case "tags":
 		return utf8.Valid(value) && uniqueFields(value, func(_ string, v json.RawMessage) bool { return v[0] == '"' })
 	case "name":

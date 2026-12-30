@@ -121,6 +121,7 @@ func (h *Handler) run(c *gin.Context) {
 
 func addMCPRunTool(server *mcp.Server, f *facade) {
 	type runArgs struct {
+		Mounts    []models.Mount          `json:"mounts,omitempty"`
 		Image     string                  `json:"image"`
 		Security  *models.SecurityOptions `json:"security,omitempty"`
 		Resources *models.ResourceLimits  `json:"resources,omitempty"`
@@ -133,7 +134,7 @@ func addMCPRunTool(server *mcp.Server, f *facade) {
 	}
 	addMCPTool(server, "sandbox_run", "Run a command in a disposable sandbox. Returns exit_code and UTF-8 output (8 MiB total) after removal.", mcpExternal,
 		func(ctx context.Context, args runArgs) (models.RunResult, error) {
-			create := models.SandboxOptions{Image: args.Image, Security: args.Security, Resources: args.Resources, Timeout: args.Timeout, Ports: args.Ports}
+			create := models.SandboxOptions{Mounts: args.Mounts, Image: args.Image, Security: args.Security, Resources: args.Resources, Timeout: args.Timeout, Ports: args.Ports}
 			req := models.ExecCommandRequest{Command: args.Command, Args: args.Args, Cwd: args.Cwd, Env: args.Env}
 			return runMCPCommand(ctx, f, "", req, &create)
 		})

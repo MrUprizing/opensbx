@@ -37,7 +37,7 @@ func mcpError(err error) ErrorResponse {
 		return ErrorResponse{"NOT_FOUND", "image not found locally; check image_list"}
 	case errors.Is(err, sandbox.ErrPathNotFound):
 		return ErrorResponse{"NOT_FOUND", "guest path not found"}
-	case errors.Is(err, sandbox.ErrNotFound), errors.Is(err, sandbox.ErrCommandNotFound), errors.Is(err, sandbox.ErrSnapshotNotFound):
+	case errors.Is(err, sandbox.ErrNotFound), errors.Is(err, sandbox.ErrCommandNotFound), errors.Is(err, sandbox.ErrSnapshotNotFound), errors.Is(err, sandbox.ErrVolumeNotFound):
 		return ErrorResponse{"NOT_FOUND", "resource not found"}
 	case errors.Is(err, sandbox.ErrSnapshotBusy):
 		return ErrorResponse{"BUSY", "snapshot capture capacity exhausted"}
@@ -78,7 +78,8 @@ func mcpToolMiddleware(next mcp.MethodHandler) mcp.MethodHandler {
 			return nil, &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: "missing tool parameters"}
 		}
 		switch call.Params.Name {
-		case "sandbox_create", "sandbox_create_with_workspace", "sandbox_ensure", "sandbox_list", "sandbox_set_tags", "snapshot_restore", "sandbox_clone":
+		case "sandbox_create", "sandbox_create_with_workspace", "sandbox_ensure", "sandbox_list", "sandbox_set_tags", "snapshot_restore", "sandbox_clone", "sandbox_run",
+			"volume_create", "volume_get", "volume_delete", "volume_version_create", "volume_version_list", "volume_version_get", "volume_version_delete":
 			if args := call.Params.Arguments; len(args) != 0 && !uniqueFields(args, validSandboxField) {
 				return mcpFailure(sandbox.ErrInvalidInput), nil
 			}

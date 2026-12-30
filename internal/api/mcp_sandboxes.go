@@ -23,6 +23,7 @@ func mcpCreation(result models.CreateSandboxResponse, err error) (mcpCreated, er
 }
 
 type sandboxOptions struct {
+	Mounts    []models.Mount          `json:"mounts,omitempty" jsonschema:"Managed writable volumes or immutable read-only versions"`
 	Tags      map[string]string       `json:"tags,omitempty" jsonschema:"Up to 32 tags with string values"`
 	Security  *models.SecurityOptions `json:"security,omitempty" jsonschema:"Isolation profile and controls. Network none forbids published ports."`
 	Image     string                  `json:"image" jsonschema:"managed OCI image (required), e.g. node:24"`
@@ -40,7 +41,7 @@ func (args sandboxOptions) request() (models.SandboxOptions, error) {
 		return models.SandboxOptions{}, mcpInvalid(violation.mcp)
 	}
 	return models.SandboxOptions{
-		Security: args.Security, Image: args.Image,
+		Mounts: args.Mounts, Security: args.Security, Image: args.Image,
 		Ports: args.Ports, Timeout: args.Timeout, Resources: args.Resources, Env: args.Env,
 	}, nil
 }
