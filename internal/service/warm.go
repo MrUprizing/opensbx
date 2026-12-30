@@ -21,7 +21,9 @@ const (
 // Each target owns its idle instances. Taking a sandbox removes it from
 // the target before any native IO. It can never return to the idle set.
 type warmTarget struct {
-	cold, warm         latency
+	cold, warm, refill latency
+	lastRequest        time.Time
+	lastInterval       time.Duration
 	key                sandbox.WarmImage
 	manual             bool
 	count              int

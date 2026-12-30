@@ -13,6 +13,7 @@ func (p *warmManager) setPressure(high bool) {
 	p.paused = high
 	for _, g := range p.targets {
 		if !g.manual {
+			g.lastRequest, g.lastInterval = time.Time{}, 0
 			if high && g.cancelFill != nil {
 				g.cancelFill()
 			}

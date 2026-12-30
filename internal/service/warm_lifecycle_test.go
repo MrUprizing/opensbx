@@ -24,6 +24,68 @@ func requestWarm(ctx context.Context, s *Service, count int) <-chan error {
 	return done
 }
 
+func TestAutomaticReserveAvailableBeforeSiblingFailure(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s, engine := warmFixture(t, true, true)
+		ctx := t.Context()
+		p := s.warm
+		p.beginRequest()
+		_, err := s.Create(ctx, createOptions(warmRef))
+		require.NoError(t, err)
+		p.mu.Lock()
+		g := p.targets[warmRef]
+		g.desired = 2
+		p.rebalanceLocked()
+		p.mu.Unlock()
+		p.endRequest()
+		synctest.Wait()
+		require.Len(t, p.fill, 2)
+		engine.gate <- nil
+		synctest.Wait()
+		require.Equal(t, 1, s.ListWarm()[0].Ready)
+		claimed, err := s.Create(ctx, createOptions(warmRef))
+		require.NoError(t, err)
+		engine.gate <- sandbox.ErrUnsupported
+		synctest.Wait()
+		require.Empty(t, s.ListWarm())
+		m, err := s.repo.Metadata(string(claimed.ID))
+		require.NoError(t, err)
+		require.True(t, m.Prewarmed)
+	})
+}
+
+func TestAutomaticDemandUsesSuccessfulArrivalRate(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s, _ := warmFixture(t, true, true)
+		p := s.warm
+		p.beginRequest()
+		defer p.endRequest()
+		_, err := s.Create(t.Context(), createOptions(warmRef))
+		require.NoError(t, err)
+		p.mu.Lock()
+		g := p.targets[warmRef]
+		g.refill.observe(100 * time.Millisecond)
+		g.refill.observe(100 * time.Millisecond)
+		p.mu.Unlock()
+		request := func(gap time.Duration, success bool, want int) {
+			t.Helper()
+			time.Sleep(gap)
+			p.beginDemand(g.key)
+			p.endDemand(g.key, success, true, time.Millisecond)
+			require.Equal(t, want, s.ListWarm()[0].Target)
+		}
+		request(20*time.Millisecond, true, 1)
+		request(10*time.Millisecond, false, 1)
+		request(10*time.Millisecond, true, 4)
+		request(40*time.Millisecond, true, 3)
+		request(time.Second, true, 2)
+		request(time.Second, true, 1)
+		p.setPressure(true)
+		p.setPressure(false)
+		request(time.Millisecond, true, 1)
+	})
+}
+
 func TestWarmSharedWaitersKeepLastConfirmedReservation(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s, engine := warmFixture(t, false, true)
@@ -65,7 +127,7 @@ func TestQueuedWarmFillsYieldToForegroundAndRevalidateImage(t *testing.T) {
 		prepare := func(ctx context.Context) <-chan error {
 			result := make(chan error, 1)
 			go func() {
-				_, err := p.prepare(ctx, key)
+				_, _, err := p.prepare(ctx, key)
 				result <- err
 			}()
 			synctest.Wait()

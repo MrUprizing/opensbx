@@ -145,7 +145,7 @@ func (p *warmManager) maintain(ctx context.Context, g *warmTarget) {
 		}
 		p.mu.Unlock()
 		if need > 0 {
-			items, err := p.prepareBatch(fillCtx, g.key, need)
+			items, err := p.prepareBatch(fillCtx, g, need)
 			p.mu.Lock()
 			interrupted := fillCtx.Err() != nil
 			g.cancelFill()
@@ -186,41 +186,65 @@ func (p *warmManager) maintain(ctx context.Context, g *warmTarget) {
 	}
 }
 
-func (p *warmManager) prepareBatch(ctx context.Context, key sandbox.WarmImage, n int) ([]sandbox.Created, error) {
+func (p *warmManager) prepareBatch(ctx context.Context, g *warmTarget, n int) ([]sandbox.Created, error) {
 	items := make([]sandbox.Created, n)
 	errs := make([]error, n)
 	var wg sync.WaitGroup
 	for i := range n {
-		wg.Go(func() { items[i], errs[i] = p.prepare(ctx, key) })
+		wg.Go(func() {
+			item, started, err := p.prepare(ctx, g.key)
+			if err != nil {
+				errs[i] = err
+				return
+			}
+			p.mu.Lock()
+			// Automatic siblings can become usable independently. A manual
+			// request still waits for its entire batch before confirmation.
+			if g.manual {
+				items[i] = item
+			} else if !p.paused && ctx.Err() == nil && p.targets[g.key.Ref] == g && len(g.ready) < g.count {
+				g.refill.observe(time.Since(started))
+				g.ready = append(g.ready, item)
+				g.fallback = nil
+				p.notifyLocked()
+			} else {
+				p.mu.Unlock()
+				err := p.discard(item.ID)
+				p.mu.Lock()
+				g.cleanup = errors.Join(g.cleanup, err)
+			}
+			p.mu.Unlock()
+		})
 	}
 	wg.Wait()
 	ready := items[:0]
-	for i, err := range errs {
-		if err == nil {
-			ready = append(ready, items[i])
+	for _, item := range items {
+		if item.ID != "" {
+			ready = append(ready, item)
 		}
 	}
 	return ready, errors.Join(errs...)
 }
 
-func (p *warmManager) prepare(ctx context.Context, key sandbox.WarmImage) (sandbox.Created, error) {
+func (p *warmManager) prepare(ctx context.Context, key sandbox.WarmImage) (sandbox.Created, time.Time, error) {
 	select {
 	case <-ctx.Done():
-		return sandbox.Created{}, ctx.Err()
+		return sandbox.Created{}, time.Time{}, ctx.Err()
 	case p.fill <- struct{}{}:
 		defer func() { <-p.fill }()
 	}
 	if err := p.waitForRequests(ctx); err != nil {
-		return sandbox.Created{}, err
+		return sandbox.Created{}, time.Time{}, err
 	}
+	started := time.Now()
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
 	image, err := p.app.images.ResolveImage(ctx, key.Ref, p.app.caps.Platform)
 	if err != nil {
-		return sandbox.Created{}, err
+		return sandbox.Created{}, time.Time{}, err
 	}
 	if p.key(key.Ref, image, key.Resources, key.Policy) != key {
-		return sandbox.Created{}, fmt.Errorf("%w: local image changed", sandbox.ErrImageNotFound)
+		return sandbox.Created{}, time.Time{}, fmt.Errorf("%w: local image changed", sandbox.ErrImageNotFound)
 	}
 	// The watchdog expires individual guests, not their targets.
 	opts := sandbox.CreateOptions{Image: key.Ref, Resources: key.Resources, Timeout: 24 * time.Hour, Security: policyOptions(key.Policy)}
@@ -228,16 +252,16 @@ func (p *warmManager) prepare(ctx context.Context, key sandbox.WarmImage) (sandb
 	item, err := p.app.provision(ctx, opts, provisionRequest{ephemeral: true, pinned: &image, reserve: true})
 	done()
 	if err != nil {
-		return sandbox.Created{}, err
+		return sandbox.Created{}, time.Time{}, err
 	}
 	done = warmtrace.Start("refill_check")
 	err = p.runtime.CheckWarm(ctx, item.ID, key)
 	done()
 	if err != nil {
 		p.discard(item.ID)
-		return sandbox.Created{}, err
+		return sandbox.Created{}, time.Time{}, err
 	}
-	return item, nil
+	return item, started, nil
 }
 
 func (p *warmManager) checkIdle(ctx context.Context, g *warmTarget) {

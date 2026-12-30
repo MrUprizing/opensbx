@@ -261,9 +261,14 @@ fresh stats connection. Discard, expiration and shutdown close idle streams.
 For each compatible image, the daemon tracks overlapping creations, including
 reserve hits. When the last caller finishes, the peak concurrency, capped by
 successful creations and the runtime limit (four on Docker, two on Apple or Firecracker),
-sets the next automatic target. It shrinks by at most one per burst. Failed
+sets a floor for the next automatic target. After two measured refills and
+two gaps between successful bursts, the daemon also estimates the number of
+arrivals during one mean refill using the longer gap. Queueing behind other
+fills and foreground requests is excluded. Automatic workers publish verified
+guests individually; manual reservations wait for the batch. The target
+shrinks by at most one per burst. Failed
 bursts do not train it. Of eight slots, manual counts are allocated first,
-then one per automatic image, then extra slots by most recent use.
+then one per automatic image, then extra slots by measured savings and recency.
 
 The least recently used automatic image yields to new targets (three images
 on Docker, one on Apple Container or Firecracker). The 24-hour watchdog applies to individual

@@ -354,8 +354,9 @@ policy (daemon defaults if omitted). A different policy on `create` or `run`
 leaves a manual target intact and uses normal creation. Automatic targets
 use the daemon's default security policy.
 
-With `--prewarm`, the daemon starts with one spare per recent image. After a
-burst of overlapping creations it can prepare up to **four spares per image
+With `--prewarm`, the daemon starts with one spare per recent image. Overlapping
+creations or repeated requests faster than the measured refill time can raise
+the target to **four spares per image
 on Docker** or **two on Apple Container or Firecracker** for the next burst. A smaller burst
 reduces the target by at most one. For example, four simultaneous Docker
 requests can raise the target to four; a later isolated request brings it
@@ -368,7 +369,8 @@ It uses recency to break ties and to rank targets without enough samples.
 
 Each hit consumes a fresh instance and starts the requested TTL. A miss uses
 normal creation immediately. New refills wait until foreground creations
-finish, then run up to two at a time. The eight slots shared by manual and
+finish, then run up to two at a time. Each verified automatic spare is available
+as soon as it is ready, even if another is still starting. The eight slots shared by manual and
 automatic targets limit idle capacity, not concurrent user workloads.
 Manual counts take priority. The daemon evicts the least recently used
 automatic image when necessary. Targets do not expire with inactivity.
