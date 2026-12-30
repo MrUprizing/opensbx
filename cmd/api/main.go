@@ -130,9 +130,8 @@ func runServer(cfg *config.Config) (result error) {
 	checkCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	switch choice {
 	case "container":
-		client := applecontainer.New(repo, appleRunner, nil)
-		err = client.Ping(checkCtx)
-		dc = client
+		// service.New probes Capabilities, including CLI/service compatibility.
+		dc = applecontainer.New(repo, appleRunner, nil)
 	case "firecracker":
 		dc, err = firecracker.New(checkCtx, repo, cfg.DataDir)
 	case "docker":

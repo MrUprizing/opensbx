@@ -120,6 +120,31 @@ func TestFileOperationsUseLiteralGuestArgumentsAndPropagateFailures(t *testing.T
 	}
 }
 
+type fallbackInventoryRunner struct {
+	*scriptedRunner
+	err error
+}
+
+func (r fallbackInventoryRunner) snapshots(context.Context) ([]containerInfo, error) {
+	return nil, r.err
+}
+
+func TestInventoryOnlyFallsBackForUnavailableTransport(t *testing.T) {
+	r := &fallbackInventoryRunner{scriptedRunner: &scriptedRunner{t: t, run: func(_ []string, _ io.Reader, out, _ io.Writer) error {
+		_, err := io.WriteString(out, listJSON(fixtureID, "running", "[]"))
+		return err
+	}}}
+	c, _ := testClient(t, r)
+	r.err = io.ErrUnexpectedEOF
+	if _, err := c.inventory(t.Context()); !errors.Is(err, r.err) || len(r.calls) != 0 {
+		t.Fatalf("unexpected retry of malformed reply: %v", err)
+	}
+	r.err = errInventoryUnavailable
+	if all, err := c.inventory(t.Context()); err != nil || all[fixtureID].Status.State != "running" || len(r.calls) != 1 {
+		t.Fatalf("inventory fallback: %v", err)
+	}
+}
+
 func TestLookupEnforcesRepositoryOwnershipAndExactCLIID(t *testing.T) {
 	id := "opensbx-0123456789abcdef0123456789abcdef"
 	r := &scriptedRunner{t: t}

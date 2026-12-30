@@ -48,7 +48,10 @@ type Process interface {
 	Kill() error
 }
 
-type cliRunner struct{ path string }
+type cliRunner struct {
+	path            string
+	systemInventory bool // Only Resolve pairs the CLI with the host's XPC service.
+}
 type cliProcess struct{ cmd *exec.Cmd }
 
 func (p cliProcess) Wait() error { return p.cmd.Wait() }
@@ -211,7 +214,7 @@ func Resolve(ctx context.Context) (Runner, error) {
 	if err != nil {
 		return nil, errors.New("runtime: Apple container CLI not found in PATH (`container`). Install the signed package from https://github.com/apple/container/releases, then run `container system start` and retry `opensbx start --runtime container`")
 	}
-	return cliRunner{path}, nil
+	return cliRunner{path: path, systemInventory: true}, nil
 }
 
 // Probe the macOS version only after confirming the host can run sw_vers.

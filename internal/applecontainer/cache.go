@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/google/go-containerregistry/pkg/name"
 	v1 "github.com/google/go-containerregistry/pkg/v1"
@@ -42,6 +43,8 @@ func canonicalCacheReference(candidate string) (string, error) {
 }
 
 func (c *Client) Capabilities(ctx context.Context) (sandbox.Capabilities, error) {
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
 	version, err := c.runtimeVersion(ctx)
 	if err != nil {
 		return sandbox.Capabilities{}, err

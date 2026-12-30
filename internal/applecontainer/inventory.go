@@ -18,28 +18,30 @@ import (
 	"opensbx/internal/sandbox"
 )
 
-type containerInfo struct {
-	Configuration struct {
-		ID              string
-		Labels          map[string]string
-		Networks        []json.RawMessage
-		Mounts          []nativeMount
-		ReadOnly        bool
-		CapDrop, CapAdd []string
-		Image           struct{ Reference string }
-		InitProcess     struct{ Environment []string }
-		Resources       struct {
-			CPUs          float64
-			MemoryInBytes int64
-		}
-		PublishedPorts []struct {
-			HostPort      int
-			ContainerPort int
-			Proto         string
-			Count         int
-		}
+type containerConfiguration struct {
+	ID              string
+	Labels          map[string]string
+	Networks        []json.RawMessage
+	Mounts          []nativeMount
+	ReadOnly        bool
+	CapDrop, CapAdd []string
+	Image           struct{ Reference string }
+	InitProcess     struct{ Environment []string }
+	Resources       struct {
+		CPUs          float64
+		MemoryInBytes int64
 	}
-	Status struct {
+	PublishedPorts []struct {
+		HostPort      int
+		ContainerPort int
+		Proto         string
+		Count         int
+	}
+}
+
+type containerInfo struct {
+	Configuration containerConfiguration
+	Status        struct {
 		State       string
 		StartedDate json.RawMessage
 	}
@@ -102,6 +104,24 @@ func (c *Client) inventoryEntry(ctx context.Context, id string) (containerInfo, 
 }
 
 func (c *Client) inventory(ctx context.Context) (map[string]containerInfo, error) {
+	all, err := c.listContainers(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return indexContainers(all)
+}
+
+var errInventoryUnavailable = errors.New("Apple inventory transport unavailable")
+
+func (c *Client) listContainers(ctx context.Context) ([]containerInfo, error) {
+	if reader, ok := c.runner.(interface {
+		snapshots(context.Context) ([]containerInfo, error)
+	}); ok {
+		all, err := reader.snapshots(ctx)
+		if !errors.Is(err, errInventoryUnavailable) || ctx.Err() != nil {
+			return all, err
+		}
+	}
 	// List is read-only and permits exact missing-resource detection without
 	// guessing from localized stderr. Never mutate resources absent from the DB.
 	b, err := c.run(ctx, nil, "list", "--all", "--format", "json")
@@ -112,7 +132,14 @@ func (c *Client) inventory(ctx context.Context) (map[string]containerInfo, error
 	if err := json.Unmarshal(b, &all); err != nil {
 		return nil, fmt.Errorf("invalid container list JSON: %w", err)
 	}
-	if all == nil || !utf8.Valid(b) {
+	if !utf8.Valid(b) {
+		return nil, errors.New("invalid container list JSON")
+	}
+	return all, nil
+}
+
+func indexContainers(all []containerInfo) (map[string]containerInfo, error) {
+	if all == nil {
 		return nil, errors.New("invalid container list JSON")
 	}
 	inventory := make(map[string]containerInfo, len(all))

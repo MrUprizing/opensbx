@@ -194,7 +194,7 @@ func TestAppleServerValidatesServiceBeforeOpeningListener(t *testing.T) {
 		{`{"status":"running","client":{"version":"1.7.1"},"server":{"version":"1.7.1"}}`, "minimum isolation profile:"},
 	} {
 		dir := t.TempDir()
-		script := "#!/bin/sh\ntest \"$*\" = 'system status --format json' || exit 1\necho '" + tc.status + "'\n"
+		script := "#!/bin/sh\ntest \"$*\" = 'system status --format json' || exit 1\nmkdir \"$0.probed\" || exit 2\necho '" + tc.status + "'\n"
 		require.NoError(t, os.WriteFile(filepath.Join(dir, "container"), []byte(script), 0700))
 		cmd := mainCommand(t, dir, engine, "--runtime", "container", "--addr", "127.0.0.1:0", "--minimum-profile", "restricted")
 		out, err := cmd.CombinedOutput()

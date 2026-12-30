@@ -239,6 +239,12 @@ requested expiration. The runtime replaces its timer under the same lock.
 Rejected candidates are discarded; a miss follows the normal creation path.
 There is no path from a user-owned instance back to a reserve.
 
+Apple reads the full inventory via `containerList` over XPC, mapping the
+snapshot's status and boot date to the same fields as CLI JSON. Both paths
+reject duplicate identities and conflicting ownership labels before lookup.
+Only transport unavailability permits a CLI fallback. Health checks still
+validate the live CLI and service versions.
+
 On supported Docker `runc` hosts, the idle size is 0.25 CPU and 256 MiB.
 Before the ownership update, `ContainerUpdate` raises CPU, RAM and combined
 RAM + swap limits. A second inspect must confirm the limits, policy, owner,

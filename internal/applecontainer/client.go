@@ -38,7 +38,7 @@ type Client struct {
 	commands        map[string]*runningCommand
 }
 
-// New accepts an injectable runner and clock. Call Ping before opening listeners.
+// New accepts an injectable runner and clock. Probe Capabilities before listening.
 func New(repo *database.Repository, runner Runner, now func() time.Time) *Client {
 	if now == nil {
 		now = time.Now
