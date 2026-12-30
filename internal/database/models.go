@@ -39,27 +39,30 @@ func (j *JSONMap) Scan(src any) error {
 
 // Sandbox persists the container ID, metadata, and its assigned host ports.
 type Sandbox struct {
-	Warm          bool                    `gorm:"not null"` // Private, unclaimed reserve. Always ephemeral until claimed.
-	Ephemeral     bool                    // One-off run or idle reserve; restart must remove it even before its TTL.
-	ImageRef      string                  // Display only; never used to resolve or restore an image.
-	Security      *sandbox.SecurityPolicy `gorm:"serializer:json;type:text;not null;check:(json_extract(security,'$.Version') = 1 AND json_extract(security,'$.Profile') IN ('compatible','restricted') AND json_extract(security,'$.Network') IN ('default','none')) IS TRUE"`
-	ID            string                  `gorm:"primaryKey;not null;check:id <> ''"`         // Stable public ID.
-	NativeID      string                  `gorm:"uniqueIndex;not null;check:native_id <> ''"` // Private backend reference.
-	ImageRoot     string                  // Canonical OCI root.
-	ImageManifest string                  // Selected platform manifest, distinct from native image ID.
-	BaseManifest  string                  // Original OCI configuration source for descendants of a snapshot.
-	NativeImage   string                  // Verified private cache handle.
-	CacheVersion  string                  // Runtime version and cache translation provenance.
-	RecoveryError string                  // Private post-create compensation failure; never a public DTO.
-	RuntimeKind   string                  `gorm:"not null;check:runtime_kind <> ''"`
-	Isolation     string                  `gorm:"not null;check:runtime_kind <> 'docker' OR isolation IN ('default','gvisor')"`
-	AttemptToken  string                  `gorm:"not null;check:attempt_token <> ''"`
-	Generation    int64                   `gorm:"not null"` // Advances with each committed lifecycle transition.
-	ExpiresAt     *time.Time              // Absolute deadline, not the next transient retry time.
-	Name          string                  `gorm:"index"`
-	Tags          map[string]string       `gorm:"-"`
-	Ports         JSONMap                 `gorm:"type:json"` // e.g. {"3000/tcp": "32768"}
-	Port          string                  // container port exposed, e.g. "3000/tcp"
+	SnapshotPolicy   sandbox.SnapshotPolicy `gorm:"embedded;embeddedPrefix:snapshot_"`
+	ParentSnapshotID sandbox.SnapshotID
+	ClonedFrom       sandbox.SandboxID
+	Warm             bool                    `gorm:"not null"` // Private, unclaimed reserve. Always ephemeral until claimed.
+	Ephemeral        bool                    // One-off run or idle reserve; restart must remove it even before its TTL.
+	ImageRef         string                  // Display only; never used to resolve or restore an image.
+	Security         *sandbox.SecurityPolicy `gorm:"serializer:json;type:text;not null;check:(json_extract(security,'$.Version') = 1 AND json_extract(security,'$.Profile') IN ('compatible','restricted') AND json_extract(security,'$.Network') IN ('default','none')) IS TRUE"`
+	ID               string                  `gorm:"primaryKey;not null;check:id <> ''"`         // Stable public ID.
+	NativeID         string                  `gorm:"uniqueIndex;not null;check:native_id <> ''"` // Private backend reference.
+	ImageRoot        string                  // Canonical OCI root.
+	ImageManifest    string                  // Selected platform manifest, distinct from native image ID.
+	BaseManifest     string                  // Original OCI configuration source for descendants of a snapshot.
+	NativeImage      string                  // Verified private cache handle.
+	CacheVersion     string                  // Runtime version and cache translation provenance.
+	RecoveryError    string                  // Private post-create compensation failure; never a public DTO.
+	RuntimeKind      string                  `gorm:"not null;check:runtime_kind <> ''"`
+	Isolation        string                  `gorm:"not null;check:runtime_kind <> 'docker' OR isolation IN ('default','gvisor')"`
+	AttemptToken     string                  `gorm:"not null;check:attempt_token <> ''"`
+	Generation       int64                   `gorm:"not null"` // Advances with each committed lifecycle transition.
+	ExpiresAt        *time.Time              // Absolute deadline, not the next transient retry time.
+	Name             string                  `gorm:"index"`
+	Tags             map[string]string       `gorm:"-"`
+	Ports            JSONMap                 `gorm:"type:json"` // e.g. {"3000/tcp": "32768"}
+	Port             string                  // container port exposed, e.g. "3000/tcp"
 }
 
 // Operation is a write-ahead intent, not evidence that a native call completed.

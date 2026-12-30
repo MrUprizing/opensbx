@@ -12,14 +12,15 @@ import (
 const DefaultAddr = "127.0.0.1:18089"
 
 type Config struct {
-	Prewarm        bool
-	MinimumProfile string
-	Isolation      string
-	Runtime        string
-	Addr           string
-	APIKey         string
-	LogFile        string
-	DataDir        string
+	SnapshotBudgetMiB int64
+	Prewarm           bool
+	MinimumProfile    string
+	Isolation         string
+	Runtime           string
+	Addr              string
+	APIKey            string
+	LogFile           string
+	DataDir           string
 }
 
 func DefaultDataDir() string {
@@ -35,12 +36,13 @@ func DefaultDataDir() string {
 
 func Defaults() *Config {
 	return &Config{
-		Addr:           envOrDefault("ADDR", DefaultAddr),
-		APIKey:         os.Getenv("API_KEY"),
-		LogFile:        envOrDefault("LOG_FILE", "opensbx.log"),
-		DataDir:        DefaultDataDir(),
-		Isolation:      "default",
-		MinimumProfile: "compatible",
+		SnapshotBudgetMiB: 10 << 10,
+		Addr:              envOrDefault("ADDR", DefaultAddr),
+		APIKey:            os.Getenv("API_KEY"),
+		LogFile:           envOrDefault("LOG_FILE", "opensbx.log"),
+		DataDir:           DefaultDataDir(),
+		Isolation:         "default",
+		MinimumProfile:    "compatible",
 	}
 }
 

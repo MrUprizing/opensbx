@@ -82,6 +82,7 @@ func (s *Store) Delete(ctx context.Context, ref string) error {
 
 func metadata(row database.Snapshot) sandbox.Snapshot {
 	return sandbox.Snapshot{ID: sandbox.SnapshotID(row.ID), Name: row.Name, SandboxID: sandbox.SandboxID(row.SandboxID),
+		Trigger: row.Trigger, ParentSnapshotID: row.ParentSnapshotID, ClonedFrom: row.ClonedFrom, SourceGeneration: row.SourceGeneration, ExpiresAt: row.ExpiresAt, KeepLast: row.KeepLast,
 		Runtime: row.Runtime, Platform: row.Platform, Digest: row.Digest, Size: row.Size, CreatedAt: row.CreatedAt,
 		Security: row.Security, Resources: row.Resources}
 }
@@ -168,6 +169,7 @@ func (s *Store) Capture(ctx context.Context, source sandbox.SandboxID, name stri
 		return snap, created, fmt.Errorf("%w: expected a verified base image without volumes", sandbox.ErrUnsupported)
 	}
 	row := database.Snapshot{ID: id, Name: name, Version: 1, SandboxID: owner.ID, BaseManifest: base,
+		Trigger: "manual", ParentSnapshotID: owner.ParentSnapshotID, ClonedFrom: owner.ClonedFrom, SourceGeneration: owner.Generation,
 		Runtime: s.caps.Runtime, Platform: s.caps.Platform, Security: *owner.Security, CreatedAt: time.Now().UTC()}
 	if err := repo.ReserveSnapshot(&row); err != nil {
 		return snap, created, err

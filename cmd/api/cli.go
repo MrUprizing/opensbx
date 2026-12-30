@@ -97,6 +97,7 @@ func childArgs(cfg *config.Config, runtime string) []string {
 		"--log-file=" + cfg.LogFile,
 		"--minimum-profile", cfg.MinimumProfile,
 		"--isolation", cfg.Isolation,
+		"--snapshot-budget", fmt.Sprintf("%dMiB", cfg.SnapshotBudgetMiB),
 	}
 	if cfg.Prewarm {
 		args = append(args, "--prewarm")

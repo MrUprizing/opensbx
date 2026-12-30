@@ -55,6 +55,7 @@ func TestDefaultsUseLoopbackAndNormalizeLogFile(t *testing.T) {
 		cfg := Defaults()
 		require.NoError(t, cfg.Validate())
 		require.Equal(t, Config{
+			SnapshotBudgetMiB: 10240,
 			Addr: "127.0.0.1:18089", LogFile: tc.want, DataDir: filepath.Join(home, ".local", "share", "opensbx"),
 			Isolation: "default", MinimumProfile: "compatible",
 		}, *cfg)

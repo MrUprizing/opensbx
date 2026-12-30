@@ -16,17 +16,29 @@ var (
 
 type SnapshotID string
 
+type SnapshotPolicy struct {
+	OnStop     bool
+	KeepLast   int
+	Expiration time.Duration
+}
+
 type Snapshot struct {
-	ID        SnapshotID
-	Name      string
-	SandboxID SandboxID
-	Runtime   string
-	Platform  Platform
-	Digest    string
-	Size      int64
-	CreatedAt time.Time
-	Security  SecurityPolicy
-	Resources ResourceLimits
+	Trigger          string
+	ParentSnapshotID SnapshotID
+	ClonedFrom       SandboxID
+	SourceGeneration int64
+	ExpiresAt        *time.Time
+	KeepLast         int
+	ID               SnapshotID
+	Name             string
+	SandboxID        SandboxID
+	Runtime          string
+	Platform         Platform
+	Digest           string
+	Size             int64
+	CreatedAt        time.Time
+	Security         SecurityPolicy
+	Resources        ResourceLimits
 }
 
 type Snapshots interface {

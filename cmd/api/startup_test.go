@@ -56,6 +56,7 @@ func TestChildArgsPreserveSelectedRuntimeAndServerOptions(t *testing.T) {
 	cfg := isolatedConfig(t)
 	cfg.DataDir, cfg.LogFile = "--", "server logs/daemon.log"
 	cfg.MinimumProfile, cfg.Isolation, cfg.Prewarm = "restricted", "gvisor", true
+	cfg.SnapshotBudgetMiB = 20480
 	args := childArgs(cfg, "docker")
 	require.NotContains(t, strings.Join(args, " "), cfg.APIKey)
 	require.Equal(t, 1, strings.Count(strings.Join(args, " "), "--runtime"))
@@ -75,6 +76,7 @@ func TestServerCommandPreflight(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
 	run := func(args ...string) error { return runCLIContext(t.Context(), args, io.Discard) }
 	require.ErrorContains(t, run("start", "--addr", "0.0.0.0:1234"), "invalid start options")
+	require.ErrorContains(t, run("start", "--snapshot-budget", "0GiB"), "--snapshot-budget")
 	require.ErrorContains(t, run("stop", "--addr", "0.0.0.0:1234"), "invalid stop options")
 	require.ErrorContains(t, run("--addr", "0.0.0.0:1234"), "listen address")
 	require.ErrorContains(t, run("--log-file", t.TempDir()), "logging setup failed")

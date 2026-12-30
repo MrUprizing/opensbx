@@ -1085,7 +1085,7 @@ func TestServerHooksReceiveIndependentValidatedConfigs(t *testing.T) {
 	t.Setenv("API_KEY", "test-key")
 	t.Setenv("BASE_DOMAIN", "ignored")
 	t.Setenv("PROXY_ADDR", "ignored")
-	defaults := config.Config{Addr: "127.0.0.1:18091", DataDir: "state", LogFile: "env.log", APIKey: "test-key", MinimumProfile: "compatible", Isolation: "default"}
+	defaults := config.Config{Addr: "127.0.0.1:18091", DataDir: "state", LogFile: "env.log", APIKey: "test-key", MinimumProfile: "compatible", Isolation: "default", SnapshotBudgetMiB: 10240}
 	foreground, start, stop := defaults, defaults, defaults
 	foreground.Runtime, foreground.LogFile = "container", "custom.log"
 	start.Runtime, start.MinimumProfile, start.DataDir = "docker", "restricted", "start-state"

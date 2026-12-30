@@ -5,6 +5,7 @@ import (
 	"context"
 	"io"
 	"testing"
+	"time"
 
 	"opensbx/internal/sandbox"
 
@@ -27,6 +28,31 @@ func (*snapshotRuntime) ExportRootFS(_ context.Context, _ sandbox.SandboxID, dst
 		return sandbox.ResourceLimits{}, err
 	}
 	return sandbox.ResourceLimits{CPUs: 2, MemoryMB: 768}, tw.Close()
+}
+
+func TestSnapshotPolicyAdmissionAndOwnership(t *testing.T) {
+	ctx := t.Context()
+	s, engine := warmFixture(t, false, false)
+	opts := sandbox.CreateOptions{Name: "project", Image: warmRef, SnapshotPolicy: sandbox.SnapshotPolicy{OnStop: true}}
+	_, err := s.Create(ctx, opts)
+	require.ErrorIs(t, err, sandbox.ErrUnsupported)
+	s.caps.Snapshots = true
+	require.NoError(t, s.OpenSnapshots(ctx, t.TempDir()))
+	_, err = s.provision(ctx, opts, provisionRequest{ephemeral: true})
+	require.ErrorIs(t, err, sandbox.ErrInvalidInput)
+	for _, invalid := range []sandbox.SnapshotPolicy{{KeepLast: 1}, {OnStop: true, KeepLast: -1}, {OnStop: true, Expiration: time.Millisecond}} {
+		_, err := s.Create(ctx, sandbox.CreateOptions{SnapshotPolicy: invalid})
+		require.ErrorIs(t, err, sandbox.ErrInvalidInput)
+	}
+	require.Empty(t, engine.calls)
+	created, err := s.Create(ctx, opts)
+	require.NoError(t, err)
+	row, err := s.repo.FindByID(string(created.ID))
+	require.NoError(t, err)
+	require.Equal(t, sandbox.SnapshotPolicy{OnStop: true, KeepLast: 3, Expiration: 168 * time.Hour}, row.SnapshotPolicy)
+	opts.SnapshotPolicy.KeepLast = 1
+	_, err = s.Ensure(ctx, opts, false)
+	require.ErrorContains(t, err, "snapshot policy differs")
 }
 
 func TestSnapshotServiceUnavailableUntilOpenSucceeds(t *testing.T) {
@@ -119,6 +145,10 @@ func TestRestoreAndCloneUsePinnedContentAndSourcePolicy(t *testing.T) {
 		row, err := s.repo.FindByID(string(id))
 		require.NoError(t, err)
 		require.Equal(t, ref, row.ImageRef)
+		require.Equal(t, snap.ID, row.ParentSnapshotID)
+		if id == clone.ID {
+			require.Equal(t, restored.ID, row.ClonedFrom)
+		}
 		require.Equal(t, owner.ImageManifest, row.BaseManifest)
 		require.Equal(t, snap.Digest, row.ImageManifest)
 		require.Equal(t, owner.Security, row.Security)

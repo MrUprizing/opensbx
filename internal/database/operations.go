@@ -368,7 +368,13 @@ func (r *Repository) UpdateProvenance(row Sandbox, adopt bool) error {
 		if adopt {
 			owner = owner.Where("name = ?", row.Name)
 		}
-		result := owner.Updates(map[string]any{"image_root": row.ImageRoot, "image_manifest": row.ImageManifest, "base_manifest": row.BaseManifest, "native_image": row.NativeImage, "cache_version": row.CacheVersion, "recovery_error": row.RecoveryError})
+		fields := map[string]any{"image_root": row.ImageRoot, "image_manifest": row.ImageManifest, "base_manifest": row.BaseManifest, "native_image": row.NativeImage, "cache_version": row.CacheVersion, "recovery_error": row.RecoveryError}
+		if adopt {
+			setSnapshotPolicy(fields, row.SnapshotPolicy)
+			fields["parent_snapshot_id"] = row.ParentSnapshotID
+			fields["cloned_from"] = row.ClonedFrom
+		}
+		result := owner.Updates(fields)
 		if result.Error != nil {
 			return result.Error
 		}

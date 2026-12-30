@@ -11,6 +11,25 @@ import (
 
 var _ sandbox.Snapshots = (*Service)(nil)
 
+func (s *Service) resolveSnapshotPolicy(p *sandbox.SnapshotPolicy, req provisionRequest) error {
+	if *p == (sandbox.SnapshotPolicy{}) {
+		return nil
+	}
+	if !p.OnStop || p.KeepLast < 0 || p.Expiration < 0 || p.Expiration%time.Second != 0 || req.reserve || req.ephemeral {
+		return fmt.Errorf("%w: snapshot retention requires snapshot-on-stop on a persistent sandbox and positive limits in whole seconds", sandbox.ErrInvalidInput)
+	}
+	if s.snaps == nil || !s.caps.Snapshots {
+		return sandbox.ErrUnsupported
+	}
+	if p.KeepLast == 0 {
+		p.KeepLast = 3
+	}
+	if p.Expiration == 0 {
+		p.Expiration = 7 * 24 * time.Hour
+	}
+	return nil
+}
+
 func (s *Service) OpenSnapshots(ctx context.Context, dir string) error {
 	exporter, ok := s.Runtime.(sandbox.RootFSExporter)
 	if !ok {
@@ -77,8 +96,13 @@ func (s *Service) Clone(ctx context.Context, id sandbox.SandboxID, opts sandbox.
 
 func (s *Service) restore(ctx context.Context, source string, opts sandbox.CreateOptions) snapshots.Restore {
 	return func(snap sandbox.Snapshot, image sandbox.Image, base string) (sandbox.Created, error) {
+		req := provisionRequest{pinned: &image, base: base}
 		if source == "snapshot:" {
 			source += string(snap.ID)
+			req.parent = snap.ID
+		} else {
+			req.clonedFrom = snap.SandboxID
+			req.parent = snap.ParentSnapshotID
 		}
 		opts.Image = source
 		if opts.Resources.MemoryMB == 0 {
@@ -95,7 +119,7 @@ func (s *Service) restore(ctx context.Context, source string, opts sandbox.Creat
 		if !preservesSecurity(p, snap.Security) {
 			return sandbox.Created{}, fmt.Errorf("%w: cannot weaken snapshot security", sandbox.ErrInvalidInput)
 		}
-		return s.provision(ctx, opts, provisionRequest{pinned: &image, base: base})
+		return s.provision(ctx, opts, req)
 	}
 }
 

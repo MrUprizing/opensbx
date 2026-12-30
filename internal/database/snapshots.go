@@ -10,22 +10,34 @@ import (
 	"gorm.io/gorm/clause"
 )
 
+func setSnapshotPolicy(fields map[string]any, policy sandbox.SnapshotPolicy) {
+	fields["snapshot_on_stop"] = policy.OnStop
+	fields["snapshot_keep_last"] = policy.KeepLast
+	fields["snapshot_expiration"] = policy.Expiration
+}
+
 // Ready is the publication boundary. Before capture and after unpublication,
 // the row is a durable intent to remove its private directory on recovery.
 type Snapshot struct {
-	ID           string `gorm:"primaryKey"`
-	Name         string `gorm:"uniqueIndex"`
-	Version      int
-	Ready        bool
-	SandboxID    string
-	Runtime      string
-	BaseManifest string
-	Platform     sandbox.Platform `gorm:"serializer:json;type:text"`
-	Digest       string
-	Size         int64
-	CreatedAt    time.Time
-	Security     sandbox.SecurityPolicy `gorm:"serializer:json;type:text"`
-	Resources    sandbox.ResourceLimits `gorm:"serializer:json;type:text"`
+	Trigger          string
+	ParentSnapshotID sandbox.SnapshotID
+	ClonedFrom       sandbox.SandboxID
+	SourceGeneration int64
+	ExpiresAt        *time.Time
+	KeepLast         int
+	ID               string `gorm:"primaryKey"`
+	Name             string `gorm:"uniqueIndex"`
+	Version          int
+	Ready            bool
+	SandboxID        string
+	Runtime          string
+	BaseManifest     string
+	Platform         sandbox.Platform `gorm:"serializer:json;type:text"`
+	Digest           string
+	Size             int64
+	CreatedAt        time.Time
+	Security         sandbox.SecurityPolicy `gorm:"serializer:json;type:text"`
+	Resources        sandbox.ResourceLimits `gorm:"serializer:json;type:text"`
 }
 
 func (r *Repository) ReserveSnapshot(row *Snapshot) error {

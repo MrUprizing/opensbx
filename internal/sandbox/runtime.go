@@ -9,15 +9,16 @@ import (
 type CommandID string
 type ImageID string
 type CreateOptions struct {
-	Mounts    []Mount
-	Name      string
-	Tags      map[string]string
-	Security  SecurityOptions
-	Image     string
-	Ports     []Port
-	Timeout   time.Duration
-	Resources ResourceLimits
-	Env       []string
+	SnapshotPolicy SnapshotPolicy
+	Mounts         []Mount
+	Name           string
+	Tags           map[string]string
+	Security       SecurityOptions
+	Image          string
+	Ports          []Port
+	Timeout        time.Duration
+	Resources      ResourceLimits
+	Env            []string
 }
 type RunOptions struct {
 	Mounts    []ResolvedMount
@@ -70,6 +71,9 @@ type IdentityService interface {
 }
 type Detail struct {
 	Summary
+	SnapshotPolicy        SnapshotPolicy
+	ParentSnapshotID      SnapshotID
+	ClonedFrom            SandboxID
 	Mounts                []Mount
 	Security              *SecurityPolicy
 	Running               bool
@@ -150,7 +154,12 @@ type ImageDetail struct {
 	ImageSummary
 	Created, Architecture, OS string
 }
-type Provenance struct{ Root, Manifest, CacheVersion, BaseManifest string }
+type Provenance struct {
+	Root, Manifest, CacheVersion, BaseManifest string
+	SnapshotPolicy                             SnapshotPolicy
+	ParentSnapshotID                           SnapshotID
+	ClonedFrom                                 SandboxID
+}
 
 // Provisioned is a bounded creation transaction. Its native reference remains
 // inside the adapter; compensation cannot be redirected to an arbitrary ID.

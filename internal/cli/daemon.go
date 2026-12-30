@@ -16,8 +16,10 @@ var completeRuntime = fixedCompletions("docker", "container", "firecracker")
 
 func bindServerOptions(cmd *cobra.Command, cfg *config.Config, hook func(*config.Config, io.Writer) error) {
 	fs := cmd.Flags()
+	var budget string
 	fs.StringVar(&cfg.Runtime, "runtime", cfg.Runtime, "Runtime: "+runtimeChoices)
 	if cmd.Name() != "stop" {
+		fs.StringVar(&budget, "snapshot-budget", "10GiB", "Storage budget for automatic snapshots on this runtime")
 		fs.BoolVar(&cfg.Prewarm, "prewarm", cfg.Prewarm, "Start single-use sandboxes for recent local images, including saved history")
 		fs.StringVar(&cfg.Isolation, "isolation", cfg.Isolation, "Sandbox isolation: default or gvisor (Docker runsc only)")
 		_ = cmd.RegisterFlagCompletionFunc("isolation", fixedCompletions("default", "gvisor"))
@@ -35,6 +37,13 @@ func bindServerOptions(cmd *cobra.Command, cfg *config.Config, hook func(*config
 				return cmd.Help()
 			}
 			return errors.New("daemon operations are available only through the opensbx binary")
+		}
+		if cmd.Flags().Changed("snapshot-budget") {
+			n, ok := quotaMiB(budget)
+			if !ok {
+				return errors.New("--snapshot-budget requires a positive whole MiB size, e.g. 10GiB")
+			}
+			cfg.SnapshotBudgetMiB = n
 		}
 		if err := cfg.Validate(); err != nil {
 			if cmd.HasParent() {

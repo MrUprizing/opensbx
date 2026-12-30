@@ -73,11 +73,16 @@ type provisionRequest struct {
 	workspace          *sandbox.Workspace
 	pinned             *sandbox.Image
 	base               string
+	parent             sandbox.SnapshotID
+	clonedFrom         sandbox.SandboxID
 	ephemeral, reserve bool
 	ensure, start      bool
 }
 
 func (s *Service) provision(ctx context.Context, opts sandbox.CreateOptions, req provisionRequest) (result sandbox.Created, err error) {
+	if err := s.resolveSnapshotPolicy(&opts.SnapshotPolicy, req); err != nil {
+		return result, err
+	}
 	if req.ephemeral && (opts.Name != "" || opts.Tags != nil) {
 		return sandbox.Created{}, fmt.Errorf("%w: ephemeral runs cannot have a name or tags", sandbox.ErrInvalidInput)
 	}
@@ -149,6 +154,9 @@ func (s *Service) provision(ctx context.Context, opts sandbox.CreateOptions, req
 			if !req.ensure {
 				return sandbox.Created{}, fmt.Errorf("%w: name already in use", sandbox.ErrConflict)
 			}
+			if owner.SnapshotPolicy != opts.SnapshotPolicy {
+				return sandbox.Created{}, fmt.Errorf("%w: snapshot policy differs", sandbox.ErrConflict)
+			}
 			return s.reuse(ctx, owner, image, policy, req)
 		}
 	}
@@ -170,7 +178,7 @@ func (s *Service) launch(ctx context.Context, opts sandbox.CreateOptions, req pr
 	// Only ordinary creations participate. A fill uses the same verified
 	// provisioning path, but cannot recursively consume or train the reserve.
 	eligible := len(req.mounts) == 0 && req.pinned == nil && req.workspace == nil && s.warm != nil && s.warm.eligible(opts, policy)
-	checkFilesystem := policy.ReadOnly || policy.StorageMiB > 0 || len(req.mounts) > 0
+	checkFilesystem := policy.ReadOnly || policy.StorageMiB > 0 || len(req.mounts) > 0 || opts.SnapshotPolicy.OnStop
 	// Docker creates anonymous volumes at startup. Never allocate those for
 	// speculative work: removing the container alone can leave volumes behind.
 	if checkFilesystem || s.caps.Runtime == "docker" && (req.reserve || eligible && s.warm.auto) {
@@ -209,7 +217,8 @@ func (s *Service) launch(ctx context.Context, opts sandbox.CreateOptions, req pr
 	if prepared == nil {
 		return sandbox.Created{}, errors.New("runtime returned no prepared image")
 	}
-	identity := sandbox.Provenance{Root: image.RootDigest, Manifest: image.ManifestDigest, BaseManifest: req.base, CacheVersion: s.caps.Runtime + ":" + s.caps.Version}
+	identity := sandbox.Provenance{Root: image.RootDigest, Manifest: image.ManifestDigest, BaseManifest: req.base, CacheVersion: s.caps.Runtime + ":" + s.caps.Version,
+		SnapshotPolicy: opts.SnapshotPolicy, ParentSnapshotID: req.parent, ClonedFrom: req.clonedFrom}
 	if prepared.Identity().Root != identity.Root || prepared.Identity().Manifest != identity.Manifest {
 		return sandbox.Created{}, errors.New("prepared image identity mismatch")
 	}
@@ -415,6 +424,9 @@ func (s *Service) Inspect(ctx context.Context, id sandbox.SandboxID) (sandbox.De
 	}
 	item.URL = s.url(*row)
 	item.Security = row.Security
+	item.SnapshotPolicy = row.SnapshotPolicy
+	item.ParentSnapshotID = row.ParentSnapshotID
+	item.ClonedFrom = row.ClonedFrom
 	mounts, err := s.repo.WithContext(ctx).VolumeMounts(row.ID)
 	if err != nil {
 		return sandbox.Detail{}, err

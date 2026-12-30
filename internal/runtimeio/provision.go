@@ -40,6 +40,9 @@ func (p *provisioned) Adopt(ctx context.Context, identity sandbox.Provenance) (a
 	row.ImageRoot = identity.Root
 	row.ImageManifest = identity.Manifest
 	row.BaseManifest = identity.BaseManifest
+	row.SnapshotPolicy = identity.SnapshotPolicy
+	row.ParentSnapshotID = identity.ParentSnapshotID
+	row.ClonedFrom = identity.ClonedFrom
 	row.NativeImage = p.image.ref
 	row.CacheVersion = identity.CacheVersion
 	return p.a.engine.AdoptCreation(ctx, *row)

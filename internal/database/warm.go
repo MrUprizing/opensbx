@@ -36,11 +36,13 @@ func (r *Repository) ClaimWarm(row Sandbox, ephemeral bool, now, deadline time.T
 		if err := checkName(tx, row.RuntimeKind, row.Name, row.ID); err != nil {
 			return err
 		}
+		fields := map[string]any{"warm": false, "ephemeral": ephemeral, "expires_at": deadline, "name": row.Name}
+		setSnapshotPolicy(fields, row.SnapshotPolicy)
 		result := tx.Model(&Sandbox{}).
 			Where("id = ? AND native_id = ? AND runtime_kind = ? AND attempt_token = ?", row.ID, row.NativeID, row.RuntimeKind, row.AttemptToken).
 			Where("warm = ? AND ephemeral = ? AND expires_at > ?", true, true, now).
 			Where("image_root = ? AND image_manifest = ?", row.ImageRoot, row.ImageManifest).
-			Updates(map[string]any{"warm": false, "ephemeral": ephemeral, "expires_at": deadline, "name": row.Name})
+			Updates(fields)
 		if result.Error != nil {
 			return result.Error
 		}

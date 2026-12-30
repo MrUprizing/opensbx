@@ -11,6 +11,7 @@ import (
 // WarmAction is private to the native boundary. Check, claim and discard all
 // re-read ownership under the same lock as expiration and verified deletion.
 type WarmAction struct {
+	SnapshotPolicy            sandbox.SnapshotPolicy
 	Name                      string
 	Tags                      map[string]string
 	ID                        sandbox.SandboxID
@@ -61,7 +62,7 @@ func (a *Adapter) ClaimWarm(ctx context.Context, id sandbox.SandboxID, image san
 	if ttl == 0 {
 		ttl = DefaultTTL
 	}
-	return a.warm(ctx, WarmAction{ID: id, Image: image, Resources: opts.Resources.WithDefaults(), Claim: true, Ephemeral: ephemeral, TTL: ttl, Name: opts.Name, Tags: opts.Tags})
+	return a.warm(ctx, WarmAction{ID: id, Image: image, Resources: opts.Resources.WithDefaults(), Claim: true, Ephemeral: ephemeral, TTL: ttl, Name: opts.Name, Tags: opts.Tags, SnapshotPolicy: opts.SnapshotPolicy})
 }
 
 func (a *Adapter) DiscardWarm(ctx context.Context, id sandbox.SandboxID) error {
@@ -91,6 +92,7 @@ func (action WarmAction) Owner(repo *database.Repository, runtime, id string, no
 			row.Name = action.Name
 		}
 		row.Tags = action.Tags
+		row.SnapshotPolicy = action.SnapshotPolicy
 	}
 	return row, repo.RequireIdle(runtime, id)
 }

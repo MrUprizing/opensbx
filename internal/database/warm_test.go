@@ -73,6 +73,7 @@ func TestWarmClaimIsExclusiveAndResetsDeadline(t *testing.T) {
 	require.ErrorIs(t, repo.ClaimWarm(other, false, now, expires), sandbox.ErrNotFound)
 
 	until := now.Add(time.Minute)
+	row.SnapshotPolicy = sandbox.SnapshotPolicy{OnStop: true, KeepLast: 5, Expiration: time.Hour}
 	results := make(chan error, 16)
 	var wg sync.WaitGroup
 	for range cap(results) {
@@ -93,5 +94,6 @@ func TestWarmClaimIsExclusiveAndResetsDeadline(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, list, 1)
 	require.False(t, list[0].Ephemeral)
+	require.Equal(t, row.SnapshotPolicy, list[0].SnapshotPolicy)
 	require.True(t, list[0].ExpiresAt.Equal(until))
 }
