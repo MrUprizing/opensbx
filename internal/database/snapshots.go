@@ -52,7 +52,7 @@ func (r *Repository) ReserveSnapshot(row *Snapshot) error {
 }
 
 func (r *Repository) PublishSnapshot(row Snapshot) error {
-	return r.db.Transaction(func(tx *gorm.DB) error { return publishSnapshot(tx, row) })
+	return r.eventTransaction(false, func(tx *gorm.DB) error { return publishSnapshot(tx, row) })
 }
 
 func publishSnapshot(tx *gorm.DB, row Snapshot) error {

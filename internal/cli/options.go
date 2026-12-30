@@ -60,6 +60,8 @@ func bindOptions(cmd *cobra.Command, spec commandSpec) *options {
 	}
 	if spec.group == "sandbox" {
 		switch spec.name {
+		case "events":
+			fs.BoolVarP(&o.follow, "follow", "f", false, "Follow events; --json writes one object per line")
 		case "create", "clone":
 			fs.StringVar(&o.name, "name", "", "Lowercase DNS label outside the sbx- namespace (generated if omitted)")
 		case "ensure":

@@ -192,7 +192,7 @@ func (r *runtimeEngineFake) Routing(_ context.Context, id string) (runtimeio.Rou
 }
 func (r *runtimeEngineFake) Remove(_ context.Context, id string) error {
 	r.record("remove", id)
-	return r.repo.Delete(id)
+	return r.repo.DeleteSandbox(id)
 }
 func (r *runtimeEngineFake) Pause(_ context.Context, id string) error {
 	r.record("pause", id)

@@ -12,7 +12,7 @@ import (
 )
 
 func (r *Repository) WithContext(ctx context.Context) *Repository {
-	return &Repository{db: r.db.WithContext(ctx), native: r.native}
+	return &Repository{db: r.db.WithContext(ctx), native: r.native, signals: r.signals}
 }
 
 func (r *Repository) Operations(runtime string) ([]Operation, error) {
@@ -340,7 +340,7 @@ func (r *Repository) CompleteMissingStop(op Operation) error {
 }
 
 func (r *Repository) completeOperation(op Operation, ports JSONMap, deadline *time.Time, missing, uncertain bool) error {
-	return r.db.Transaction(func(tx *gorm.DB) error {
+	return r.eventTransaction(true, func(tx *gorm.DB) error {
 		repo := &Repository{db: tx}
 		if err := repo.ValidateOperation(op); err != nil {
 			return err
@@ -397,7 +397,7 @@ func (r *Repository) completeOperation(op Operation, ports JSONMap, deadline *ti
 
 // DeleteOperation is idempotent, including recovery of an uncommitted creation.
 func (r *Repository) DeleteOperation(op Operation) error {
-	return r.db.Transaction(func(tx *gorm.DB) error {
+	return r.eventTransaction(true, func(tx *gorm.DB) error {
 		repo := &Repository{db: tx}
 		row, err := repo.FindByID(op.PublicID)
 		if err != nil {
@@ -421,7 +421,7 @@ func (r *Repository) DeleteOperation(op Operation) error {
 }
 
 func (r *Repository) SetDeadline(id, runtime string, deadline *time.Time) error {
-	return r.db.Transaction(func(tx *gorm.DB) error {
+	return r.eventTransaction(true, func(tx *gorm.DB) error {
 		repo := &Repository{db: tx, native: true}
 		row, err := repo.FindByNativeID(id)
 		if err != nil {
@@ -458,7 +458,7 @@ func (r *Repository) SetDeadline(id, runtime string, deadline *time.Time) error 
 
 // UpdateProvenance never upserts a deleted owner or writes a stale deadline.
 func (r *Repository) UpdateProvenance(row Sandbox, adopt bool) error {
-	return r.db.Transaction(func(tx *gorm.DB) error {
+	return r.eventTransaction(true, func(tx *gorm.DB) error {
 		var pending int64
 		if err := tx.Model(&Operation{}).Where("public_id = ? AND kind <> ?", row.ID, "create").Count(&pending).Error; err != nil {
 			return err

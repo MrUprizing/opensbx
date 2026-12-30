@@ -1063,6 +1063,40 @@ paths:
       summary: Runtime capabilities
       tags:
       - system
+  /events:
+    get:
+      description: Request text/event-stream to follow. Resume after a committed ID
+        with Last-Event-ID. An expired cursor requires a fresh snapshot.
+      parameters:
+      - description: Exclusive SSE cursor
+        in: header
+        name: Last-Event-ID
+        type: integer
+      produces:
+      - application/json
+      - text/event-stream
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/models.SandboxEvents'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/internal_api.ErrorResponse'
+        "410":
+          description: Gone
+          schema:
+            $ref: '#/definitions/internal_api.ErrorResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/internal_api.ErrorResponse'
+      security:
+      - ApiKeyAuth: []
+      summary: List or follow runtime events
+      tags:
+      - sandboxes
   /health:
     get:
       description: Returns the health status of the API and its selected local runtime.

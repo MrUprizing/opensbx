@@ -8,6 +8,11 @@ The key manages all local sandboxes. Keep it out of guest files, command
 arguments and environment variables. See [server setup](usage.md) and
 [sandbox security](security.md).
 
+Use `system_events` for the latest 128 runtime events including removed
+sandboxes. `sandbox_events` takes a public `id` and returns recent events,
+sessions and pending recovery work. Use authenticated REST `GET /v1/events`
+with `Accept: text/event-stream` for continuous observation.
+
 Start with `tools/list`, then call `system_health` and `system_capabilities`
 with `{}`. Capabilities include the runtime, version, isolation, platform,
 minimum profile, security controls and feature availability. Check

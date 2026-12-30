@@ -62,7 +62,7 @@ func (f *facade) transfer(ctx context.Context, id, guest, script string, in io.R
 	ctx, cancel := context.WithTimeout(ctx, transferTimeout)
 	defer cancel()
 	req := sandbox.ProcessRequest{Command: "/bin/sh", Args: append([]string{"-c", script, "opensbx-transfer", guest}, extra...)}
-	code, err := app.Session(ctx, sandbox.SandboxID(id), req, sandbox.Session{Input: in, Out: out, Err: io.Discard})
+	code, err := app.Session(ctx, sandbox.SandboxID(id), req, sandbox.Session{Internal: true, Input: in, Out: out, Err: io.Discard})
 	if err != nil {
 		return err
 	}

@@ -66,6 +66,12 @@ func TestRunClaimsEphemeralBeforeReadyAndCleansUpAfterExit(t *testing.T) {
 	row, err := s.repo.FindByID(string(id))
 	require.NoError(t, err)
 	require.Nil(t, row)
+	batch, err := s.RuntimeEvents(ctx, nil)
+	require.NoError(t, err)
+	require.Len(t, batch.Events, 3)
+	require.Equal(t, "command.completed", batch.Events[1].Type)
+	require.Equal(t, 17, *batch.Events[1].ExitCode)
+	require.Empty(t, batch.Events[1].CommandID)
 }
 
 func TestRunFailureBoundaries(t *testing.T) {

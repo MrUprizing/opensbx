@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"time"
 
 	"opensbx/internal/sandbox"
@@ -14,7 +15,15 @@ func (s *Service) Session(ctx context.Context, id sandbox.SandboxID, req sandbox
 	if !ok {
 		return 0, sandbox.ErrUnsupported
 	}
-	return runtime.Session(ctx, id, req, streams)
+	start := time.Now()
+	code, err := runtime.Session(ctx, id, req, streams)
+	if err == nil && !streams.Internal && code >= 0 && code <= 255 {
+		// Losing telemetry must not make the caller retry a completed command.
+		if saveErr := s.repo.RecordDirectExit(string(id), start, time.Now(), code); saveErr != nil {
+			log.Printf("record direct command result: %v", saveErr)
+		}
+	}
+	return code, err
 }
 
 // Run owns the sandbox, unlike an exec observer. Persisting that distinction

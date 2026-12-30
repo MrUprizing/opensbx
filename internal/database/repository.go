@@ -11,14 +11,17 @@ import (
 
 // Repository provides CRUD operations for persisted sandboxes.
 type Repository struct {
-	db     *gorm.DB
-	native bool
+	db      *gorm.DB
+	native  bool
+	signals *signals
 }
 
 // NativeView translates only the adapter's view. Stored primary keys and
 // command backreferences remain public IDs. Public lookups never accept aliases.
-func (r *Repository) NativeView() *Repository { return &Repository{db: r.db, native: true} }
-func (r *Repository) PublicView() *Repository { return &Repository{db: r.db} }
+func (r *Repository) NativeView() *Repository {
+	return &Repository{db: r.db, native: true, signals: r.signals}
+}
+func (r *Repository) PublicView() *Repository { return &Repository{db: r.db, signals: r.signals} }
 
 func (r *Repository) FindByNativeID(id string) (*Sandbox, error) {
 	var s Sandbox
@@ -49,7 +52,7 @@ func (r *Repository) resolveID(id string) (string, error) {
 
 // NewRepository creates a Repository backed by the given database.
 func NewRepository(db *gorm.DB) *Repository {
-	return &Repository{db: db}
+	return &Repository{db: db, signals: &signals{}}
 }
 
 // Save creates or updates a sandbox record.
@@ -165,7 +168,7 @@ func (r *Repository) Delete(id string) error {
 
 // DeleteSandbox removes ownership and history in the same transaction.
 func (r *Repository) DeleteSandbox(id string) error {
-	return r.db.Transaction(func(tx *gorm.DB) error {
+	return r.eventTransaction(true, func(tx *gorm.DB) error {
 		stored, err := (&Repository{db: tx, native: r.native}).resolveID(id)
 		if err != nil {
 			return err
@@ -246,7 +249,7 @@ func (r *Repository) FindCommandPage(sandboxID string, page sandbox.CommandPage)
 
 // UpdateCommandFinished marks a command as finished with its exit code.
 func (r *Repository) UpdateCommandFinished(id string, exitCode int, finishedAt int64) error {
-	return r.db.Transaction(func(tx *gorm.DB) error {
+	return r.eventTransaction(false, func(tx *gorm.DB) error {
 		var row Command
 		q := tx.Model(&row).Clauses(clause.Returning{Columns: []clause.Column{{Name: "sandbox_id"}, {Name: "session_id"}, {Name: "started_at"}}}).
 			Where("id = ? AND exit_code IS NULL", id).Updates(map[string]any{"exit_code": exitCode, "finished_at": finishedAt})

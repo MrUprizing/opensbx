@@ -25,6 +25,7 @@ func (h *Handler) RegisterRoutes(v1 *gin.RouterGroup) {
 
 	v1 = v1.Group("", limitRequestBody)
 	v1.GET("/capabilities", h.capabilities)
+	v1.GET("/events", h.runtimeEvents)
 	v1.POST("/volumes", h.createVolume)
 	v1.GET("/volumes", h.listVolumes)
 	v1.GET("/volumes/:id", h.getVolume)

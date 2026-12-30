@@ -63,7 +63,7 @@ func (r *Repository) FailCapture(owner Sandbox, reason string, retryAt *time.Tim
 }
 
 func (r *Repository) PublishCapture(owner Sandbox, row Snapshot) error {
-	return r.db.Transaction(func(tx *gorm.DB) error {
+	return r.eventTransaction(false, func(tx *gorm.DB) error {
 		if err := finishCapture(tx, owner, map[string]any{"snapshot_status": "ready", "snapshot_error": "", "snapshot_retry_at": nil, "last_snapshot_id": row.ID}); err != nil {
 			return err
 		}

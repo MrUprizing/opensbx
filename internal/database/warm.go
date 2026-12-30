@@ -39,7 +39,7 @@ func (r *Repository) ClearWarmHistory(h WarmHistory) error {
 // ClaimWarm runs under the native lifecycle lock. Only this transition may
 // replace an idle deadline and transfer ownership to a persistent sandbox.
 func (r *Repository) ClaimWarm(row Sandbox, ephemeral bool, now, deadline time.Time) error {
-	return r.db.Transaction(func(tx *gorm.DB) error {
+	return r.eventTransaction(true, func(tx *gorm.DB) error {
 		if err := (&Repository{db: tx}).RequireIdle(row.RuntimeKind, row.NativeID); err != nil {
 			return err
 		}

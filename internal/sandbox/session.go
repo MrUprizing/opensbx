@@ -55,6 +55,7 @@ func (in *TerminalInput) EOF() {
 // Session attaches directly to a foreground process. A nonzero window
 // requests a PTY with merged output. Input is closed when the process exits.
 type Session struct {
+	Internal bool         // File transfer helpers are not user commands.
 	Ready    func() error // Notify a run's observer once creation is confirmed.
 	Input    io.ReadCloser
 	Out, Err io.Writer

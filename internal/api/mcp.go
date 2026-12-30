@@ -62,6 +62,11 @@ func addMCPTools(server *mcp.Server, d *facade) {
 		func(ctx context.Context, _ noArgs) (models.CapabilitiesResponse, error) {
 			return d.capabilities(ctx)
 		})
+	addMCPTool(server, "system_events", "List the latest 128 runtime events including removed sandboxes", mcpRead,
+		func(ctx context.Context, _ noArgs) (models.SandboxEvents, error) {
+			batch, err := d.runtimeEvents(ctx, nil)
+			return models.SandboxEvents{Events: eventDTOs(batch.Events)}, err
+		})
 
 	addMCPSandboxTools(server, d)
 	addMCPCommandTools(server, d)

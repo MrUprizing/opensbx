@@ -87,6 +87,71 @@ func TestBoundedSessionAndReplayWindows(t *testing.T) {
 	require.Len(t, h.Sessions, 128)
 	require.EqualValues(t, 4, h.Sessions[0].ID)
 	require.Len(t, h.Events, 1)
+	_, err = r.RuntimeEvents("docker", new(int64(2)))
+	require.ErrorIs(t, err, sandbox.ErrEventCursor)
+	page, err := r.RuntimeEvents("docker", new(int64(3)))
+	require.NoError(t, err)
+	require.True(t, page.More)
+	require.Len(t, page.Events, 128)
+	require.EqualValues(t, 4, page.Events[0].ID)
+	page, err = r.RuntimeEvents("docker", nil)
+	require.NoError(t, err)
+	require.Len(t, page.Events, 128)
+	require.EqualValues(t, 4099, page.Events[127].ID)
+	_, err = r.RuntimeEvents("docker", new(int64(4100)))
+	require.ErrorIs(t, err, sandbox.ErrEventCursor)
+}
+
+func TestExpiryRechecksDeadlineAndReplay(t *testing.T) {
+	r := executionRepo(t, ":memory:")
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	row := publishTestOwner(t, r, "app", now)
+	at, changed, err := r.NextWarning("docker")
+	require.NoError(t, err)
+	require.True(t, at.Equal(now.Add(59*time.Minute)))
+	before, err := r.RuntimeEvents("docker", nil)
+	require.NoError(t, err)
+	require.NoError(t, r.db.Exec(`CREATE TRIGGER reject_renewal BEFORE INSERT ON event_feed BEGIN SELECT RAISE(ABORT,'reject'); END`).Error)
+	require.Error(t, r.SetDeadline(row.NativeID, "docker", &now))
+	select {
+	case <-before.Changed:
+		t.Fatal("rollback published")
+	default:
+	}
+	require.NoError(t, r.db.Exec("DROP TRIGGER reject_renewal").Error)
+	next := now.Add(2 * time.Hour)
+	require.NoError(t, r.NativeView().WithContext(t.Context()).SetDeadline(row.NativeID, "docker", &next))
+	for _, ch := range []<-chan struct{}{changed, before.Changed} {
+		select {
+		case <-ch:
+		default:
+			t.Fatal("commit did not wake readers")
+		}
+	}
+	require.NoError(t, r.WarnExpiring("docker", at))
+	for range 2 {
+		require.NoError(t, r.WarnExpiring("docker", next.Add(-time.Second)))
+	}
+	after := int64(1)
+	page, err := r.RuntimeEvents("docker", &after)
+	require.NoError(t, err)
+	require.Len(t, page.Events, 2)
+	require.Equal(t, "renewed", page.Events[0].Type)
+	require.Equal(t, "expiring", page.Events[1].Type)
+	require.False(t, page.Events[1].Obsolete)
+	require.Equal(t, next, *page.Events[1].ExpiresAt)
+	require.NoError(t, r.SetDeadline(row.NativeID, "docker", &now))
+	require.NoError(t, r.WarnExpiring("docker", now))
+	page, err = r.RuntimeEvents("docker", &after)
+	require.NoError(t, err)
+	require.Len(t, page.Events, 3)
+	require.True(t, page.Events[1].Obsolete)
+	at, _, err = r.NextWarning("docker")
+	require.NoError(t, err)
+	require.True(t, at.IsZero())
+	page, err = r.RuntimeEvents("container", nil)
+	require.NoError(t, err)
+	require.Empty(t, page.Events)
 }
 
 func TestBoundedEventHistoryAndRetryDiagnostics(t *testing.T) {

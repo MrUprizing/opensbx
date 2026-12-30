@@ -187,6 +187,11 @@ func (c *Client) openBody(ctx context.Context, transport *http.Client, method, p
 	if data != nil {
 		req.Header.Set("Content-Type", mediaType)
 	}
+	return c.send(req, transport)
+}
+
+func (c *Client) send(req *http.Request, transport *http.Client) (*http.Response, error) {
+	ctx, method := req.Context(), req.Method
 	if c.token != "" {
 		req.Header.Set("Authorization", "Bearer "+c.token)
 	}

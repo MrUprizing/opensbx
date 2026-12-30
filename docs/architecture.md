@@ -324,6 +324,11 @@ history removes both records and counters in one transaction.
 ID. It survives removal. `sandbox_events` and `sandbox_sessions` each retain
 128 entries per existing sandbox, independently of other sandboxes' traffic.
 All three use clustered primary keys and evict one entry by exact key.
+Followers subscribe before reading a bounded page. Commit notifications
+coalesce in memory; the page cursor is durable. Slow clients hold neither a
+transaction nor a per-client event queue. One daemon timer uses the partial
+warning index and rechecks the current deadline and pending intents inside
+the warning transaction. Empty runtimes need no periodic SQLite reads.
 Events and lifecycle changes commit together; pending intents are separate.
 Docker and Apple recovery compare the native start marker with the one saved
 before restart. An ambiguous result can restore ports and the absolute deadline

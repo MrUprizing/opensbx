@@ -27,6 +27,24 @@ func insertEvent(tx *gorm.DB, e sandbox.Event) error {
 
 const eventColumns = `id,sandbox_id,session_id,event_type,reason,occurred_at,duration_ms,coalesce(snapshot_id,''),coalesce(command_id,''),exit_code,deadline_ms`
 
+// Direct attachments (including one-off runs) have no retained command row.
+// Discard a late observation if ownership ended or another session took over.
+func (r *Repository) RecordDirectExit(id string, start, end time.Time, code int) error {
+	return r.eventTransaction(false, func(tx *gorm.DB) error {
+		q := tx.Exec(`UPDATE sandbox_metadata SET commands=commands+1,failed_commands=failed_commands+?
+			WHERE sandbox_id=? AND active_since_ms<=?`, code != 0, id, start.UnixMilli())
+		if q.Error != nil || q.RowsAffected == 0 {
+			return q.Error
+		}
+		if err := tx.Exec(`UPDATE sandbox_sessions SET commands=commands+1,failed_commands=failed_commands+?
+			WHERE sandbox_id=? AND id=(SELECT session_id FROM sandbox_metadata WHERE sandbox_id=?)`, code != 0, id, id).Error; err != nil {
+			return err
+		}
+		duration := max(0, end.Sub(start).Milliseconds())
+		return insertEvent(tx, sandbox.Event{SandboxID: id, Type: "command.completed", Reason: "direct", OccurredAt: end, ExitCode: &code, DurationMS: &duration})
+	})
+}
+
 func readEvents(query *gorm.DB) ([]sandbox.Event, error) {
 	rows, err := query.Rows()
 	if err != nil {
@@ -38,7 +56,7 @@ func readEvents(query *gorm.DB) ([]sandbox.Event, error) {
 		var e sandbox.Event
 		var at int64
 		var deadline *int64
-		if err := rows.Scan(&e.ID, &e.SandboxID, &e.SessionID, &e.Type, &e.Reason, &at, &e.DurationMS, &e.SnapshotID, &e.CommandID, &e.ExitCode, &deadline, &e.Name); err != nil {
+		if err := rows.Scan(&e.ID, &e.SandboxID, &e.SessionID, &e.Type, &e.Reason, &at, &e.DurationMS, &e.SnapshotID, &e.CommandID, &e.ExitCode, &deadline, &e.Name, &e.Obsolete); err != nil {
 			return nil, err
 		}
 		e.OccurredAt = time.UnixMilli(at).UTC()
@@ -75,7 +93,7 @@ func (r *Repository) Events(runtime, id string) (sandbox.History, error) {
 				history.Pending.LastAttemptAt = &at
 			}
 		}
-		history.Events, err = readEvents(tx.Raw(`SELECT `+eventColumns+`,? FROM sandbox_events WHERE sandbox_id=? ORDER BY seq`, owner.Name, id))
+		history.Events, err = readEvents(tx.Raw(`SELECT `+eventColumns+`,?,0 FROM sandbox_events WHERE sandbox_id=? ORDER BY seq`, owner.Name, id))
 		if err != nil {
 			return err
 		}

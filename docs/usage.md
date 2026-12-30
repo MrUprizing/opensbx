@@ -499,7 +499,31 @@ estimate: an unobserved exit can leave the last interval uncounted.
 `peak_memory_bytes` is the largest successful `sandbox stats` observation
 and is absent until sampled. There is no periodic sampling.
 
-`opensbx sandbox events TARGET [--json]` shows the most recent 128 creations,
+### Events and session history
+
+```sh
+opensbx events                    # Recent events across this runtime
+opensbx events frontend --json    # Sessions, events and pending work
+opensbx events --follow           # Snapshot and live updates
+opensbx events frontend -f --json # One JSON object per line
+```
+
+`opensbx events` and `opensbx sandbox events` share one handler. Without a
+target the snapshot shows the latest 128 runtime events. Following starts
+with that same window and optionally filters by the resolved public ID.
+Direct attachments and one-off runs record a confirmed exit without a command
+ID, argument list, or output. Failed observation does not imply completion.
+
+`GET /v1/events` returns JSON. Send `Accept: text/event-stream` for SSE.
+Resume with `Last-Event-ID` from the same runtime and data directory. IDs
+increase in commit order. A cursor outside the replay window returns HTTP
+410. A subscriber falling behind receives a stream error and must take a
+fresh snapshot. The CLI retries interrupted reads with bounded backoff.
+Warnings are scheduled 60 seconds before expiry, immediately for shorter
+TTLs. Renewal replaces the scheduled warning. SSE skips superseded warnings
+with an ID-only frame. Historical JSON retains their original `expires_at`.
+
+`opensbx events TARGET [--json]` shows the most recent 128 creations,
 starts, restarts, stops, renewals, command results and snapshot publications
 in commit order. JSON includes the last 128 sessions, starting at public
 assignment or a confirmed start or restart. Each includes command and failure
@@ -508,9 +532,9 @@ An unobserved end has no invented timestamp or duration. Event durations
 measure individual operations. A pending operation appears separately with its creation time,
 failed recovery count, last failed attempt time and sanitized error category.
 Durations for lifecycle operations include time spent awaiting recovery.
-Removal clears these per-sandbox records. A separate runtime history retains
-up to 4,096 events including removals. This also works through `GET /v1/sandboxes/{id}/events`
-and the `sandbox_events` MCP tool. `opensbx doctor` reports the number of
+Use `GET /v1/sandboxes/{id}/events` or the `sandbox_events` MCP tool for
+these per-sandbox records. Removal clears them. A separate runtime history
+retains up to 4,096 events including removals. `opensbx doctor` reports the number of
 pending and retrying operations and the age of the oldest intent via the
 authenticated capabilities response. A pending operation may still be in flight.
 Memory requires explicit units: `MiB/GiB/KiB` are binary,

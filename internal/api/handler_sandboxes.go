@@ -401,8 +401,15 @@ func (f *facade) Events(ctx context.Context, id string) (models.SandboxEvents, e
 func eventDTOs(events []sandbox.Event) []models.SandboxEvent {
 	out := make([]models.SandboxEvent, len(events))
 	for i, e := range events {
+		kind := "sandbox." + e.Type
+		switch e.Type {
+		case "snapshot":
+			kind = "snapshot.created"
+		case "command.completed":
+			kind = e.Type
+		}
 		out[i] = models.SandboxEvent{ID: e.ID, SandboxID: e.SandboxID, Name: e.Name, SessionID: e.SessionID, CommandID: e.CommandID,
-			ExitCode: e.ExitCode, ExpiresAt: e.ExpiresAt, Type: e.Type, Reason: e.Reason, OccurredAt: e.OccurredAt, DurationMS: e.DurationMS, SnapshotID: e.SnapshotID}
+			ExitCode: e.ExitCode, ExpiresAt: e.ExpiresAt, Type: kind, Reason: e.Reason, OccurredAt: e.OccurredAt, DurationMS: e.DurationMS, SnapshotID: e.SnapshotID}
 	}
 	return out
 }
