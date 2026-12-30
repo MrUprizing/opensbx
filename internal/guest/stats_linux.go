@@ -4,56 +4,89 @@ package guest
 
 import (
 	"bufio"
+	"bytes"
 	"errors"
-	"fmt"
+	"io"
 	"io/fs"
 	"math"
 	"os"
 	"strconv"
-	"strings"
 	"time"
 
 	gp "opensbx/internal/guestprotocol"
 )
 
-func cpuTicks(proc fs.FS) (busy, steal uint64, err error) {
-	f, err := proc.Open("stat")
+// /proc files report zero size. Stop at the last required line rather than
+// growing a buffer for all CPUs, interrupts or memory categories.
+func procLines(proc fs.FS, path string, scan func([]byte) (bool, error)) error {
+	f, err := proc.Open(path)
 	if err != nil {
-		return 0, 0, err
+		return err
 	}
 	defer f.Close()
-	var user, nice, system, idle, ioWait, irq, softIRQ uint64
-	// Read the aggregate line in one syscall instead of scanning /proc/stat
-	// one byte at a time (including on a warm handoff).
-	if _, err := fmt.Fscanf(bufio.NewReaderSize(f, 256), "cpu %d %d %d %d %d %d %d %d", &user, &nice, &system, &idle, &ioWait, &irq, &softIRQ, &steal); err != nil {
-		return 0, 0, err
+	s := bufio.NewScanner(f)
+	s.Buffer(make([]byte, 512), 4096)
+	for s.Scan() {
+		if done, err := scan(s.Bytes()); done || err != nil {
+			return err
+		}
 	}
-	return user + nice + system + irq + softIRQ, steal, nil
+	if err := s.Err(); err != nil {
+		return err
+	}
+	return io.ErrUnexpectedEOF
+}
+
+func cpuTicks(proc fs.FS) (busy, steal uint64, err error) {
+	err = procLines(proc, "stat", func(line []byte) (bool, error) {
+		fields := bytes.Fields(line)
+		if len(fields) < 9 || string(fields[0]) != "cpu" {
+			return false, io.ErrUnexpectedEOF
+		}
+		for i, field := range fields[1:9] {
+			n, err := strconv.ParseUint(string(field), 10, 64)
+			if err != nil {
+				return false, err
+			}
+			if i == 3 || i == 4 { // idle and iowait
+				continue
+			}
+			if n > math.MaxUint64-busy {
+				return false, errors.New("invalid guest CPU counters")
+			}
+			if i == 7 {
+				steal = n
+			} else {
+				busy += n
+			}
+		}
+		return true, nil
+	})
+	return busy, steal, err
 }
 
 // Only the VM's external interface counts. An absent interface or incomplete
 // report leaves both counters unknown without losing the rest of the sample.
 func networkBytes(proc fs.FS) (*uint64, *uint64) {
-	b, err := fs.ReadFile(proc, "net/dev")
+	var rx, tx uint64
+	err := procLines(proc, "net/dev", func(line []byte) (bool, error) {
+		name, values, _ := bytes.Cut(line, []byte(":"))
+		if string(bytes.TrimSpace(name)) != "eth0" {
+			return false, nil
+		}
+		fields := bytes.Fields(values)
+		if len(fields) != 16 {
+			return false, io.ErrUnexpectedEOF
+		}
+		var rxErr, txErr error
+		rx, rxErr = strconv.ParseUint(string(fields[0]), 10, 64)
+		tx, txErr = strconv.ParseUint(string(fields[8]), 10, 64)
+		return true, errors.Join(rxErr, txErr)
+	})
 	if err != nil {
 		return nil, nil
 	}
-	for line := range strings.SplitSeq(string(b), "\n") {
-		name, values, _ := strings.Cut(line, ":")
-		if strings.TrimSpace(name) != "eth0" {
-			continue
-		}
-		fields := strings.Fields(values)
-		if len(fields) != 16 {
-			break
-		}
-		rx, rxErr := strconv.ParseUint(fields[0], 10, 64)
-		tx, txErr := strconv.ParseUint(fields[8], 10, 64)
-		if rxErr == nil && txErr == nil {
-			return &rx, &tx
-		}
-	}
-	return nil, nil
+	return &rx, &tx
 }
 
 func sampleStats() (gp.Stats, error) {
@@ -82,23 +115,42 @@ func readProc(proc fs.FS, before uint64, t time.Time) (gp.Stats, error) {
 	}
 	s.Counters.CPUNS = new(busy * 10_000_000)
 	s.Counters.RXBytes, s.Counters.TXBytes = networkBytes(proc)
-	b, err := fs.ReadFile(proc, "meminfo")
+	var mem [3]uint64
+	keys := [...]string{"MemTotal:", "MemFree:", "MemAvailable:"}
+	i := 0
+	err = procLines(proc, "meminfo", func(line []byte) (bool, error) {
+		fields := bytes.Fields(line)
+		if len(fields) != 3 || string(fields[0]) != keys[i] || string(fields[2]) != "kB" {
+			return false, errors.New("invalid guest memory counters")
+		}
+		n, err := strconv.ParseUint(string(fields[1]), 10, 64)
+		if err != nil || n > math.MaxUint64/1024 {
+			return false, errors.New("invalid guest memory counters")
+		}
+		mem[i] = n
+		i++
+		return i == len(mem), nil
+	})
 	if err != nil {
 		return s, err
 	}
-	var total, available uint64
-	if _, err := fmt.Sscanf(string(b), "MemTotal: %d kB\nMemFree: %d kB\nMemAvailable: %d kB", &total, new(uint64), &available); err != nil || total == 0 || available > total {
+	total, available := mem[0], mem[2]
+	if total == 0 || available > total {
 		return s, errors.New("invalid guest memory counters")
 	}
 	s.Limit, s.Usage = total*1024, (total-available)*1024
-	b, err = fs.ReadFile(proc, "loadavg")
-	if err != nil {
-		return s, err
-	}
-	fields := strings.Fields(string(b))
-	if len(fields) < 4 {
-		return s, errors.New("missing guest task counters")
-	}
-	_, err = fmt.Sscanf(fields[3], "%d/%d", new(uint64), &s.PIDs)
+	err = procLines(proc, "loadavg", func(line []byte) (bool, error) {
+		fields := bytes.Fields(line)
+		if len(fields) < 4 {
+			return false, errors.New("missing guest task counters")
+		}
+		running, total, _ := bytes.Cut(fields[3], []byte("/"))
+		if _, err := strconv.ParseUint(string(running), 10, 64); err != nil {
+			return false, err
+		}
+		n, err := strconv.ParseUint(string(total), 10, 64)
+		s.PIDs = n
+		return true, err
+	})
 	return s, err
 }

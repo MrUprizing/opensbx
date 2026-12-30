@@ -4,12 +4,25 @@ package guest
 
 import (
 	"io/fs"
+	"os"
 	"testing"
 	"testing/fstest"
 	"testing/synctest"
+	"time"
 
 	"github.com/stretchr/testify/require"
 )
+
+func BenchmarkGuestLifecycleSample(b *testing.B) {
+	proc := os.DirFS("/proc")
+	b.ReportAllocs()
+	for b.Loop() {
+		s, err := readProc(proc, 0, time.Time{})
+		if err != nil || s.Limit == 0 || s.Counters.CPUNS == nil {
+			b.Fatalf("sample: %+v, %v", s, err)
+		}
+	}
+}
 
 type procSamples struct {
 	files fstest.MapFS
@@ -33,6 +46,12 @@ func TestSampleProcCounters(t *testing.T) {
 	}{
 		{"missing stat", "", "", "", "", "stat"},
 		{"bad stat", "cpu 1", "", "", "", "EOF"},
+		{"invalid tick", "cpu 1 x 0 0 0 0 0 0", "", "", "", "invalid syntax"},
+		{"sum overflow", "cpu 18446744073709551615 1 0 0 0 0 0 0", "", "", "", "invalid guest CPU"},
+		{"memory overflow", stat, stat, "MemTotal: 18014398509481984 kB", "", "invalid guest memory"},
+		{"memory unit", stat, stat, "MemTotal: 2 MB", "", "invalid guest memory"},
+		{"bad load", stat, stat, mem, "0 0 0 x/35", "invalid syntax"},
+		{"missing total", stat, stat, mem, "0 0 0 1/", "invalid syntax"},
 		{"counter reset", stat, "cpu 0 0 0 0 0 0 0 0", "", "", "invalid guest CPU"},
 		{"missing memory", stat, stat, "", "", "meminfo"},
 		{"impossible memory", stat, stat, "MemTotal: 2 kB\nMemFree: 1 kB\nMemAvailable: 3 kB", "", "invalid guest memory"},
