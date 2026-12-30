@@ -99,7 +99,7 @@ func referenceDDL() ([]string, error) {
 }
 
 func createSchema(tx *gorm.DB) error {
-	if err := tx.Migrator().CreateTable(&Sandbox{}, &sandboxTag{}, &Command{}, &Operation{}, &Snapshot{}, &WarmHistory{}); err != nil {
+	if err := tx.Migrator().CreateTable(&Sandbox{}, &sandboxTag{}, &Command{}, &Operation{}, &Snapshot{}, &WarmHistory{}, &Volume{}, &volumeAttachment{}); err != nil {
 		return err
 	}
 	return tx.Exec(fmt.Sprintf(`CREATE UNIQUE INDEX idx_sandboxes_runtime_name
@@ -108,6 +108,12 @@ func createSchema(tx *gorm.DB) error {
 				ON operations(runtime_kind, public_name) WHERE public_name <> '';
 			CREATE TRIGGER delete_sandbox_tags AFTER DELETE ON sandboxes
 				BEGIN DELETE FROM sandbox_tags WHERE sandbox_id = OLD.id; END;
+			CREATE UNIQUE INDEX idx_volume_writer ON volume_attachments(volume_id) WHERE read_only = 0;
+			CREATE TRIGGER detach_sandbox_volumes AFTER DELETE ON sandboxes
+				BEGIN DELETE FROM volume_attachments WHERE sandbox_id = OLD.id; END;
+			CREATE TRIGGER detach_unbound_volumes AFTER DELETE ON operations
+				WHEN OLD.kind = 'create' AND NOT EXISTS (SELECT 1 FROM sandboxes WHERE id = OLD.public_id)
+				BEGIN DELETE FROM volume_attachments WHERE sandbox_id = OLD.public_id; END;
 			PRAGMA application_id = %d;
 			PRAGMA user_version = %d;`, applicationID, schemaVersion)).Error
 }

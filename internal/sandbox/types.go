@@ -27,6 +27,7 @@ func (r ResourceLimits) WithDefaults() ResourceLimits {
 }
 
 type Capabilities struct {
+	Volumes              VolumeCapabilities
 	Security             SecurityCapabilities
 	Runtime, Version     string
 	Isolation            string

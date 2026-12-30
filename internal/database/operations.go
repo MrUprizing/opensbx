@@ -128,7 +128,7 @@ func (r *Repository) validateOperation(op Operation, preparing bool) error {
 	return nil
 }
 
-func (r *Repository) BeginCreate(op Operation) error {
+func (r *Repository) BeginCreate(op Operation, mounts ...sandbox.ResolvedMount) error {
 	return r.db.Transaction(func(tx *gorm.DB) error {
 		if err := checkName(tx, op.RuntimeKind, op.PublicName, ""); err != nil {
 			return err
@@ -148,7 +148,10 @@ func (r *Repository) BeginCreate(op Operation) error {
 		if count != 0 {
 			return fmt.Errorf("sandbox %s has pending recovery work", op.PublicID)
 		}
-		return tx.Create(&op).Error
+		if err := tx.Create(&op).Error; err != nil {
+			return err
+		}
+		return attachVolumes(tx, op, mounts)
 	})
 }
 
@@ -170,6 +173,11 @@ func (r *Repository) BeginOperation(runtime, native, kind string, deadline *time
 		}
 		if row.Ephemeral && kind != "delete" {
 			return fmt.Errorf("%w: cannot change the lifecycle of an ephemeral run", sandbox.ErrInvalidInput)
+		}
+		if kind == "start" || kind == "restart" {
+			if err := checkVolumeCopies(tx, row.ID); err != nil {
+				return err
+			}
 		}
 		pending, err := repo.pendingForOwner(runtime, native, row)
 		if err != nil {

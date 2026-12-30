@@ -130,7 +130,7 @@ func (a *Adapter) Create(ctx context.Context, opts sandbox.RunOptions) (sandbox.
 	result, err := a.engine.Create(ctx, CreateSandboxRequest{
 		PublicID: string(opts.ID), ImageRoot: image.identity.Root,
 		Name: opts.Name, Tags: opts.Tags,
-		Warm: opts.Warm, Ephemeral: opts.Ephemeral || opts.Warm, ImageRef: opts.ImageRef,
+		Mounts: opts.Mounts, Warm: opts.Warm, Ephemeral: opts.Ephemeral || opts.Warm, ImageRef: opts.ImageRef,
 		Security: opts.Security, Image: image.ref, Ports: sandbox.PortStrings(opts.Ports),
 		Timeout: int(opts.Timeout / time.Second), Resources: &ResourceLimits{Memory: opts.Resources.MemoryMB, CPUs: opts.Resources.CPUs}, Env: opts.Env,
 	})

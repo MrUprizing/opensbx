@@ -9,6 +9,7 @@ import (
 type CommandID string
 type ImageID string
 type CreateOptions struct {
+	Mounts    []Mount
 	Name      string
 	Tags      map[string]string
 	Security  SecurityOptions
@@ -19,6 +20,7 @@ type CreateOptions struct {
 	Env       []string
 }
 type RunOptions struct {
+	Mounts    []ResolvedMount
 	Name      string
 	Tags      map[string]string
 	Warm      bool
@@ -68,6 +70,7 @@ type IdentityService interface {
 }
 type Detail struct {
 	Summary
+	Mounts                []Mount
 	Security              *SecurityPolicy
 	Running               bool
 	Resources             ResourceLimits

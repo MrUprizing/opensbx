@@ -13,6 +13,7 @@ type ResourceLimits struct {
 	CPUs   float64
 }
 type CreateSandboxRequest struct {
+	Mounts    []sandbox.ResolvedMount
 	PublicID  string
 	ImageRoot string
 	Name      string
